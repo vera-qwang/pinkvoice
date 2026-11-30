@@ -132,11 +132,11 @@ fun SpectrogramView(
                 topLeft = Offset(left, top),
                 size = androidx.compose.ui.geometry.Size(w, h),
             )
-            state.bitmap.setPixels(state.pixels, 0, VISIBLE_COLUMNS, 0, 0, VISIBLE_COLUMNS, state.bins)
+            state.bitmap.setPixels(state.scroll.pixels, 0, VISIBLE_COLUMNS, 0, 0, VISIBLE_COLUMNS, state.scroll.bins)
             drawImage(
                 image = state.bitmap.asImageBitmap(),
                 srcOffset = androidx.compose.ui.unit.IntOffset(0, 0),
-                srcSize = androidx.compose.ui.unit.IntSize(VISIBLE_COLUMNS, state.bins),
+                srcSize = androidx.compose.ui.unit.IntSize(VISIBLE_COLUMNS, state.scroll.bins),
                 dstOffset = androidx.compose.ui.unit.IntOffset(left.roundToInt(), top.roundToInt()),
                 dstSize = androidx.compose.ui.unit.IntSize(w.roundToInt(), h.roundToInt()),
             )
@@ -175,14 +175,14 @@ fun SpectrogramView(
             // F1 粉、F2 蓝 —— 同色的话分不清谁是谁。
             clipRect(left, top, left + w, top + h) {
                 drawTrack(
-                    values = state.f1Track,
+                    values = state.scroll.f1Track,
                     color = palette.trace,
                     yOf = ::yOf,
                     left = left,
                     w = w,
                 )
                 drawTrack(
-                    values = state.f2Track,
+                    values = state.scroll.f2Track,
                     color = palette.traceSecondary,
                     yOf = ::yOf,
                     left = left,
@@ -191,8 +191,8 @@ fun SpectrogramView(
             }
 
             // ---- 当前值（放大一点，在最右端）----
-            val curF1 = state.currentF1
-            val curF2 = state.currentF2
+            val curF1 = state.scroll.currentF1
+            val curF2 = state.scroll.currentF2
             if (curF1 > 0f) {
                 val y = yOf(curF1)
                 if (!y.isNaN()) {
@@ -296,95 +296,34 @@ private fun DrawScope.drawTrack(
 }
 
 /**
- * 频谱图的滚动缓冲。
+ * 频谱图的绘制状态。
  *
- * ## 像素怎么排
- *
- * **`Bitmap.setPixels` 是按行读的**（stride = 一行的像素数）。
- * 所以缓冲必须按**行优先**排：一行 = 一个频点，行里从左到右是时间。
- *
- * （第一版按列排的，结果图被打乱 —— 看着像「只有最底下有东西」，
- * 其实是把整个图打乱了。）
- *
- * 纵向还要**翻转**：Bitmap 的第 0 行画在屏幕顶部，
- * 而我们的第 0 个频点是**最低频率**，应该画在底部。
- *
- * ## 滚动
- *
- * 每来一个新列，整块右移一列。
- * 用 [System.arraycopy]（底层 memmove）：480 × 117 个 int ≈ 225 KB，
- * 每次约 20 µs，每秒 60 次完全负担得起。
+ * 滚动逻辑在 [SpectrogramScroll] 里（纯逻辑，可单元测试），
+ * 这里只负责把像素刷到 Bitmap 上。
  */
 private class SpectrogramState(private val history: SpectrogramHistory) {
-    val bins: Int = history.bins
-
-    /** 像素缓冲（行优先）：第 r 行 = 频点 (bins−1−r)，即从高频到低频。 */
-    val pixels = IntArray(VISIBLE_COLUMNS * bins)
-
-    /** 每列的 F1（Hz）。 */
-    val f1Track = FloatArray(VISIBLE_COLUMNS)
-
-    /** 每列的 F2（Hz）。 */
-    val f2Track = FloatArray(VISIBLE_COLUMNS)
+    /** 滚动缓冲。 */
+    val scroll = SpectrogramScroll(VISIBLE_COLUMNS, history.bins)
 
     /** 绘图目标。 */
-    val bitmap: Bitmap = Bitmap.createBitmap(VISIBLE_COLUMNS, bins, Bitmap.Config.ARGB_8888)
+    val bitmap: Bitmap = Bitmap.createBitmap(VISIBLE_COLUMNS, history.bins, Bitmap.Config.ARGB_8888)
 
     /** 已经处理到的列序号。 */
     private var lastColumn = 0L
 
-    /** 当前值（最新一列的 F1/F2）。 */
-    var currentF1 = 0f
-        private set
-    var currentF2 = 0f
-        private set
-
-    private val grayBuf = ByteArray(512 * 256)
-    private val f1Buf = FloatArray(512)
-    private val f2Buf = FloatArray(512)
-    private val timeBuf = LongArray(512)
+    // 缓冲按**实际频点数**分配，不写死 ——
+    // 频点数变了而缓冲没变的话，`copyNew` 就会写越界。
+    private val maxColumns = 512
+    private val grayBuf = ByteArray(maxColumns * history.bins)
+    private val f1Buf = FloatArray(maxColumns)
+    private val f2Buf = FloatArray(maxColumns)
+    private val timeBuf = LongArray(maxColumns)
 
     /** 把新到的列搬进缓冲。 */
     fun pull() {
         val n = history.copyNew(lastColumn, grayBuf, f1Buf, f2Buf, timeBuf)
         if (n <= 0) return
         lastColumn = history.lastColumn
-
-        // 左移 n 列（每一行单独移）。
-        //
-        // 时间从左往右走，**最新的在右边**。
-        // 所以新数据进来时，老数据要往**左**挤，最老的从左边掉出去。
-        //
-        // （早先写成右移，结果每来一帧就把最右边那列顶掉 ——
-        //  屏幕上永远只有几列，越新越亮，看不出时间轴。）
-        val shift = minOf(n, VISIBLE_COLUMNS - 1)
-        for (r in 0 until bins) {
-            System.arraycopy(
-                pixels, r * VISIBLE_COLUMNS + shift,
-                pixels, r * VISIBLE_COLUMNS,
-                VISIBLE_COLUMNS - shift,
-            )
-        }
-        // F1/F2 轨迹同样左移
-        System.arraycopy(f1Track, shift, f1Track, 0, VISIBLE_COLUMNS - shift)
-        System.arraycopy(f2Track, shift, f2Track, 0, VISIBLE_COLUMNS - shift)
-
-        // 新列写到最右边
-        for (k in 0 until n) {
-            val col = VISIBLE_COLUMNS - n + k
-            val src = k * bins
-            for (b in 0 until bins) {
-                val g = grayBuf[src + b].toInt() and 0xFF
-                // 纵向翻转：频点 b（b=0 是最低频）放到第 (bins−1−b) 行
-                val row = bins - 1 - b
-                pixels[row * VISIBLE_COLUMNS + col] =
-                    (0xFF shl 24) or (g shl 16) or (g shl 8) or g
-            }
-            f1Track[col] = f1Buf[k]
-            f2Track[col] = f2Buf[k]
-        }
-        currentF1 = f1Buf[n - 1]
-        currentF2 = f2Buf[n - 1]
-
+        scroll.push(grayBuf, f1Buf, f2Buf, n)
     }
 }
