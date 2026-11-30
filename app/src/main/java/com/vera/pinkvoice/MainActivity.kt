@@ -31,7 +31,9 @@ class MainActivity : ComponentActivity() {
                             getExternalFilesDir(null),
                             "live-${System.currentTimeMillis()}.wav",
                         )
-                        val sec = engine.dumpRecentAudio(f, 20)
+                        // 分析域（11 kHz）：共振峰分析跑在这一层，
+                        // 对照时必须给参照工具同一段样本。
+                        val sec = engine.dumpAnalysisAudio(f, 20)
                         android.util.Log.i("PinkVoiceDiag", "DUMP ${f.absolutePath} ${sec}s")
                     }
                 },

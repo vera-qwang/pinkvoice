@@ -6,15 +6,15 @@
 # 步骤：
 #   1. 启动 App → 进 F1/F2 页 → 开始监听
 #   2. 录 N 秒（期间用户说话）
-#   3. dump 出 App 录到的**原始**音频
-#   4. 用参照工具分析同一段音频
+#   3. dump 出 App 的**分析域（11 kHz）**音频
+#   4. 用参照工具分析**同一段**音频
 #   5. 按墙钟时间对齐，逐帧比较
 #
 # 前提：手机开着「无线调试」，且已用 adb connect 连上。
 set -euo pipefail
 
 SECS="${1:-25}"
-ADB="${ADB:-~/Library/Android/sdk/platform-tools/adb}"
+ADB="${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${OUT:-/tmp/pv_parity}"
 mkdir -p "$OUT"
@@ -47,15 +47,38 @@ sleep 3
 kill $LOGPID 2>/dev/null || true
 
 DUMP="$($ADB -s "$SERIAL" logcat -d -s PinkVoiceDiag:* 2>&1 \
-        | grep -oE 'DUMP [^ ]+' | tail -1 | cut -d' ' -f2)"
+        | grep -oE 'DUMP [^ ]+' | tail -1 | cut -d' ' -f2 || true)"
 if [ -z "$DUMP" ]; then
     echo "没有拿到 dump" >&2
+    echo "（App 是不是崩了？）" >&2
+    $ADB -s "$SERIAL" logcat -d 2>&1 | grep -A 12 "FATAL EXCEPTION" | tail -14 >&2 || true
     exit 1
 fi
 $ADB -s "$SERIAL" pull "$DUMP" "$OUT/app.wav" >/dev/null
 echo "音频: $OUT/app.wav"
 
+# 原始逐帧读数（带样本位置）
+FRAMES="$OUT/frames.csv"
+DUMP_CSV="$($ADB -s "$SERIAL" shell ls "${DUMP%.wav}-frames.csv" 2>/dev/null | tr -d '\r' || true)"
+if [ -n "$DUMP_CSV" ]; then
+    $ADB -s "$SERIAL" pull "$DUMP_CSV" "$FRAMES" >/dev/null
+    echo "原始帧: $FRAMES"
+else
+    echo "没有原始帧 CSV" >&2
+    exit 1
+fi
+
 # ---- 参照工具 ----
+#
+# 分析的是 App 的**分析域**信号（11 kHz）——
+# 共振峰分析跑在这一层，给参照工具同一段样本才能比出算法本身的差。
+#
+# 参数和 App 对齐：
+#   0       时间步长（0 = 不降采样）
+#   5       共振峰个数（→ LPC 阶数 10，和 App 一致）
+#   5500    最高频率（11 kHz 的奈奎斯特频率）
+#   0.025   窗长 —— **这是半窗长**，实际是 50 ms（和 App 的 50 ms 高斯窗一致）
+#   50      预加重（Hz）
 PRAAT="${PRAAT:-/Applications/Praat.app/Contents/MacOS/Praat}"
 cat > "$OUT/analyze.praat" <<PRAAT
 Read from file: "$OUT/app.wav"
@@ -85,4 +108,4 @@ echo "参照工具输出: $OUT/praat.txt"
 
 # ---- 对照 ----
 /usr/bin/python3 "$HERE/tools/compare_device_parity.py" \
-    "$OUT/app.log" "$OUT/praat.txt" "$OUT/app.wav"
+    "$FRAMES" "$OUT/praat.txt" "$OUT/app.wav"

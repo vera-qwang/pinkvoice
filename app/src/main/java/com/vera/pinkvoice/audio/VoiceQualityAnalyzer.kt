@@ -51,6 +51,12 @@ private const val LPC_RATE = 11000
 private const val SPECTROGRAM_FFT_SIZE = 256
 private const val SPECTROGRAM_MAX_HZ = 5000f
 
+/** 分析域环形缓冲的秒数（够一次 20 秒对照）。 */
+private const val ANALYSIS_RING_SECONDS = 25
+
+/** 原始逐帧读数的环形缓冲容量（约 32 秒）。 */
+private const val RAW_FRAME_CAPACITY = 2048
+
 class VoiceQualityAnalyzer(
     /** 输入采样率（分析支路的速率）。 */
     private val sampleRate: Int = 16000,
@@ -226,6 +232,198 @@ class VoiceQualityAnalyzer(
     /** 频谱列的灰度缓冲（int 版本，给 toGray 用）。 */
     private val spectrogramGrayTmp = IntArray(spectrogram.bins)
 
+    /**
+     * 诊断用：**分析域（11 kHz）**信号的环形缓冲。
+     *
+     * ## 为什么要有这个
+     *
+     * 共振峰分析跑在 11 kHz 域（48 kHz → 16 kHz → 11 kHz）。
+     * 要和参照工具对照，就必须让参照工具分析**同一段 11 kHz 样本** ——
+     * 否则一边在 48 kHz 上算、一边在 11 kHz 上算，比的是两回事。
+     *
+     * 存的是**重采样之后、开窗之前**的连续流 ——
+     * 正是 LPC 那一帧一帧取窗的那份数据。
+     */
+    private val analysisRing = FloatArray(ANALYSIS_RING_SECONDS * lpcRate)
+
+    /** 分析域环形缓冲的写指针（下一个写入位置）。 */
+    private var analysisWrite = 0
+
+    /** 累计写入的样本数（用来算存了多少）。 */
+    private var analysisTotal = 0L
+
+    /**
+     * 11 kHz 流的**累计产出样本数**（全局单调递增）。
+     *
+     * 用来给每一帧标上「在流里的第几个样本」——
+     * 对照时按样本位置对齐，比按墙钟时间对齐准得多。
+     */
+    private var streamTotal = 0L
+
+    /**
+     * 把重采样后的样本存进环形缓冲。
+     *
+     * 只在诊断模式开着时才有意义（正式版不占内存）。
+     */
+    @Synchronized
+    private fun appendAnalysis(src: FloatArray, count: Int) {
+        if (count <= 0) return
+        val cap = analysisRing.size
+        var off = 0
+        var left = count
+        while (left > 0) {
+            val chunk = minOf(left, cap - analysisWrite)
+            System.arraycopy(src, off, analysisRing, analysisWrite, chunk)
+            analysisWrite += chunk
+            off += chunk
+            left -= chunk
+            if (analysisWrite == cap) analysisWrite = 0
+        }
+        analysisTotal += count
+    }
+
+    /**
+     * 取最近的分析域样本（**按时间顺序**，最新的在最后）。
+     *
+     * @param out 输出缓冲
+     * @return 导出的音频在 11 kHz 流里的**起始样本位置**；
+     *         取不到数据时返回 −1。
+     *
+     * ## 为什么返回值是「起始位置」而不是「样本数」
+     *
+     * 采集线程一直在往环里写，导出是在**主线程**做的。
+     * 如果先拷贝数据、再去读「流总数」，两次读之间流过去的样本就丢了 ——
+     * 音频起点会被算偏（实测偏了 469 样本 ≈ 43 ms，
+     * 于是所有帧和音频整体错开，看起来像算法有几十赫兹的误差）。
+     *
+     * 所以：**起始位置必须和拷贝在同一次加锁里算出来。**
+     *
+     * 加锁的代价：采集线程每写一块要抢一次锁（一次 memcpy），
+     * 导出时独占几十毫秒 —— 对实时分析没有影响。
+     */
+    @Synchronized
+    fun snapshotAnalysis(out: FloatArray): Long {
+        val cap = analysisRing.size
+        // 三重取小：环形容量、已写入总量、**输出缓冲大小**。
+        // 少了最后一个，输出缓冲比环形短的时候就越界了。
+        val total = minOf(
+            minOf(analysisTotal, cap.toLong()),
+            out.size.toLong(),
+        ).toInt()
+        if (total <= 0) return -1L
+        val start = (analysisWrite - total + cap) % cap
+        val first = minOf(total, cap - start)
+        System.arraycopy(analysisRing, start, out, 0, first)
+        if (first < total) {
+            System.arraycopy(analysisRing, 0, out, first, total - first)
+        }
+        // 导出的这段是流的最后 total 个样本，
+        // 所以它在流里的起点 = 此刻的累计产出 − total。
+        return analysisTotal - total
+    }
+
+    /** 分析域采样率（= LPC 速率）。 */
+    val analysisRate: Int get() = lpcRate
+
+    // ---- 原始逐帧读数（诊断用，做逐帧对照） ----
+
+    /**
+     * 原始逐帧共振峰。
+     *
+     * 存的是 [LpcAnalyzer.extractFormants] 刚算出来的值 ——
+     * **没有**经过跟踪器、中位数平滑、限速。
+     *
+     * 界面上显示的值和这里的值不一样：显示值是平滑过的，
+     * 和参照工具的逐帧原始值直接比，比的是平滑，不是算法。
+     * 要验证算法，就得比这里的原始值。
+     */
+    private val rawFrameF1 = FloatArray(RAW_FRAME_CAPACITY)
+    private val rawFrameF2 = FloatArray(RAW_FRAME_CAPACITY)
+    private val rawFrameF3 = FloatArray(RAW_FRAME_CAPACITY)
+
+    /** 每帧在 11 kHz 流里的**起始样本位置**（全局递增）。 */
+    private val rawFramePos = LongArray(RAW_FRAME_CAPACITY)
+
+    /**
+     * 每帧分析的**头几个样本值**（诊断用）。
+     *
+     * 有了它，离线就能在导出的音频里**精确定位**这一帧的窗口 ——
+     * 不用猜时间偏移是多少。
+     */
+    private val rawFrameHead = IntArray(RAW_FRAME_CAPACITY * RAW_FRAME_HEAD_COUNT)
+
+    /** 每帧存几个样本值。 */
+    private companion object {
+        const val RAW_FRAME_HEAD_COUNT = 4
+    }
+
+    /** 原始帧环形缓冲的写指针。 */
+    private var rawFrameWrite = 0
+
+    /** 累计产生的原始帧数。 */
+    private var rawFrameTotal = 0L
+
+    /**
+     * 记一帧原始读数。
+     *
+     * @param pos 这一帧在 11 kHz 流里的起始样本位置
+     */
+    private fun recordRawFrame(pos: Long, f: LpcAnalyzer.Formants, head: FloatArray?) {
+        rawFrameF1[rawFrameWrite] = f.f1
+        rawFrameF2[rawFrameWrite] = f.f2
+        rawFrameF3[rawFrameWrite] = f.f3
+        rawFramePos[rawFrameWrite] = pos
+        if (head != null) {
+            for (k in 0 until RAW_FRAME_HEAD_COUNT) {
+                rawFrameHead[rawFrameWrite * RAW_FRAME_HEAD_COUNT + k] =
+                    (head[k] * 32767f).toInt()
+            }
+        }
+        rawFrameWrite = (rawFrameWrite + 1) % RAW_FRAME_CAPACITY
+        rawFrameTotal++
+    }
+
+    /**
+     * 把原始逐帧读数拷出来（按时间顺序）。
+     *
+     * @return 帧数
+     */
+    @Synchronized
+    fun copyRawFrames(
+        outPos: LongArray,
+        outF1: FloatArray,
+        outF2: FloatArray,
+        outF3: FloatArray,
+        outHead: IntArray,
+    ): Int {
+        val n = minOf(rawFrameTotal, RAW_FRAME_CAPACITY.toLong()).toInt()
+        if (n <= 0) return 0
+        val start = (rawFrameWrite - n + RAW_FRAME_CAPACITY) % RAW_FRAME_CAPACITY
+        for (k in 0 until n) {
+            val j = (start + k) % RAW_FRAME_CAPACITY
+            outPos[k] = rawFramePos[j]
+            outF1[k] = rawFrameF1[j]
+            outF2[k] = rawFrameF2[j]
+            outF3[k] = rawFrameF3[j]
+            for (k2 in 0 until RAW_FRAME_HEAD_COUNT) {
+                outHead[k * RAW_FRAME_HEAD_COUNT + k2] =
+                    rawFrameHead[j * RAW_FRAME_HEAD_COUNT + k2]
+            }
+        }
+        return n
+    }
+
+    /**
+     * 11 kHz 流的累计产出样本数（全局位置的上界）。
+     *
+     * 导出的音频是流的**最后**若干个样本，
+     * 所以音频第 0 个样本的全局位置 = 这个数 − 音频的样本数。
+     */
+    val analysisStreamTotal: Long get() = streamTotal
+
+    /** 分析域环形缓冲里有多少样本。 */
+    val analysisAvailable: Int get() = minOf(analysisTotal, analysisRing.size.toLong()).toInt()
+
     /** 诊断计数（每 16 帧打一次）。 */
     private var diagFrame = 0
 
@@ -280,6 +478,9 @@ class VoiceQualityAnalyzer(
             }
             System.arraycopy(scratch, 0, rateBuf, rateFill, n)
             rateFill += n
+            // 存一份分析域的原始流，诊断对照用
+            appendAnalysis(scratch, n)
+            streamTotal += n
         }
 
         // ② 在 11 kHz 上分帧
@@ -290,7 +491,12 @@ class VoiceQualityAnalyzer(
             fill += chunk
             consumed += chunk
             while (fill >= windowSize) {
-                processWindow(buf, windowSize)
+                // 这一帧在 11 kHz 流里的起始位置。
+                //
+                // buf 装的是**最老**的样本，rateBuf 装的是**最新**的，
+                // 所以 buf[0] 的全局位置 = 已产出总数 − rateBuf 剩余 − buf 已有。
+                val framePos = streamTotal - (rateFill - consumed) - fill
+                processWindow(buf, windowSize, framePos)
                 System.arraycopy(buf, hopSize, buf, 0, fill - hopSize)
                 fill -= hopSize
             }
@@ -346,8 +552,8 @@ class VoiceQualityAnalyzer(
         // 会打出几个中间值，看上去像「138% 的跳变」，其实界面没跳。
         if (formants.f1 > 0f) {
             Diagnostics.log(
-                "SHOW f1=%.0f f2=%.0f valid=%d".format(
-                    formants.f1, formants.f2, validFrames,
+                "SHOW f1=%.0f f2=%.0f f3=%.0f valid=%d".format(
+                    formants.f1, formants.f2, formants.f3, validFrames,
                 ),
             )
         }
@@ -394,7 +600,11 @@ class VoiceQualityAnalyzer(
      * @param samples 分析支路的样本
      * @param count 有效样本数
      */
-    private fun processWindow(samples: FloatArray = buf, count: Int = windowSize) {
+    private fun processWindow(
+        samples: FloatArray = buf,
+        count: Int = windowSize,
+        framePos: Long = -1L,
+    ) {
         // ---- 频谱：每一帧都算，不管有没有声音 ----
         //
         // 频谱图必须是**连续**的 —— 静音就是一列黑的，
@@ -423,12 +633,22 @@ class VoiceQualityAnalyzer(
         // 用户没说话时界面也在跳数。
         if (!voiced) {
             voicedRun = 0
+            // 门控掉的帧也要记 —— 对照要看到「这一帧算法没给出读数」，
+            // 而不是让这一帧从时间轴上消失。
+            if (framePos >= 0L) {
+                recordRawFrame(framePos, LpcAnalyzer.Formants(0f, 0f, 0f), samples)
+            }
             onInvalidFrame()
             return
         }
         // 起音确认：连续几帧都是语音才开始，挡掉噪音里的孤立误判
         voicedRun++
-        if (voicedRun < onsetFrames) return
+        if (voicedRun < onsetFrames) {
+            if (framePos >= 0L) {
+                recordRawFrame(framePos, LpcAnalyzer.Formants(0f, 0f, 0f), samples)
+            }
+            return
+        }
 
         val ok = lpc.analyze(samples, count)
         val raw = if (ok) lpc.extractFormants() else LpcAnalyzer.Formants(0f, 0f, 0f)
@@ -453,6 +673,13 @@ class VoiceQualityAnalyzer(
                     "SPEC " + spec.joinToString(" ") { "%d:%.0f".format(it.first, it.second) },
                 )
             }
+        }
+
+        // 原始逐帧读数：**先记下来**，不管后面判不判有效。
+        // 对照要看到「算法在这一帧算出了什么」，
+        // 哪怕那一帧最后被当成无效帧丢掉了。
+        if (framePos >= 0L) {
+            recordRawFrame(framePos, raw, samples)
         }
 
         if (!ok || raw.f1 <= 0f || raw.f2 <= 0f) {

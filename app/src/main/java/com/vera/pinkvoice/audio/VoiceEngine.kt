@@ -45,6 +45,9 @@ data class LatencyInfo(
  * 返听写在独立线程上（环形缓冲解耦），保证蓝牙等大缓冲输出设备不会反压
  * 住采集线程——采集一旦阻塞，麦克风缓冲溢出，音高曲线就会出现跳变。
  */
+/** 原始逐帧读数导出的最大帧数。 */
+private const val RAW_FRAME_DUMP_CAPACITY = 2048
+
 class VoiceEngine(
     private val preferredRate: Int = 48000,
     private val preferredAnalysisRate: Int = 16000,
@@ -866,6 +869,65 @@ class VoiceEngine(
             out.write(data, 0, got)
         }
         return got.toFloat() / (activeRate * 2)
+    }
+
+    /**
+     * 导出**分析域（11 kHz）**的音频。
+     *
+     * 共振峰分析跑在 11 kHz 域，所以要跟参照工具对照，
+     * 得把**同一段 11 kHz 样本**给它 ——
+     * 一边 48 kHz 一边 11 kHz 的话，比的是两回事。
+     *
+     * @param file 目标文件
+     * @param seconds 取最近多少秒
+     * @return 实际写出的秒数（0 表示没录到东西）
+     */
+    fun dumpAnalysisAudio(file: File, seconds: Int = 20): Float {
+        val q = quality ?: return 0f
+        val rate = q.analysisRate
+        val want = seconds * rate
+        val buf = FloatArray(want.coerceAtMost(q.analysisAvailable))
+        // 起始位置和数据**一起**取（见 snapshotAnalysis 的说明）：
+        // 分两次读的话，采集线程流过去的样本就丢了，起点会被算偏。
+        val audioStart = q.snapshotAnalysis(buf)
+        if (audioStart < 0L) return 0f
+        val got = buf.size
+
+        file.parentFile?.mkdirs()
+        file.outputStream().use { out ->
+            out.write(wavHeader(rate, got))
+            val pcm = ByteArray(got * 2)
+            for (i in 0 until got) {
+                val v = (buf[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                pcm[i * 2] = (v.toInt() and 0xFF).toByte()
+                pcm[i * 2 + 1] = ((v.toInt() shr 8) and 0xFF).toByte()
+            }
+            out.write(pcm)
+        }
+
+        // 原始逐帧读数另存一个 CSV。
+        //
+        // 带**样本位置**，对照时按样本对齐 —— 不用靠墙钟时间猜滞后量。
+        val pos = LongArray(RAW_FRAME_DUMP_CAPACITY)
+        val f1 = FloatArray(RAW_FRAME_DUMP_CAPACITY)
+        val f2 = FloatArray(RAW_FRAME_DUMP_CAPACITY)
+        val f3 = FloatArray(RAW_FRAME_DUMP_CAPACITY)
+        val head = IntArray(RAW_FRAME_DUMP_CAPACITY * 4)
+        val n = q.copyRawFrames(pos, f1, f2, f3, head)
+        if (n > 0) {
+            val csv = File(file.parentFile, file.nameWithoutExtension + "-frames.csv")
+            csv.writeText(buildString {
+                appendLine("# rate=$rate audioStart=$audioStart count=$n")
+                appendLine("# pos,f1,f2,f3   （pos = 该帧在 11 kHz 流里的起始样本位置）")
+                for (k in 0 until n) {
+                    val h = (0 until 4).joinToString(",") {
+                        head[k * 4 + it].toString()
+                    }
+                    appendLine("${pos[k]},${f1[k]},${f2[k]},${f3[k]},$h")
+                }
+            })
+        }
+        return got.toFloat() / rate
     }
 
     /** 生成 16-bit 单声道 WAV 头。 */
