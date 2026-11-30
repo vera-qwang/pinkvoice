@@ -17,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,9 +42,18 @@ import com.vera.pinkvoice.audio.VoiceEngine
  * 显示一个够不到的目标，只会让界面一直在说「没达标」。
  *
  * 分析口径本身是可靠的 —— 和参照工具逐帧对照，
- * 中位误差 F1 8.6 Hz、F2 19.2 Hz（见 `docs/vowel-training.md`）。
+ * 中位误差 F1 1.4 Hz、F2 2.3 Hz（见 `docs/vowel-training.md` §13）。
  *
- * ## 头部、控制条、导航栏由根页面 [PinkVoiceApp] 统一管。
+ * ## 界面刻意不加解释文字
+ *
+ * 这一页只留三样东西：**频谱图**、**三个读数**、**测量状态**。
+ *
+ * 之前还有「开口度」「舌位前后」这类说明和两个标题，
+ * 全是给懂行的人看的 —— 但看图的人本来就知道 F1/F2 是什么，
+ * 不懂的也不会因为多一行字就懂。去掉之后，频谱图能占满卡片，
+ * 读数也能做得更大。
+ *
+ * 头部、控制条、导航栏由根页面 [PinkVoiceApp] 统一管。
  */
 @Composable
 fun FormantContent(
@@ -69,15 +77,7 @@ fun FormantContent(
             .padding(top = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // ---------------- 说明 ----------------
-        Text(
-            text = "频谱 + 共振峰：粉点 = F1 / F2",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-
-        // ---------------- 轨迹 ----------------
+        // ---------------- 频谱 + 读数 ----------------
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -87,32 +87,15 @@ fun FormantContent(
             border = androidx.compose.foundation.BorderStroke(1.dp, palette.cardBorder),
         ) {
             Column(Modifier.padding(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "频谱 + F1/F2",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = if (quality.valid) "正在测量" else "等待声音",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
                 SpectrogramView(
                     history = engine.spectrogramHistory,
                     active = running,
+                    status = if (quality.valid) "正在测量" else "等待声音",
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
 
                 // ---- 读数 ----
                 Row(
@@ -122,37 +105,24 @@ fun FormantContent(
                     FormantReadout(
                         label = "F1",
                         value = quality.formants.f1,
-                        hint = "开口度",
                         active = quality.valid,
                         modifier = Modifier.weight(1f),
                     )
                     FormantReadout(
                         label = "F2",
                         value = quality.formants.f2,
-                        hint = "舌位前后",
                         active = quality.valid,
                         modifier = Modifier.weight(1f),
                     )
                     FormantReadout(
                         label = "F3",
                         value = quality.formants.f3,
-                        hint = "",
                         active = quality.valid,
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
         }
-
-        // ---------------- 分析口径 ----------------
-        //
-        // 让用户知道这些数字是怎么来的 —— 报一个来源不明的数字，
-        // 用户没法判断该信几分。
-        Text(
-            text = "口径：11 kHz 分析 · 50 ms 高斯窗 · 10 阶 LPC · 预加重 50 Hz",
-            fontSize = 10.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -163,10 +133,10 @@ fun FormantContent(
 private fun FormantReadout(
     label: String,
     value: Float,
-    hint: String,
     active: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val has = active && value > 0f
     Column(modifier = modifier) {
         Text(
             text = label,
@@ -174,21 +144,14 @@ private fun FormantReadout(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = if (active && value > 0f) "${value.toInt()} Hz" else "—",
-            fontSize = 15.sp,
+            text = if (has) "${value.toInt()} Hz" else "—",
+            fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (active && value > 0f) {
+            color = if (has) {
                 MaterialTheme.colorScheme.onBackground
             } else {
                 MaterialTheme.colorScheme.outline
             },
         )
-        if (hint.isNotEmpty()) {
-            Text(
-                text = hint,
-                fontSize = 9.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            )
-        }
     }
 }

@@ -78,6 +78,13 @@ fun SpectrogramView(
     history: SpectrogramHistory,
     /** 引擎是否在运行。 */
     active: Boolean = true,
+    /**
+     * 状态文字（显示在图内右上角）。
+     *
+     * 放在图里而不是图外面，是为了**省掉一整行标题** ——
+     * 频谱图能占满整张卡片。
+     */
+    status: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalVoicePalette.current
@@ -233,6 +240,26 @@ fun SpectrogramView(
                 topLeft = Offset(left, axisY + 1.dp.toPx()),
                 style = TextStyle(fontSize = 9.sp, color = palette.axisLabel.copy(alpha = 0.7f)),
             )
+
+            // ---- 状态（浮在图内右上角）----
+            status?.let { text ->
+                // 谱可能是亮的，文字得用亮色 + 半透明底才看得清
+                val style = TextStyle(fontSize = 10.sp, color = Color.White.copy(alpha = 0.88f))
+                val textW = measurer.measure(text, style).size.width.toFloat()
+                val textH = measurer.measure(text, style).size.height.toFloat()
+                // 右对齐到绘图区右缘
+                val px = left + w - textW - 3.dp.toPx()
+                val py = top + 3.dp.toPx()
+                drawRect(
+                    color = Color.Black.copy(alpha = 0.42f),
+                    topLeft = Offset(px - 4.dp.toPx(), py - 1.dp.toPx()),
+                    size = androidx.compose.ui.geometry.Size(
+                        textW + 7.dp.toPx(),
+                        textH + 3.dp.toPx(),
+                    ),
+                )
+                drawText(measurer, text, topLeft = Offset(px, py), style = style)
+            }
             // 频率单位放在纵轴**最下面**那格空白里
             // （500 Hz 刻度以下没有别的标签）。
             drawText(
