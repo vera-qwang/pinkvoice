@@ -91,6 +91,13 @@ data class VoicePalette(
     val femaleBand: Color,
     val trace: Color,
     /**
+     * 第二条轨迹线的颜色。
+     *
+     * 频谱图上要同时画 F1 和 F2，两条线如果同色就分不清谁是谁 ——
+     * 用品牌蓝给 F2、粉给 F1。
+     */
+    val traceSecondary: Color,
+    /**
      * 网格线颜色。
      *
      * **不透明**——强度完全由绘制时的 alpha 控制。
@@ -122,6 +129,7 @@ private val LightPalette = VoicePalette(
     maleBand = BrandBlue.copy(alpha = 0.24f),
     femaleBand = BrandPink.copy(alpha = 0.30f),
     trace = BrandPinkInk,
+    traceSecondary = BrandBlueInk,
     grid = Color(0xFF0F1115),
     axisLabel = Color(0x9E11161C),
     inTune = Color(0xFF0E9F5E),
@@ -141,6 +149,7 @@ private val DarkPalette = VoicePalette(
     maleBand = BrandBlue.copy(alpha = 0.18f),
     femaleBand = BrandPink.copy(alpha = 0.20f),
     trace = BrandPinkSoft,
+    traceSecondary = BrandBlueSoft,
     grid = Color(0xFFFFFFFF),
     axisLabel = Color(0x8CFFFFFF),
     inTune = Color(0xFF32D583),

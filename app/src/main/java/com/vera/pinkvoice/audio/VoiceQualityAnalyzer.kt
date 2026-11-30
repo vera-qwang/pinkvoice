@@ -42,6 +42,15 @@ package com.vera.pinkvoice.audio
  */
 private const val LPC_RATE = 11000
 
+/**
+ * 频谱图参数。
+ *
+ * 和 LPC 同一路 11 kHz 信号 —— 这样频谱和共振峰**逐帧对齐**，
+ * 点落在谱上的位置就是真正的共振峰位置。
+ */
+private const val SPECTROGRAM_FFT_SIZE = 256
+private const val SPECTROGRAM_MAX_HZ = 5000f
+
 class VoiceQualityAnalyzer(
     /** 输入采样率（分析支路的速率）。 */
     private val sampleRate: Int = 16000,
@@ -192,6 +201,31 @@ class VoiceQualityAnalyzer(
      */
     val formantHistory = FormantHistory()
 
+    /**
+     * 频谱分析器（11 kHz 域，和 LPC 同一路信号）。
+     *
+     * 必须**先于** [spectrogramHistory] 初始化 —— 后者要用它的频点数。
+     */
+    private val spectrogram = Spectrogram(
+        sampleRate = lpcRate,
+        fftSize = SPECTROGRAM_FFT_SIZE,
+        maxHz = SPECTROGRAM_MAX_HZ,
+    )
+
+    /**
+     * 频谱图历史（给界面画频谱用）。
+     *
+     * 和 [formantHistory] 是同一路数据的两面：频谱是「整条谱」，
+     * 共振峰是「谱上的几个点」。
+     */
+    val spectrogramHistory = SpectrogramHistory(bins = spectrogram.bins)
+
+    /** 频谱列的灰度缓冲。 */
+    private val spectrogramGray = ByteArray(spectrogram.bins)
+
+    /** 频谱列的灰度缓冲（int 版本，给 toGray 用）。 */
+    private val spectrogramGrayTmp = IntArray(spectrogram.bins)
+
     /** 诊断计数（每 16 帧打一次）。 */
     private var diagFrame = 0
 
@@ -279,6 +313,17 @@ class VoiceQualityAnalyzer(
                 val fromEnd = blockFrameCount - k          // 1 = 最后一帧
                 val t = if (blockEndTimeNs > 0) blockEndTimeNs - fromEnd * hopNs else 0L
                 formantHistory.add(t, blockF1[k], blockF2[k])
+                // 频谱列和它的 F1/F2 **同一时刻** ——
+                // UI 直接按列对齐，不用再按时间戳换算。
+                spectrogramHistory.add(
+                    t,
+                    blockGray.copyOfRange(
+                        k * spectrogram.bins,
+                        (k + 1) * spectrogram.bins,
+                    ),
+                    blockF1[k],
+                    blockF2[k],
+                )
             }
             blockFrameCount = 0
         }
@@ -313,6 +358,9 @@ class VoiceQualityAnalyzer(
      */
     private val blockF1 = FloatArray(64)
     private val blockF2 = FloatArray(64)
+
+    /** 本块每一帧的频谱列（展平存放，每帧 [spectrogram.bins] 个字节）。 */
+    private val blockGray = ByteArray(64 * spectrogram.bins)
     private var blockFrameCount = 0
 
 
@@ -347,6 +395,29 @@ class VoiceQualityAnalyzer(
      * @param count 有效样本数
      */
     private fun processWindow(samples: FloatArray = buf, count: Int = windowSize) {
+        // ---- 频谱：每一帧都算，不管有没有声音 ----
+        //
+        // 频谱图必须是**连续**的 —— 静音就是一列黑的，
+        // 有声突然开始时能看到那条边界。
+        //
+        // 之前这段放在门控之后，结果只有发声帧才有列：
+        // 8 秒才攒出 13 列，频谱图既不滚动也不连续。
+        val slot = blockFrameCount
+        if (slot < blockF1.size) {
+            val center = count / 2
+            val db = spectrogram.analyze(samples, center, count)
+            spectrogram.toGray(db, spectrogramGrayTmp)
+            for (i in spectrogramGrayTmp.indices) {
+                spectrogramGray[i] = spectrogramGrayTmp[i].toByte()
+            }
+            System.arraycopy(
+                spectrogramGray, 0,
+                blockGray, slot * spectrogram.bins,
+                spectrogram.bins,
+            )
+            blockFrameCount++
+        }
+
         // 门控：不是语音就根本不分析。
         // 否则环境噪音会被 LPC 拟合成「看起来很合理」的共振峰，
         // 用户没说话时界面也在跳数。
@@ -404,11 +475,13 @@ class VoiceQualityAnalyzer(
         val smooth = smoother.add(tracked.f1, tracked.f2)
         formants = LpcAnalyzer.Formants(smooth.f1, smooth.f2, raw.f3)
 
-        // 记下这一帧，等整块处理完再带时间戳写进历史
-        if (blockFrameCount < blockF1.size) {
-            blockF1[blockFrameCount] = smooth.f1
-            blockF2[blockFrameCount] = smooth.f2
-            blockFrameCount++
+        // 记下这一帧的 F1/F2，等整块处理完再带时间戳写进历史。
+        //
+        // 用的是**上面同一个 slot** —— 频谱列和它的 F1/F2 必须严格对应，
+        // 差一帧的话点就会落在谱的前一列上。
+        if (slot < blockF1.size) {
+            blockF1[slot] = smooth.f1
+            blockF2[slot] = smooth.f2
         }
 
     }

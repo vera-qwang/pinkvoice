@@ -18,10 +18,7 @@
 | 特性 | 说明 |
 |---|---|
 | 实时 F0 曲线 | 对数频率轴，半音辅助线，标注男声区 / 女声区参考音域带 |
-| 共振峰目标区 | 目标是一片**区域**不是一点 —— 告诉你 F1/F2 往前、往上抬了多少，差多少、往哪调 |
-| 元音身份 | 实时认出你在发哪个元音，和女性化目标分开显示，不混淆 |
-| 元音稳态训练 | 选一个目标元音，把它稳稳保持在目标区里，计时 |
-| 音色轴 | 薄虚 ↔ 厚实，用你自己的声音作基准（录一段 /a/ 即可） |
+| 频谱 + 共振峰 | 实时频谱图上叠 F1 / F2 轨迹 —— 点落在谱的**峰**上，这个读数才可信 |
 | 底部导航 | F0 / F1/F2 两个页面，随时切换 |
 | 音分指针表 | ±50 cent 偏差一眼可见，绿色为唱准区 |
 | 窗口统计 | 平均音高（音名 + 频率，曲线上有参考线）、平均响度与峰值 |
@@ -38,11 +35,11 @@
 
 <div align="center">
   <img src="docs/screenshots/light-theme-main.png" width="270" alt="F0 实时音高曲线">
-  <img src="docs/screenshots/formants.png" width="270" alt="元音图 F1/F2">
+  <img src="docs/screenshots/formants.png" width="270" alt="频谱图上叠加 F1/F2 轨迹">
   <img src="docs/screenshots/dark-theme.png" width="270" alt="深色主题">
 </div>
 
-<p align="center"><sub>F0 曲线 · 元音图 · 浅色 / 深色 / 跟随系统三档外观</sub></p>
+<p align="center"><sub>F0 曲线 · 频谱 + F1/F2 · 浅色 / 深色 / 跟随系统三档外观</sub></p>
 
 <div align="center">
   <img src="docs/screenshots/settings.png" width="300" alt="设置面板">
@@ -127,7 +124,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 |---|---|
 | 蓝牙延迟 ~390 ms | 物理限制，消不掉。Note 20 Ultra + Galaxy Buds Pro 实测输出延迟 378–410 ms。用有线或 USB-C 耳机练实时音准效果最好 |
 | 没接耳机时没有返听 | 手机扬声器会形成正反馈啸叫，所以没接耳机时直接不返听 |
-| 元音身份判定不给 | /啊/ 和 /哦/ 的区别主要在圆唇（影响 F3 和频谱倾斜），不在 F1/F2 上。只靠 F1/F2 分不出这两个 —— 这是元音图的天花板 |
+| 元音身份判定不给 | /啊/ 和 /哦/ 的区别主要在圆唇（影响 F3 和频谱倾斜），不在 F1/F2 上。只靠 F1/F2 分不出这两个 —— 这是共振峰的天花板。频谱图能看到圆唇造成的差异，但那要靠看 F3，不是自动判定 |
 | 息屏会停止 | 需要前台服务才能后台继续（计划中） |
 
 ## 参与贡献

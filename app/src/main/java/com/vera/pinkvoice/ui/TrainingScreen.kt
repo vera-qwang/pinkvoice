@@ -71,7 +71,7 @@ fun FormantContent(
     ) {
         // ---------------- 说明 ----------------
         Text(
-            text = "共振峰分析：F1 = 开口度，F2 = 舌位前后",
+            text = "频谱 + 共振峰：粉点 = F1 / F2",
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
@@ -93,7 +93,7 @@ fun FormantContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "最近 8 秒",
+                        text = "频谱 + F1/F2",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -105,10 +105,8 @@ fun FormantContent(
                     )
                 }
                 Spacer(Modifier.height(2.dp))
-                FormantTrace(
-                    history = engine.formantHistory,
-                    f1 = quality.formants.f1,
-                    f2 = quality.formants.f2,
+                SpectrogramView(
+                    history = engine.spectrogramHistory,
                     active = running,
                     modifier = Modifier
                         .fillMaxWidth()

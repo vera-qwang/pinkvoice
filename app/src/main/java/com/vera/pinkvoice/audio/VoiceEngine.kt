@@ -148,8 +148,18 @@ class VoiceEngine(
     val formantHistory: FormantHistory
         get() = quality?.formantHistory ?: emptyFormantHistory
 
+    /**
+     * 频谱图历史。
+     *
+     * 和 [formantHistory] 同一路数据 —— 每列频谱带着同一时刻的 F1/F2，
+     * 所以界面上的点能严丝合缝地落在谱上。
+     */
+    val spectrogramHistory: SpectrogramHistory
+        get() = quality?.spectrogramHistory ?: emptySpectrogramHistory
+
     /** 质量分析还没建起来时的占位。 */
     private val emptyFormantHistory = FormantHistory()
+    private val emptySpectrogramHistory = SpectrogramHistory()
 
     private val ring = PcmRingBuffer(RING_BYTES)
 
