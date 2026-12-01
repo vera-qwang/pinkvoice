@@ -121,7 +121,27 @@ class LpcAnalyzer(
      * 详见类文档。
      */
     private val preEmphasisHz: Float = 50f,
+    /**
+     * 求 LPC 系数的方法。
+     *
+     * 默认 [LpcMethod.Burg] —— 和参照工具一致，
+     * 而且**保证滤波器稳定**（反射系数恒满足 |k| ≤ 1）。
+     *
+     * [LpcMethod.Autocorrelation] 保留是为了对照和回归测试：
+     * 两种方法在加窗的语音帧上结果几乎相同，
+     * 但自相关法**不保证**稳定。
+     */
+    private val method: LpcMethod = LpcMethod.Burg,
 ) {
+
+    /** 求 LPC 系数的方法。 */
+    enum class LpcMethod {
+        /** Burg 法 —— 和参照工具一致，滤波器恒稳定。 */
+        Burg,
+
+        /** 自相关法（Yule-Walker 正规方程）—— 不保证稳定。 */
+        Autocorrelation,
+    }
     /**
      * 奈奎斯特频率（= 分析速率的一半）。
      *
@@ -141,11 +161,8 @@ class LpcAnalyzer(
     /** 预加重 + 加窗后的工作区。 */
     private var work = FloatArray(0)
 
-    /** Burg 的前向误差。 */
-    private var fwd = FloatArray(0)
-
-    /** Burg 的后向误差。 */
-    private var bwd = FloatArray(0)
+    /** Burg 求解器（复用内部缓冲）。 */
+    private val burg = BurgLpc(order)
 
     /** 本帧是否有效。 */
     var valid: Boolean = false
@@ -155,9 +172,8 @@ class LpcAnalyzer(
     fun prepare(frameSize: Int) {
         if (work.size != frameSize) {
             work = FloatArray(frameSize)
-            fwd = FloatArray(frameSize)
-            bwd = FloatArray(frameSize)
         }
+        burg.prepare(frameSize)
     }
 
     /**
@@ -185,8 +201,6 @@ class LpcAnalyzer(
             val pre = x - preEmphasis * prev
             prev = x
             work[i] = pre * gaussianWeight(i, count)
-            fwd[i] = work[i]
-            bwd[i] = work[i]
         }
 
         var energy = 0f
@@ -196,8 +210,28 @@ class LpcAnalyzer(
             return false
         }
 
-        valid = solveYuleWalker(count)
+        valid = when (method) {
+            LpcMethod.Burg -> solveBurg(count)
+            LpcMethod.Autocorrelation -> solveYuleWalker(count)
+        }
         return valid
+    }
+
+    /**
+     * 求 LPC 系数 —— **Burg 法**。
+     *
+     * 递推的细节见 [BurgLpc]。
+     */
+    private fun solveBurg(count: Int): Boolean {
+        val b = burg
+        b.prepare(count)
+        val coef = b.solve(work.copyOfRange(0, count)) ?: return false
+        for (i in coef.indices) {
+            if (!coef[i].isFinite()) return false
+        }
+        a[0] = 1f
+        for (i in 1..order) a[i] = coef[i]
+        return true
     }
 
     /**
