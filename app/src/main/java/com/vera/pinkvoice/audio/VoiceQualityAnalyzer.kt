@@ -40,7 +40,7 @@ package com.vera.pinkvoice.audio
  * 实测（五段真人录音，对照真 Praat）：11 kHz + 10 阶平均误差 23 Hz，
  * 而 12 kHz + 10 阶是 471 Hz（/o/ 的 F1/F2 会合并，F2 报成 F3）。
  */
-private const val LPC_RATE = 11000
+private const val LPC_RATE = AnalysisTiming.LPC_RATE
 
 /**
  * 频谱图参数。
@@ -68,7 +68,7 @@ class VoiceQualityAnalyzer(
     private val windowSize: Int = lpcRate / 20
 
     /** 16 ms 跳，和 YIN 一致，方便时间对齐。 */
-    private val hopSize: Int = lpcRate / 62
+    private val hopSize: Int = AnalysisTiming.HOP_SAMPLES
 
     /** 16 kHz → 11 kHz。 */
     private val resampler = Resampler16kTo11k()
@@ -224,7 +224,13 @@ class VoiceQualityAnalyzer(
      * 和 [formantHistory] 是同一路数据的两面：频谱是「整条谱」，
      * 共振峰是「谱上的几个点」。
      */
-    val spectrogramHistory = SpectrogramHistory(bins = spectrogram.bins)
+    val spectrogramHistory = SpectrogramHistory(
+        // 环形缓冲要装得下**最长**的那个显示窗口（30 秒）。
+        // 界面要显示多少秒由设置里的「回放窗口」决定，
+        // 但缓冲一次分配够，省得换设置时重建。
+        capacity = AnalysisTiming.capacityFor(AnalysisTiming.MAX_DISPLAY_SECONDS),
+        bins = spectrogram.bins,
+    )
 
     /** 频谱列的灰度缓冲。 */
     private val spectrogramGray = ByteArray(spectrogram.bins)

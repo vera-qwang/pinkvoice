@@ -23,11 +23,16 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vera.pinkvoice.audio.AnalysisTiming
 import com.vera.pinkvoice.audio.SpectrogramHistory
 import kotlin.math.roundToInt
 
-/** 可见的时间跨度（列数）。列速率约 62/s，所以大约 8 秒。 */
-private const val VISIBLE_COLUMNS = 480
+/**
+ * 可见的时间跨度由**显示窗口**决定，列数按 [AnalysisTiming] 算。
+ *
+ * 以前是写死的 480 列（≈ 7.7 秒，标成「8 秒前」），
+ * 现在跟着「回放窗口」走 —— 图形上看到的，就是回放会播出来的。
+ */
 
 /** 重绘间隔：20 fps。频谱是慢变量，再快也看不出差别。 */
 private const val SPECTRO_FRAME_INTERVAL_NS = 50_000_000L
@@ -78,6 +83,12 @@ fun SpectrogramView(
     history: SpectrogramHistory,
     /** 引擎是否在运行。 */
     active: Boolean = true,
+    /**
+     * 显示窗口（秒）。
+     *
+     * 跟「回放窗口」设置走 —— 图形上看到的，就是回放会播出来的。
+     */
+    windowSeconds: Int = AnalysisTiming.DEFAULT_DISPLAY_SECONDS,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalVoicePalette.current
@@ -87,8 +98,17 @@ fun SpectrogramView(
     //
     // 用 IntArray 而不是 Bitmap 当源，是为了能直接改单列；
     // 每帧再整块 setPixels 回 Bitmap（一次 JNI 调用，比逐列 setPixels 快得多）。
-    val state = remember(history) {
-        SpectrogramState(history)
+    // 可见的列数 = 窗口该有多少列。
+    val visibleColumns = remember(windowSeconds) {
+        AnalysisTiming.columnsFor(windowSeconds)
+    }
+    val state = remember(history, visibleColumns) {
+        SpectrogramState(history, visibleColumns)
+    }
+    // 窗口变了 → 新的滚动缓冲是空的 → 从历史重建一次，
+    // 不然屏幕会黑一片直到新数据填满。
+    LaunchedEffect(state) {
+        state.rebuildFromHistory()
     }
 
     val tick = remember { mutableLongStateOf(0L) }
@@ -132,11 +152,14 @@ fun SpectrogramView(
                 topLeft = Offset(left, top),
                 size = androidx.compose.ui.geometry.Size(w, h),
             )
-            state.bitmap.setPixels(state.scroll.pixels, 0, VISIBLE_COLUMNS, 0, 0, VISIBLE_COLUMNS, state.scroll.bins)
+            state.bitmap.setPixels(
+                state.scroll.pixels, 0, visibleColumns, 0, 0,
+                visibleColumns, state.scroll.bins,
+            )
             drawImage(
                 image = state.bitmap.asImageBitmap(),
                 srcOffset = androidx.compose.ui.unit.IntOffset(0, 0),
-                srcSize = androidx.compose.ui.unit.IntSize(VISIBLE_COLUMNS, state.scroll.bins),
+                srcSize = androidx.compose.ui.unit.IntSize(visibleColumns, state.scroll.bins),
                 dstOffset = androidx.compose.ui.unit.IntOffset(left.roundToInt(), top.roundToInt()),
                 dstSize = androidx.compose.ui.unit.IntSize(w.roundToInt(), h.roundToInt()),
             )
@@ -226,10 +249,13 @@ fun SpectrogramView(
                 ),
                 style = TextStyle(fontSize = 9.sp, color = palette.axisLabel),
             )
-            // 左边标一下时间跨度：列速率约 62/s，480 列 ≈ 7.7 秒
+            // 左边标一下时间跨度 —— 跟显示窗口一致。
+            //
+            // 以前是写死的「8 秒前」，而实际是 480 列 ÷ 62.147 列/秒 = 7.7 秒，
+            // 标得比实际长。现在列数是按窗口算的，标注也就准了。
             drawText(
                 measurer,
-                "8 秒前",
+                "$windowSeconds 秒前",
                 topLeft = Offset(left, axisY + 1.dp.toPx()),
                 style = TextStyle(fontSize = 9.sp, color = palette.axisLabel.copy(alpha = 0.7f)),
             )
@@ -302,23 +328,43 @@ private fun DrawScope.drawTrack(
  * 滚动逻辑在 [SpectrogramScroll] 里（纯逻辑，可单元测试），
  * 这里只负责把像素刷到 Bitmap 上。
  */
-private class SpectrogramState(private val history: SpectrogramHistory) {
+private class SpectrogramState(
+    private val history: SpectrogramHistory,
+    /** 可见的列数（= 显示窗口该有多少列）。 */
+    visibleColumns: Int,
+) {
     /** 滚动缓冲。 */
-    val scroll = SpectrogramScroll(VISIBLE_COLUMNS, history.bins)
+    val scroll = SpectrogramScroll(visibleColumns, history.bins)
 
     /** 绘图目标。 */
-    val bitmap: Bitmap = Bitmap.createBitmap(VISIBLE_COLUMNS, history.bins, Bitmap.Config.ARGB_8888)
+    val bitmap: Bitmap = Bitmap.createBitmap(visibleColumns, history.bins, Bitmap.Config.ARGB_8888)
 
     /** 已经处理到的列序号。 */
     private var lastColumn = 0L
 
     // 缓冲按**实际频点数**分配，不写死 ——
     // 频点数变了而缓冲没变的话，`copyNew` 就会写越界。
-    private val maxColumns = 512
+    private val maxColumns = visibleColumns
     private val grayBuf = ByteArray(maxColumns * history.bins)
     private val f1Buf = FloatArray(maxColumns)
     private val f2Buf = FloatArray(maxColumns)
     private val timeBuf = LongArray(maxColumns)
+
+    /**
+     * 刚建好时要**从历史里重建**一遍。
+     *
+     * 用户把窗口从 10 秒改成 30 秒时，新建的滚动缓冲是空的 ——
+     * 不重建的话屏幕上会是一片黑，
+     * 要等新的数据一列一列填满（30 秒）才恢复。
+     *
+     * 重建只做一次，之后走正常的增量路径。
+     */
+    fun rebuildFromHistory() {
+        val n = history.copyLast(maxColumns, grayBuf, f1Buf, f2Buf, timeBuf)
+        scroll.reset()
+        if (n > 0) scroll.push(grayBuf, f1Buf, f2Buf, n)
+        lastColumn = history.lastColumn
+    }
 
     /** 把新到的列搬进缓冲。 */
     fun pull() {

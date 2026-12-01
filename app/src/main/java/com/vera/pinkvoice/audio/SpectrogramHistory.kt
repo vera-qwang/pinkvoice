@@ -14,7 +14,7 @@ package com.vera.pinkvoice.audio
  * 如果分开存、靠时间戳对齐，中间差了半帧就会看出错位。
  */
 class SpectrogramHistory(
-    private val capacity: Int = 512,
+    private val capacity: Int = 2048,
     /** 每列的频点数。 */
     val bins: Int = 116,
 ) {
@@ -95,6 +95,40 @@ class SpectrogramHistory(
             outTime[k] = times[j]
         }
         lastColumn = totalColumns
+        return n
+    }
+
+    /**
+     * 取**最后** [count] 列（按时间升序），**不动** [lastColumn]。
+     *
+     * 界面改了显示窗口时要用它把滚动缓冲**重建**一遍 ——
+     * 新窗口的缓冲是空的，不重建的话用户会看到一片黑，
+     * 要等新的数据一列一列填满才恢复。
+     *
+     * @param count 要取的列数
+     * @return 实际取到的列数
+     */
+    @Synchronized
+    fun copyLast(
+        count: Int,
+        outGray: ByteArray,
+        outF1: FloatArray,
+        outF2: FloatArray,
+        outTime: LongArray,
+    ): Int {
+        val n = minOf(count, minOf(size, outF1.size))
+        if (n <= 0) return 0
+        // 最新的列在 head-1，往前数 n 列
+        var idx = head - 1
+        if (idx < 0) idx = capacity - 1
+        for (k in 0 until n) {
+            val j = (idx - (n - 1 - k) + capacity * 2) % capacity
+            val off = j * bins
+            System.arraycopy(gray, off, outGray, k * bins, bins)
+            outF1[k] = f1[j]
+            outF2[k] = f2[j]
+            outTime[k] = times[j]
+        }
         return n
     }
 

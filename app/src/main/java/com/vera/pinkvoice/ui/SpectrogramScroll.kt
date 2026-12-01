@@ -45,6 +45,20 @@ internal class SpectrogramScroll(
         private set
 
     /**
+     * 清空缓冲。
+     *
+     * 显示窗口变了 → 滚动缓冲重建 → 先清空再重新填。
+     * 不清的话旧窗口的列会留在新缓冲里，位置全是错的。
+     */
+    fun reset() {
+        pixels.fill(0)
+        f1Track.fill(0f)
+        f2Track.fill(0f)
+        currentF1 = 0f
+        currentF2 = 0f
+    }
+
+    /**
      * 把新到的列推进缓冲。
      *
      * @param gray 每列的灰度值（展平，列优先，每列 [bins] 个字节）

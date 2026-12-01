@@ -83,6 +83,7 @@ import com.vera.pinkvoice.audio.NoiseGate
 import com.vera.pinkvoice.audio.PitchMath
 import com.vera.pinkvoice.Prefs
 import com.vera.pinkvoice.audio.ReplayAction
+import com.vera.pinkvoice.audio.AnalysisTiming
 import com.vera.pinkvoice.audio.VoiceEngine
 import kotlin.math.abs
 import kotlin.math.log10
@@ -122,6 +123,13 @@ private data class Readout(
 @Composable
 fun MonitorContent(
     engine: VoiceEngine,
+    /**
+     * 显示窗口（秒）—— 跟「回放窗口」设置走。
+     *
+     * 曲线上看到的时间跨度和回放的长度一致，
+     * 这样「我要重听刚才那段」时能直接对上。
+     */
+    windowSeconds: Int = AnalysisTiming.DEFAULT_DISPLAY_SECONDS,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -130,6 +138,9 @@ fun MonitorContent(
 
     val status by engine.status.collectAsState()
     val running = status is EngineStatus.Running
+
+    // 曲线和窗口统计看的是同一段 —— 跟着「回放窗口」设置走。
+    val windowMs = windowSeconds * 1000L
 
     // 频率轴的可见范围：曲线上滑动 / 双指缩放可以调
     val freqRange = rememberFrequencyRange()
@@ -177,7 +188,7 @@ fun MonitorContent(
                 }
                 // 窗口统计：平均音高与响度。窗口和曲线看到的是同一段，
                 // 所以"曲线上的平均线"和"读数里的平均"永远对得上。
-                val windowStart = endNs - CURVE_WINDOW_MS * 1_000_000L
+                val windowStart = endNs - windowMs * 1_000_000L
                 val stats = engine.history.statsIn(windowStart, endNs)
                 val nextWithStats = next.copy(
                     avgHz = stats.avgHz,
@@ -324,6 +335,7 @@ fun MonitorContent(
                     PitchCurve(
                         history = engine.history,
                         offsetMs = engine.autoOffsetMs.collectAsState().value.toLong(),
+                        windowMs = windowMs,
                         modifier = Modifier
                             .fillMaxSize()
                             // 下边距给最下面那条音名标签留位：
@@ -353,12 +365,27 @@ fun MonitorContent(
                 ) {
                     // 频率范围。点一下回到默认。
                     FrequencyRangeChip(range = freqRange)
-                    Text(
-                        text = "对齐 ${engine.autoOffsetMs.collectAsState().value.roundToInt()} ms",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        // 时间跨度 —— 跟频谱图、回放长度用同一个窗口。
+                        //
+                        // 以前曲线上**没有**时间标注，只知道"最近若干秒"，
+                        // 不知道到底是几秒。
+                        Text(
+                            text = "${windowSeconds} 秒",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "对齐 ${engine.autoOffsetMs.collectAsState().value.roundToInt()} ms",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -386,12 +413,15 @@ private const val UI_FRAME_INTERVAL_MS = 33L
 internal const val DEVICE_SETTLE_MS = 400L
 
 /**
- * 曲线窗口时长（ms）。
+ * 曲线窗口时长（ms）—— **默认值**。
  *
  * 曲线和"窗口平均"必须用同一个窗口，否则两个数对不上——
  * 曲线上的平均线会和读数里显示的平均频率不在同一段数据上。
+ *
+ * 实际用的是「回放窗口」设置里的秒数（10 / 20 / 30），
+ * 这样图形上看到的和回放播出来的是同一段。
  */
-const val CURVE_WINDOW_MS = 6000L
+const val CURVE_WINDOW_MS = AnalysisTiming.DEFAULT_DISPLAY_SECONDS * 1000L
 
 /** 主题模式的中文名。 */
 val ThemeMode.displayName: String
@@ -789,7 +819,13 @@ internal val DEFAULT_NOISE_LEVEL =
         (NoiseGate.MAX_THRESHOLD_DB - NoiseGate.MIN_THRESHOLD_DB)
 
 /** 回放窗口的可选长度（秒）。 */
-private val REPLAY_WINDOW_OPTIONS = intArrayOf(10, 20, 30)
+/**
+ * 回放窗口的档位（秒）。
+ *
+ * 和图形显示区间用的是同一组数字（[AnalysisTiming.WINDOW_OPTIONS]）——
+ * 图形上看到的，就是回放会播出来的。
+ */
+private val REPLAY_WINDOW_OPTIONS = AnalysisTiming.WINDOW_OPTIONS
 
 /**
  * 降噪强度对应的门限（dBFS）。

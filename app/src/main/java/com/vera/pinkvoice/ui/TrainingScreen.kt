@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vera.pinkvoice.audio.AnalysisTiming
 import com.vera.pinkvoice.audio.VoiceEngine
 
 /**
@@ -58,6 +59,8 @@ import com.vera.pinkvoice.audio.VoiceEngine
 @Composable
 fun FormantContent(
     engine: VoiceEngine,
+    /** 显示窗口（秒）—— 跟「回放窗口」设置走。 */
+    windowSeconds: Int = AnalysisTiming.DEFAULT_DISPLAY_SECONDS,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalVoicePalette.current
@@ -90,6 +93,7 @@ fun FormantContent(
                 SpectrogramView(
                     history = engine.spectrogramHistory,
                     active = running,
+                    windowSeconds = windowSeconds,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),

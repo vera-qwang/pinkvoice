@@ -190,8 +190,10 @@ fun PinkVoiceApp(
 
         Box(Modifier.weight(1f)) {
             when (tab) {
-                AppTab.F0 -> MonitorContent(engine = engine)
-                AppTab.FORMANTS -> FormantContent(engine = engine)
+                // 两页的图形都按「回放窗口」显示 ——
+                // 图形上看到的，就是回放会播出来的。
+                AppTab.F0 -> MonitorContent(engine = engine, windowSeconds = replayWindow)
+                AppTab.FORMANTS -> FormantContent(engine = engine, windowSeconds = replayWindow)
             }
         }
 
