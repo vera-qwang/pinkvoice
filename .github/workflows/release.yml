@@ -155,10 +155,25 @@ jobs:
           fi
 
           echo "==> 创建 Release $TAG"
-          gh release create "$TAG" "$APK" \
-            --repo "$REPO" \
-            --title "PinkVoice $VERSION" \
-            --generate-notes
+          # 发布说明优先用仓库里的 `docs/releases/<标签>.md`。
+          #
+          # 自动生成的说明只有一行「Full Changelog」链接 ——
+          # 对一个挂着下载按钮的 App 来说太干了，
+          # 用户不知道这一版多了什么。
+          NOTES_FILE="$GITHUB_WORKSPACE/docs/releases/$TAG.md"
+          if [ -f "$NOTES_FILE" ]; then
+            echo "使用仓库里的发布说明: $NOTES_FILE"
+            gh release create "$TAG" "$APK" \
+              --repo "$REPO" \
+              --title "PinkVoice $VERSION" \
+              --notes-file "$NOTES_FILE"
+          else
+            echo "仓库里没有 $NOTES_FILE，改用自动生成的说明"
+            gh release create "$TAG" "$APK" \
+              --repo "$REPO" \
+              --title "PinkVoice $VERSION" \
+              --generate-notes
+          fi
 
           # 自检：确认发布出来的东西是"别人能看见且能下载"的状态。
           DRAFT=$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft)
