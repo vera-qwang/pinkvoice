@@ -799,34 +799,53 @@ class VoiceEngine(
                 quality = VoiceQualityAnalyzer(sampleRate = activeAnalysisRate)
             }
 
+                // ---- 回放期间**不做监测** ----
+                //
+                // 回放的声音是从耳机里出来的，麦克风会收到一点点泄漏；
+                // 扬声器模式下更严重 —— 回放声直接被麦克风收进去。
+                // 照常分析的话，界面上会出现一堆不是用户唱的读数。
+                //
+                // 停下来还有个好处：分析一停，界面就**冻结**在回放开始的那一刻 ——
+                // 用户可以一边听回放、一边对照当时的曲线。
+                //
+                // 注意 `decim`（抽取器）还是要照常喂 ——
+                // 它是个流式滤波器，中间跳过一块的话，
+                // 下一次处理时滤波器状态和信号就接不上了。
+                val analysing = !replay.active
+
                 // 质量分析放在 detector 之后：门控用的是**本块**的判定，
                 // 不是上一块的。
                 //
                 // captureNs 是本块最后一个样本的采集时刻 ——
                 // 共振峰历史用它给每一帧打时间戳（从块末尾倒推）。
-                detector.process(floatsAnalysis, m) { hz, clarity, rms ->
-                    // 用 YIN 的判定给共振峰分析做门控：
-                    // 不是语音帧就根本不跑 LPC，否则环境噪音会被
-                    // 拟合成「看起来很合理」的共振峰，界面在没人说话时乱跳。
-                    //
-                    // 阈值 0.5：实测语音段 clarity 中位 0.73–0.85（p10 ≥ 0.58），
-                    // 环境噪音段是 0.00。中间余量很大。
-                    quality?.voiced = hz > 0f && clarity >= 0.5f
-                    history.add(captureNs, hz, clarity, rms)
-                    if (++frameCount % 32 == 0) {
-                        // 诊断日志：原始检测值 vs 跟踪器输出，便于现场调参
-                        val stable = history.sampleAt(captureNs)?.hz ?: 0f
-                        Log.d(
-                            TAG,
-                            "pitch raw=%.1f stable=%.1f clarity=%.2f rms=%.4f".format(
-                                hz, stable, clarity, rms,
-                            ),
-                        )
+                if (analysing) {
+                    detector.process(floatsAnalysis, m) { hz, clarity, rms ->
+                        // 用 YIN 的判定给共振峰分析做门控：
+                        // 不是语音帧就根本不跑 LPC，否则环境噪音会被
+                        // 拟合成「看起来很合理」的共振峰，界面在没人说话时乱跳。
+                        //
+                        // 阈值 0.5：实测语音段 clarity 中位 0.73–0.85（p10 ≥ 0.58），
+                        // 环境噪音段是 0.00。中间余量很大。
+                        quality?.voiced = hz > 0f && clarity >= 0.5f
+                        history.add(captureNs, hz, clarity, rms)
+                        if (++frameCount % 32 == 0) {
+                            // 诊断日志：原始检测值 vs 跟踪器输出，便于现场调参
+                            val stable = history.sampleAt(captureNs)?.hz ?: 0f
+                            Log.d(
+                                TAG,
+                                "pitch raw=%.1f stable=%.1f clarity=%.2f rms=%.4f".format(
+                                    hz, stable, clarity, rms,
+                                ),
+                            )
+                        }
                     }
                 }
 
                 // 放在 detector 之后：门控用的是**本块**的判定，不是上一块的。
-                quality?.process(floatsAnalysis, m, captureNs)
+                //
+                // analyze=false 时只维护流式状态、不产出结果 ——
+                // 详见 [VoiceQualityAnalyzer.process] 的说明。
+                quality?.process(floatsAnalysis, m, captureNs, analyze = analysing)
             }
 
             if (n == BLOCK_FRAMES) updateLatency(rec, rate, totalRead)

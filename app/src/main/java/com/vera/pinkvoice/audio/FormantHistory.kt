@@ -23,6 +23,9 @@ class FormantHistory(
     var latestTimeNs: Long = 0L
         private set
 
+    /** 缓冲里有多少条记录（诊断和测试用）。 */
+    val count: Int get() = size
+
     @Synchronized
     fun add(timeNs: Long, f1Value: Float, f2Value: Float) {
         times[head] = timeNs
