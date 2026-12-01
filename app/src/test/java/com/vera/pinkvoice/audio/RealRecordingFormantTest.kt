@@ -169,8 +169,7 @@ class RealRecordingFormantTest {
             val t = start.toDouble() / 11000
             if (t >= t0 + m && t <= t1 - m) {
                 if (lpc.analyze(out.copyOfRange(start, start + frame), frame)) {
-                    val f = lpc.extractFormants()
-                    val raw = if (f.f1 <= 1100f) f else LpcAnalyzer.Formants(0f, 0f, 0f)
+                    val raw = lpc.extractFormants()
                     val tracked = tracker.add(raw.f1, raw.f2)
                     val smooth = smoother.add(tracked.f1, tracked.f2)
                     series += smooth.f1
@@ -235,7 +234,7 @@ class RealRecordingFormantTest {
             if (t in from..to) {
                 if (lpc.analyze(out.copyOfRange(start, start + frame), frame)) {
                     val f = lpc.extractFormants()
-                    if (f.f1 > 0f && f.f2 > 0f && f.f1 <= 1100f) {
+                    if (f.f1 > 0f && f.f2 > 0f) {
                         f1s += f.f1
                         f2s += f.f2
                     }

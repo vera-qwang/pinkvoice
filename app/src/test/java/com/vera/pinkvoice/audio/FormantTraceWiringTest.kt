@@ -49,7 +49,18 @@ class FormantTraceWiringTest {
         )
         // 值是有效的共振峰
         assertTrue("F1 应该是合理值", f1[count - 1] > 100f && f1[count - 1] < 1200f)
-        assertTrue("F2 应该是合理值", f2[count - 1] > 400f && f2[count - 1] < 3000f)
+
+        // F2 只查「是个正数」——
+        //
+        // 这个测试的信号是**纯 200 Hz 正弦**，本来就没有真的 F2。
+        // 现在按参照工具的规则取「第 2 个根」，于是 F2 会紧挨着 F1
+        // （实测 187 / 222 Hz）—— 这**不是 bug**，正是新规则该有的样子。
+        //
+        // 早先这里断言 F2 ∈ (400, 3000)，那是旧规则
+        // （「F2 必须比 F1 高 200 Hz」）留下的残留。
+        // 共振峰的**准确度**由 [RealRecordingFormantTest] 用真实录音守着。
+        assertTrue("F2 应该是个正数", f2[count - 1] > 0f && f2[count - 1].isFinite())
+        assertTrue("F2 不该低于 F1", f2[count - 1] >= f1[count - 1])
     }
 
     @Test

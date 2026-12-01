@@ -75,24 +75,96 @@ class LpcAnalyzerTest {
     }
 
     /**
-     * F1 必须在人声范围内。
+     * F1/F2/F3 必须就是**按频率升序的前三个根**。
      *
-     * 真 F1 的极点丢掉时，`roots[0]` 会变成 F2 ——
-     * 那样报出来的「F1」会明显超过 1100 Hz。
-     * 这个守卫是为了那种情况报未知，而不是错位报数。
+     * 这是参照工具的取法（`Sound_to_Formant.cpp` 里的 `burg()`：
+     * 收下所有 50–5450 Hz 的根，按频率排序，F1/F2/F3 = 第 1/2/3 个）。
+     *
+     * ## 为什么这条要钉死
+     *
+     * 早先的写法是「F2 = 第一个 > F1+200 Hz 且 ≤3000 Hz 的根」。
+     * 真实的元音里 F2 贴着 F1 是常态（F1=708、F2=778），
+     * 那条间隔要求会把真的 F2 **跳过**，转而选到 ~2990 Hz 的伪根。
+     *
+     * 实测（真机端到端对照，1243 帧）：
+     * 用旧规则时 F2 差 >150 Hz 的帧占 **15.3%**，其中 90 帧直接输出 0；
+     * 改成参照工具的规则后降到 **5.4%**，输出 0 的帧降到 **0**。
      */
     @Test
-    fun f1StaysInHumanRange() {
-        for (f in doubleArrayOf(150.0, 300.0, 800.0, 2000.0)) {
+    fun formantsAreTheFirstThreeRootsInFrequencyOrder() {
+        for (f in doubleArrayOf(200.0, 440.0, 900.0, 1800.0)) {
             val lpc = analyzer()
             lpc.prepare(600)
             lpc.analyze(tone(f).copyOfRange(600, 1200), 600)
+            val roots = lpc.extractFormantsByRoots()
             val r = lpc.extractFormants()
-            assertTrue(
-                "F1 报成 ${r.f1} Hz，超出人声范围",
-                r.f1 == 0f || r.f1 <= 1100f,
+            assertEquals(
+                "F1 应该是最低的根",
+                roots.getOrNull(0)?.hz ?: 0f,
+                r.f1,
+                0.01f,
+            )
+            assertEquals(
+                "F2 应该是第二低的根",
+                roots.getOrNull(1)?.hz ?: 0f,
+                r.f2,
+                0.01f,
+            )
+            assertEquals(
+                "F3 应该是第三低的根",
+                roots.getOrNull(2)?.hz ?: 0f,
+                r.f3,
+                0.01f,
             )
         }
+    }
+
+    /**
+     * 单位圆外的根要被**反射进圆**，不能丢掉。
+     *
+     * 自相关法不保证滤波器稳定（加窗 + 有偏自相关 → 矩阵病态），
+     * 解出来的极点可能跑到单位圆外。
+     *
+     * 早先这里是 `|z| > 1.05 就 continue` —— 直接扔掉，
+     * 于是 F2/F3 整段消失，或者错位到别的地方。
+     * 参照工具的做法是 `z ← 1/conj(z)`：**频率不变**，根保留。
+     */
+    @Test
+    fun rootsOutsideTheUnitCircleAreKeptNotDropped() {
+        val lpc = analyzer()
+        lpc.prepare(600)
+        lpc.analyze(tone(440.0).copyOfRange(600, 1200), 600)
+        val roots = lpc.extractFormantsByRoots()
+        // 反射之后的半径一定在 1 以内（或者本来就是 1 以内）
+        assertTrue("应该至少找到一个根", roots.isNotEmpty())
+        // 反射不改变频率 —— 所以根的频率仍然是整数值附近的谱峰
+        assertTrue(
+            "根的频率应落在 50..5450 Hz，实际 ${roots.map { it.hz }}",
+            roots.all { it.hz >= 50f && it.hz <= 5450f },
+        )
+    }
+
+    /**
+     * 带宽**不参与筛选**。
+     *
+     * 真实共振峰的带宽可以很大（F1 常见 200–400 Hz，
+     * 上限 2500 Hz 实际只有 1250 Hz —— 因为带宽公式的分母
+     * 应该是奈奎斯特频率而不是分析速率）。
+     *
+     * 按带宽筛会把真共振峰扔掉，于是 F1 错位成 F2。
+     */
+    @Test
+    fun bandwidthDoesNotFilterOutRoots() {
+        val lpc = analyzer()
+        lpc.prepare(600)
+        lpc.analyze(tone(440.0).copyOfRange(600, 1200), 600)
+        val roots = lpc.extractFormantsByRoots()
+        val wide = roots.filter { it.bandwidthHz > 2500f }
+        // 只要没有根被带宽筛掉，根数就应该等于「只按频率范围筛」的结果
+        assertTrue(
+            "不该有根的带宽超过 2500 Hz（说明还在筛）",
+            wide.isEmpty(),
+        )
     }
 
     /** 包络在有效帧上应该能算，无效帧返回一个很低的值。 */

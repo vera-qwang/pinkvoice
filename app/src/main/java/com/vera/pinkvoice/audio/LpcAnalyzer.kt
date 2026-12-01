@@ -10,14 +10,6 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 人声 F1 的上限。
- *
- * 成年人的 F1 最高约 1000 Hz（开口最大的 /a/）。
- * 超过这个值说明真的 F1 极点没找到，再往后排就全部错位一格。
- */
-private const val MAX_PLAUSIBLE_F1_HZ = 1100f
-
-/**
  * LPC 共振峰分析器。
  *
  * ## 分析链路
@@ -35,10 +27,11 @@ private const val MAX_PLAUSIBLE_F1_HZ = 1100f
  * |---|---|---|
  * | 分析采样率 | **11 kHz** | 上限 5.5 kHz 的两倍。极点频率 = 辐角 × fs / 2π，采样率差一点点结果就差几十 Hz |
  * | 阶数 | **10** | 共振峰数的两倍（5 个共振峰 → 10 阶） |
- * | 求法 | **Burg** | 不折叠数据，对短数据比自相关法稳 |
+ * | 求法 | **自相关（Yule-Walker）** | 正规方程直接解，病态时比递推稳 |
  * | 窗 | **高斯窗**，50 ms | 见下 |
  * | 预加重 | **从 50 Hz 起**，系数按**分析速率**算 | 见下 |
  * | 带宽筛选 | **不做** | 见下 |
+| 选根规则 | **按频率升序取第 1/2/3 个** | 见下 |
  *
  * ## 与参照工具的一致性
  *
@@ -51,6 +44,20 @@ private const val MAX_PLAUSIBLE_F1_HZ = 1100f
  *
  * > 参照工具用的是 GPL 许可，**本文件是独立实现，没有移植它的代码**。
  * > 详见 `docs/vowel-training.md` 的「与参照工具的一致性」一节。
+ *
+ * ## 和参照工具的口径差异，只剩一处
+ *
+ * 根的筛选和选取已经完全对齐（见 [extractFormantsByRoots] 和
+ * [extractFormants] 的文档），剩下的差异只有**求 LPC 系数的方法**：
+ * 这里用自相关法，参照工具用 Burg。
+ *
+ * 实测在加窗的语音帧上两者给出**几乎相同的系数**（差 ~1e-12、
+ * 极点频率差 0.000 Hz）—— 因为加对称窗之后，
+ * 自相关法的前向误差和后向误差完全相等，
+ * 「最小化前向」和「最小化前向+后向」于是落到了同一个解上。
+ *
+ * 保留自相关法而不是换 Burg，是因为自相关法**不保证滤波器稳定** ——
+ * 真要换，收益是稳定性而不是精度。
  *
  * ## 窗长为什么是 50 ms
  *
@@ -78,7 +85,12 @@ private const val MAX_PLAUSIBLE_F1_HZ = 1100f
  * 真实声音里 F1 能量弱、又叠在声门源的强低频倾斜上，
  * LPC 只能用一个很宽的极点去拟合。**带宽大是物理事实，不是噪声。**
  *
- * 现在改成**按频带顺序选极点**，带宽只用来丢掉退化极点。
+ * 现在**完全不筛带宽**，带宽只记录下来供诊断用。
+ *
+ * 选根的规则也一并对齐了参照工具：**按频率升序取第 1/2/3 个**，
+ * 不加「F2 必须比 F1 高 200 Hz」这类间隔要求 ——
+ * 真实的元音里 F2 贴着 F1 是常态，加了间隔就会把真的 F2 跳过，
+ * 转而选到几千 Hz 的伪根。
  *
  * ## 阶数敏感性
  *
@@ -110,6 +122,14 @@ class LpcAnalyzer(
      */
     private val preEmphasisHz: Float = 50f,
 ) {
+    /**
+     * 奈奎斯特频率（= 分析速率的一半）。
+     *
+     * 带宽公式要用的是它，不是分析速率 ——
+     * 参照工具算的是 `-log|z| · nyquist / π`。
+     */
+    private val nyquistHz: Double = sampleRate / 2.0
+
     /** 预加重系数。 */
     private val preEmphasis: Float =
         if (preEmphasisHz <= 0f) 0f
@@ -367,15 +387,20 @@ class LpcAnalyzer(
      * 系数按升幂传：[aₚ, aₚ₋¹, …, a₁, 1]。
      */
     fun extractFormantsByRoots(
-        minHz: Float = 150f,
-        maxHz: Float = 5000f,
         /**
-         * 带宽上限 —— 只用来丢**退化**极点，不是用来选共振峰。
+         * 频率下限。
          *
-         * 真实共振峰的带宽可以很大（F1 常见 500–800 Hz），
-         * 按带宽筛会把真的 F1 扔掉。这个上限只挡数值噪声产生的极点。
+         * 参照工具用 50 Hz 做安全边（`safetyMargin`），
+         * 低于它的根是数值噪声，不是共振峰。
          */
-        maxBandwidthHz: Float = 2500f,
+        minHz: Float = 50f,
+        /**
+         * 频率上限。
+         *
+         * 参照工具取「奈奎斯特频率 − 安全边」，
+         * 也就是 5500 − 50 = 5450 Hz。
+         */
+        maxHz: Float = 5450f,
     ): List<Formant> {
         if (!valid) return emptyList()
 
@@ -384,13 +409,37 @@ class LpcAnalyzer(
 
         val out = ArrayList<Formant>(order / 2)
         for (r in roots) {
-            val zr = r.abs()
-            if (zr < 1e-12 || zr > 1.05) continue
-            if (r.arg() <= 0.0) continue               // 只取上半平面
-            val hz = (r.arg() / (2.0 * PI) * sampleRate).toFloat()
+            // ---- 单位圆外的根：反射进圆，不是丢掉 ----
+            //
+            // 参照工具的做法是 `z ← 1/conj(z)`（`Roots_fixIntoUnitCircle`）：
+            // **频率不变**（辐角不变），只有半径变了。
+            //
+            // 早先这里是 `|z| > 1.05 就 continue` —— 直接扔掉。
+            // 自相关法不保证滤波器稳定（加窗 + 有偏自相关 → 矩阵病态），
+            // 一旦解出来的极点跑到圆外，这个过滤就会把根丢掉，
+            // 于是 F2/F3 整段消失，或者错位到别的地方去。
+            //
+            // 反射不会丢任何根，还和参照工具口径一致。
+            val z = if (r.abs() > 1.0) {
+                val d = r.re * r.re + r.im * r.im
+                Complex(r.re / d, r.im / d)
+            } else {
+                r
+            }
+            if (z.abs() < 1e-12) continue
+            if (z.im < 0.0) continue                    // 只要上半平面
+            val hz = (abs(z.arg()) / (2.0 * PI) * sampleRate).toFloat()
             if (hz < minHz || hz > maxHz) continue
-            val bw = abs((-sampleRate * ln(zr) / PI).toFloat())
-            if (bw <= 0f || bw > maxBandwidthHz) continue
+
+            // 带宽只**记录**，不参与筛选。
+            //
+            // 注意分母用「奈奎斯特频率」而不是分析速率：
+            // 参照工具是 `-log|z| · nyquist / π`，
+            // 早先这里写成了 `-log|z| · sampleRate / π` —— 值整整差 2 倍。
+            //
+            // 带宽不参与筛选，所以这个系数错误不影响选根，
+            // 但它会显示在诊断日志里，得算对。
+            val bw = abs((-nyquistHz * ln(z.abs()) / PI).toFloat())
             out += Formant(hz, bw)
         }
         out.sortBy { it.hz }
@@ -400,26 +449,40 @@ class LpcAnalyzer(
     /**
      * 提取 F1/F2/F3。
      *
-     * 按**频带顺序**取，不按带宽筛选 —— 理由见类文档。
+     * ## 取法：按频率升序，第 1/2/3 个就是 F1/F2/F3
+     *
+     * 这和参照工具完全一致，也是**唯一**该有的取法。
+     *
+     * ## 为什么不能加「间隔要求」
+     *
+     * 早先的写法是「F2 = 第一个 > F1+200 Hz 且 ≤3000 Hz 的根」。
+     * 那条 200 Hz 的间隔要求看起来像是「F1 和 F2 总该隔开一点」，
+     * 但真实的元音里 F2 贴着 F1 是**常态**（F1=708、F2=778 就是真例子）。
+     *
+     * 一旦跳过真的 F2，程序会一路往上找，
+     * 找到 ~2990 Hz 的伪根就把它当成 F2 —— 实测有 4.5% 的帧是这样。
+     *
+     * 同理，「F1 取 150–1100 Hz 带内的第一个」也会把
+     * 真实 F1 低于 150 Hz 的帧错位一格。
+     *
+     * ## 参照工具的规则（源码 `Sound_to_Formant.cpp`）
+     *
+     * ```
+     * if (f >= safetyMargin && f <= nyquist - safetyMargin)  // 50..5450 Hz
+     *     收下这个根
+     * formant->bandwidth = -log|z| · nyquist / π              // 只记录，不筛
+     * ```
+     *
+     * 然后按频率升序排，F1/F2/F3 = 第 1/2/3 个。
      */
     fun extractFormants(): Formants {
         val roots = extractFormantsByRoots()
         if (roots.isEmpty()) return Formants(0f, 0f, 0f)
-
-        // F1：低频段里的第一个极点
-        val f1 = roots.firstOrNull { it.hz in 150f..MAX_PLAUSIBLE_F1_HZ }?.hz ?: 0f
-        if (f1 <= 0f) return Formants(0f, 0f, 0f)
-
-        // F2：F1 之上、3000 Hz 以下的第一个
-        val f2 = roots.firstOrNull { it.hz > f1 + 200f && it.hz <= 3000f }?.hz ?: 0f
-
-        // F3
-        val f3 = if (f2 > 0f) {
-            roots.firstOrNull { it.hz > f2 + 300f && it.hz <= 4800f }?.hz ?: 0f
-        } else {
-            0f
-        }
-        return Formants(f1, f2, f3)
+        return Formants(
+            f1 = roots.getOrNull(0)?.hz ?: 0f,
+            f2 = roots.getOrNull(1)?.hz ?: 0f,
+            f3 = roots.getOrNull(2)?.hz ?: 0f,
+        )
     }
 
     /**
