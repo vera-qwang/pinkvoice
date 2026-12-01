@@ -90,7 +90,6 @@ fun FormantContent(
                 SpectrogramView(
                     history = engine.spectrogramHistory,
                     active = running,
-                    status = if (quality.valid) "正在测量" else "等待声音",
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
