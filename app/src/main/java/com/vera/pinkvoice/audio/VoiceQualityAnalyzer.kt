@@ -166,9 +166,6 @@ class VoiceQualityAnalyzer(
     /** 连续语音帧计数。 */
     private var voicedRun: Int = 0
 
-    /** 上一块是不是「暂停分析」状态（回放期间）。 */
-    private var wasPaused = false
-
     /** 连续无效帧计数（不是语音 / 算不出共振峰）。 */
     private var invalidRun: Int = 0
 
@@ -473,50 +470,9 @@ class VoiceQualityAnalyzer(
      *
      * @param samples 分析支路的样本
      * @param count 有效样本数
-     * @param analyze
-     *   **false = 只维护流式状态，不产出结果。**
-     *
-     *   回放时用这个：重采样、缓冲、帧的推进全都照常，
-     *   只是不跑 LPC、不写频谱列、不写共振峰历史。
-     *
-     *   ## 为什么不干脆整个 `process` 都不调用
-     *
-     *   那样**分析流会断掉** —— 暂停期间的声音整段丢掉，
-     *   诊断导出的音频里会缺一块，帧的位置和音频也对不上。
-     *
-     *   保持流式状态连续，导出的音频才是完整的，
-     *   帧的位置也始终和音频对得上。
-     *
-     *   ## 恢复时为什么要丢掉攒下的半帧
-     *
-     *   流式状态是连续的，所以暂停期间攒下的那半帧还在缓冲里。
-     *   恢复后的第一帧会是「暂停期间的尾巴 + 恢复后的开头」拼起来的。
-     *
-     *   暂停期间用户多半没在唱，那半帧是安静的，
-     *   拼出来的帧影响不大 —— 但恢复后的第一帧
-     *   应该是**纯粹的恢复后音频**，所以这里直接把它丢掉。
      */
-    fun process(
-        samples: FloatArray,
-        count: Int,
-        blockEndTimeNs: Long = 0L,
-        analyze: Boolean = true,
-    ) {
+    fun process(samples: FloatArray, count: Int, blockEndTimeNs: Long = 0L) {
         if (count <= 0) return
-
-        // ---- 恢复分析：丢掉暂停期间攒下的半帧 ----
-        //
-        // 不丢的话，恢复后的第一帧是「暂停期间的尾巴 + 恢复后的开头」，
-        // LPC 算出来是个混合值。
-        if (analyze) {
-            if (wasPaused) {
-                wasPaused = false
-                fill = 0
-                rateFill = 0
-            }
-        } else {
-            wasPaused = true
-        }
 
         // ① 16 kHz → 11 kHz。一次处理整块，产出约 11/16 的样本数。
         val maxOut = count * 11 / 16 + 8
@@ -546,9 +502,7 @@ class VoiceQualityAnalyzer(
                 // buf 装的是**最老**的样本，rateBuf 装的是**最新**的，
                 // 所以 buf[0] 的全局位置 = 已产出总数 − rateBuf 剩余 − buf 已有。
                 val framePos = streamTotal - (rateFill - consumed) - fill
-                if (analyze) {
-                    processWindow(buf, windowSize, framePos)
-                }
+                processWindow(buf, windowSize, framePos)
                 System.arraycopy(buf, hopSize, buf, 0, fill - hopSize)
                 fill -= hopSize
             }
@@ -763,6 +717,18 @@ class VoiceQualityAnalyzer(
             blockF2[slot] = smooth.f2
         }
 
+    }
+
+    /**
+     * 丢掉缓冲里的半帧（不碰历史、不碰计数器）。
+     *
+     * 回放结束时用：回放的音频和实时音频是两段不相干的声音，
+     * 拼在一帧里算出来的共振峰是个怪值。
+     */
+    @Synchronized
+    fun flushStreaming() {
+        fill = 0
+        rateFill = 0
     }
 
     /** 清空所有状态。 */

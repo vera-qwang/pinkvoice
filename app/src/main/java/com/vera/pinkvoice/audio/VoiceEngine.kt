@@ -73,6 +73,14 @@ class VoiceEngine(
         private const val BLOCK_FRAMES = 1024
 
         /**
+         * 回放馈送通道的容量（字节）。
+         *
+         * 要装得下 AudioTrack 的缓冲（最多 ~200 ms）加上分析线程的调度延迟，
+         * 256 KB（约 5.3 秒 @ 48 kHz）足够。
+         */
+        private const val REPLAY_FEED_BYTES = 256 * 1024
+
+        /**
          * 录音缓冲的最大长度（秒）。
          *
          * 48 kHz 单声道 PCM16 = 96 KB/s，30 秒约 2.9 MB。
@@ -204,6 +212,25 @@ class VoiceEngine(
 
     /** 保护回放状态机的切换。 */
     private val replayLock = Any()
+
+    /**
+     * 回放音频 → 分析支路的交接带。
+     *
+     * 播放线程写、采集线程读。详见 [ReplayAnalysisFeed]。
+     */
+    private val replayFeed = ReplayAnalysisFeed(REPLAY_FEED_BYTES)
+
+    /**
+     * 回放的时间基准：回放开始的那一刻（纳秒）。
+     *
+     * 分析支路用它给回放里的每一帧打时间戳。
+     */
+    @Volatile
+    private var replayBaseNs = 0L
+
+    /** 回放里已经播出的样本数（用来算每一帧的时刻）。 */
+    @Volatile
+    private var replaySamples = 0L
 
     /** 返听线程的"有新活干"信号。 */
     private val monitorSignal = MonitorSignal()
@@ -467,6 +494,19 @@ class VoiceEngine(
             replay.begin(data)
             _replaying.value = true
         }
+
+        // 回放的时间基准：分析支路用它给回放里的每一帧打时间戳。
+        //
+        // 用回放自己的进度，而不是麦克风的采集时刻 ——
+        // 回放的内容是**几秒前**录的，用麦克风的时间戳会整体错位。
+        replayBaseNs = System.nanoTime()
+        replaySamples = 0L
+        // 上一段回放可能留了数据在馈送里
+        replayFeed.clear()
+        // 回放的音频和实时音频是两段不相干的声音，
+        // 拼在一帧里算出来的共振峰是个怪值。
+        quality?.flushStreaming()
+
         syncMonitorThread()
         // 用 Long 算：got 最多 288 万字节，×1000 就超过 Int 上限了
         // （30 秒窗口时 got*1000 = 28.8 亿 > 21.47 亿，会溢出成负数）。
@@ -526,6 +566,10 @@ class VoiceEngine(
         synchronized(replayLock) {
             replay.finish()
             _replaying.value = false
+            // 回放结束 → 回到实时音频。
+            // 把半帧丢掉：回放的尾音和实时的新音拼在一起是怪值。
+            quality?.flushStreaming()
+            replayFeed.clear()
             ring.clear()
         }
     }
@@ -713,11 +757,19 @@ class VoiceEngine(
         val floatsMonitor = FloatArray(BLOCK_FRAMES)
         val floatsAnalysis = FloatArray(activeAnalysisRate / 8)
 
+        // 回放期间用的缓冲（分析的数据源换成正在播放的音频）
+        val replayBytes = ByteArray(BLOCK_FRAMES * 4)
+        val replayFloats = FloatArray(BLOCK_FRAMES * 2)
+
         var totalRead = 0L
         var tsFrame = 0L
         var tsNs = 0L
         var sinceAnchor = 0
         var frameCount = 0
+
+        // 回放的时间基准：回放开始的那一刻，以及已播出的样本数。
+        var replayBaseNs = 0L
+        var replaySamples = 0L
 
         while (running) {
             val n = rec.read(pcm, 0, BLOCK_FRAMES)
@@ -726,6 +778,51 @@ class VoiceEngine(
                 continue
             }
             totalRead += n
+
+            // ---- 回放：分析的数据源换成**正在播放的音频** ----
+            //
+            // 频谱图和曲线要显示的是回放的内容，不是麦克风此刻收到的东西。
+            // 麦克风照常读（不读的话 AudioRecord 的缓冲会溢出，
+            // 恢复监听时会读到一截过期数据），但这一块数据不用。
+            if (replay.active) {
+                // 时间戳锚点照常更新（延迟测量要用）
+                if (++sinceAnchor >= 8) {
+                    sinceAnchor = 0
+                    val ts = AudioTimestamp()
+                    if (timestampProbe.read(rec, ts)) {
+                        tsFrame = ts.framePosition
+                        tsNs = ts.nanoTime
+                    }
+                }
+                // 取正在播放的音频（播放线程按播放速度喂进来的）
+                val got = replayFeed.read(replayBytes)
+                if (got > 1) {
+                    val frames = got / 2
+                    for (i in 0 until frames) {
+                        val lo = replayBytes[i * 2].toInt() and 0xFF
+                        val hi = replayBytes[i * 2 + 1].toInt()
+                        replayFloats[i] = ((hi shl 8) or lo).toShort() / 32768f
+                    }
+                    // 时间戳：按回放自己的进度算。
+                    //
+                    // 不能用麦克风的采集时刻 —— 那是「麦克风什么时候收到这段声音」，
+                    // 而回放的内容是**几秒前**录的。
+                    // 用回放自己的进度算，界面上的时间轴才对得上。
+                    replaySamples += frames
+                    val t = replayBaseNs +
+                        replaySamples * 1_000_000_000L / activeRate
+
+                    val m = decim.process(replayFloats, frames, floatsAnalysis)
+                    if (m > 0) {
+                        detector.process(floatsAnalysis, m) { hz, clarity, rms ->
+                            quality?.voiced = hz > 0f && clarity >= 0.5f
+                            history.add(t, hz, clarity, rms)
+                        }
+                        quality?.process(floatsAnalysis, m, t)
+                    }
+                }
+                continue
+            }
 
             // 浮点化——返听和分析共用这一份，省一次转换
             for (i in 0 until n) floatsFull[i] = pcm[i] / 32768f
@@ -799,53 +896,34 @@ class VoiceEngine(
                 quality = VoiceQualityAnalyzer(sampleRate = activeAnalysisRate)
             }
 
-                // ---- 回放期间**不做监测** ----
-                //
-                // 回放的声音是从耳机里出来的，麦克风会收到一点点泄漏；
-                // 扬声器模式下更严重 —— 回放声直接被麦克风收进去。
-                // 照常分析的话，界面上会出现一堆不是用户唱的读数。
-                //
-                // 停下来还有个好处：分析一停，界面就**冻结**在回放开始的那一刻 ——
-                // 用户可以一边听回放、一边对照当时的曲线。
-                //
-                // 注意 `decim`（抽取器）还是要照常喂 ——
-                // 它是个流式滤波器，中间跳过一块的话，
-                // 下一次处理时滤波器状态和信号就接不上了。
-                val analysing = !replay.active
-
                 // 质量分析放在 detector 之后：门控用的是**本块**的判定，
                 // 不是上一块的。
                 //
                 // captureNs 是本块最后一个样本的采集时刻 ——
                 // 共振峰历史用它给每一帧打时间戳（从块末尾倒推）。
-                if (analysing) {
-                    detector.process(floatsAnalysis, m) { hz, clarity, rms ->
-                        // 用 YIN 的判定给共振峰分析做门控：
-                        // 不是语音帧就根本不跑 LPC，否则环境噪音会被
-                        // 拟合成「看起来很合理」的共振峰，界面在没人说话时乱跳。
-                        //
-                        // 阈值 0.5：实测语音段 clarity 中位 0.73–0.85（p10 ≥ 0.58），
-                        // 环境噪音段是 0.00。中间余量很大。
-                        quality?.voiced = hz > 0f && clarity >= 0.5f
-                        history.add(captureNs, hz, clarity, rms)
-                        if (++frameCount % 32 == 0) {
-                            // 诊断日志：原始检测值 vs 跟踪器输出，便于现场调参
-                            val stable = history.sampleAt(captureNs)?.hz ?: 0f
-                            Log.d(
-                                TAG,
-                                "pitch raw=%.1f stable=%.1f clarity=%.2f rms=%.4f".format(
-                                    hz, stable, clarity, rms,
-                                ),
-                            )
-                        }
+                detector.process(floatsAnalysis, m) { hz, clarity, rms ->
+                    // 用 YIN 的判定给共振峰分析做门控：
+                    // 不是语音帧就根本不跑 LPC，否则环境噪音会被
+                    // 拟合成「看起来很合理」的共振峰，界面在没人说话时乱跳。
+                    //
+                    // 阈值 0.5：实测语音段 clarity 中位 0.73–0.85（p10 ≥ 0.58），
+                    // 环境噪音段是 0.00。中间余量很大。
+                    quality?.voiced = hz > 0f && clarity >= 0.5f
+                    history.add(captureNs, hz, clarity, rms)
+                    if (++frameCount % 32 == 0) {
+                        // 诊断日志：原始检测值 vs 跟踪器输出，便于现场调参
+                        val stable = history.sampleAt(captureNs)?.hz ?: 0f
+                        Log.d(
+                            TAG,
+                            "pitch raw=%.1f stable=%.1f clarity=%.2f rms=%.4f".format(
+                                hz, stable, clarity, rms,
+                            ),
+                        )
                     }
                 }
 
                 // 放在 detector 之后：门控用的是**本块**的判定，不是上一块的。
-                //
-                // analyze=false 时只维护流式状态、不产出结果 ——
-                // 详见 [VoiceQualityAnalyzer.process] 的说明。
-                quality?.process(floatsAnalysis, m, captureNs, analyze = analysing)
+                quality?.process(floatsAnalysis, m, captureNs)
             }
 
             if (n == BLOCK_FRAMES) updateLatency(rec, rate, totalRead)
@@ -1102,6 +1180,10 @@ class VoiceEngine(
                     Log.i(TAG, "REPLAY end")
                     0
                 } else {
+                    // 复制一份给分析支路 ——
+                    // 回放时频谱图和曲线要显示的正是这段内容，
+                    // 而不是麦克风此刻收到的东西。
+                    replayFeed.write(buf, got)
                     got
                 }
             } else {
