@@ -222,6 +222,17 @@ class VoiceEngine(
     private var monitorGate: NoiseGate? = null
 
     /**
+     * 返听线程的退出标志。
+     *
+     * 线程活着的时候**不能**被「忘掉」——
+     * 忘掉之后再来一次回放就会**开第二个线程**，
+     * 两个线程写同一个 AudioTrack，缓冲账目会被写坏 →
+     * native 崩溃（`releaseBuffer: mUnreleased out of range`）。
+     */
+    @Volatile
+    private var monitorShouldExit = false
+
+    /**
      * 回放音频 → 分析支路的交接带。
      *
      * 播放线程写、采集线程读。详见 [ReplayAnalysisFeed]。
@@ -633,9 +644,7 @@ class VoiceEngine(
                 syncMonitorThread()
             } else {
                 stopMonitorThread()
-                runCatching { player?.stop() }
-                runCatching { player?.release() }
-                player = null
+                releasePlayer()
             }
             Log.i(TAG, "monitoring disabled at runtime")
         }
@@ -661,20 +670,62 @@ class VoiceEngine(
      * 两者都没有 → 线程退出、通道暂停（但不释放，
      * 下次回放还能复用，也避免和"建新通道"抢同一个对象）。
      */
+    /**
+     * 安全地释放播放通道。
+     *
+     * **通道正在被监听线程用的时候绝不能释放。**
+     *
+     * 释放一个正被使用的 AudioTrack：
+     * - 线程还在 native write() 里 → 缓冲账目被踩坏 →
+     *   `releaseBuffer: mUnreleased out of range` → native SIGABRT（抓不住）
+     * - 或者 native 对象被释放后 write 还在跑 → SIGSEGV
+     *
+     * 所以：先让线程退出，**确认它真的死了**才释放。
+     * 万一它没死（卡在 write() 里），宁可**泄漏**一个通道 ——
+     * 泄漏一个通道比崩掉好得多。
+     */
+    private fun releasePlayer() {
+        val track = player
+        if (track == null) return
+        // 线程先退出 —— 它可能正拿着这个通道。
+        val dead = stopMonitorThread()
+        if (!dead) {
+            Log.w(TAG, "返听线程还没退出，通道先不释放（宁可泄漏也不能崩）")
+            return
+        }
+        runCatching { track.stop() }
+        runCatching { track.release() }
+        player = null
+    }
+
     private fun syncMonitorThread() {
         val track = player
         val need = track != null && (liveMonitorOn || replay.active)
         val alive = monitorThread?.isAlive == true
         if (need && !alive) {
-            track!!.setVolume(min(monitorGain, 1f))
-            track.play()
-            startMonitorThread(track)
-        } else if (need) {
-            // 线程活着但可能在等活——叫醒它。
-            signalMonitor()
+            // **不要在这里 play/pause 通道。**
+            //
+            // 通道状态只能由**监听线程自己**改 ——
+            // 别的线程在监听线程正阻塞在 write() 里的时候改状态，
+            // 会踩到 AudioTrack 的断言：
+            // `releaseBuffer: mUnreleased out of range` → native SIGABRT。
+            // （Java 层抓不住，只能崩。）
+            //
+            // 上一个线程还没退干净就**不能开新的** ——
+            // 两个线程写同一个通道，缓冲账目会被写坏，同样 native 崩溃。
+            if (monitorThread != null) {
+                monitorThread?.join(500)
+                if (monitorThread?.isAlive == true) {
+                    Log.w(TAG, "上一个返听线程还没退出，先不重开")
+                    return
+                }
+                monitorThread = null
+            }
+            startMonitorThread(track!!)
         } else if (alive) {
-            stopMonitorThread()
-            runCatching { track?.pause() }
+            // 线程活着：叫醒它，让它自己判断有没有活干。
+            // 没活干的话它会自己暂停通道并等着（见 [monitorLoop]）。
+            signalMonitor()
         }
     }
 
@@ -724,18 +775,29 @@ class VoiceEngine(
     }
 
     private fun startMonitorThread(track: AudioTrack) {
+        monitorShouldExit = false
         monitorThread = Thread({ monitorLoop(track) }, "voice-monitor").apply {
             priority = Thread.MAX_PRIORITY
             start()
         }
     }
 
-    private fun stopMonitorThread() {
+    /**
+     * 让返听线程退出，并等它**真的**退出来。
+     *
+     * @return 是否真的退出了（false = 还活着，不能释放通道）。
+     */
+    private fun stopMonitorThread(): Boolean {
         // 先叫醒它：线程空闲时在 monitorSignal 上等（最长 200 ms），
         // 不叫醒的话 join 要白等那么久——这是在 UI 线程上等的。
+        monitorShouldExit = true
         monitorSignal.signal()
         monitorThread?.join(500)
-        monitorThread = null
+        val dead = monitorThread?.isAlive != true
+        // 只有真的退出了才把引用丢掉 ——
+        // 忘掉一个还活着的线程，下一次就会开出第二个线程写同一个通道。
+        if (dead) monitorThread = null
+        return dead
     }
 
     fun stop() {
@@ -746,14 +808,15 @@ class VoiceEngine(
         // 叫醒可能在等的返听线程，别让 stop() 白等 200 ms
         monitorSignal.signal()
         captureThread?.join(500)
-        stopMonitorThread()
         captureThread = null
         runCatching { recorder?.stop() }
         runCatching { recorder?.release() }
-        runCatching { player?.stop() }
-        runCatching { player?.release() }
         recorder = null
-        player = null
+        // 通道最后释放 —— 走 [releasePlayer]，它会先确认返听线程真的退出了。
+        //
+        // 直接 `player?.release()` 的话，线程要是还卡在 write() 里，
+        // 释放正在被使用的通道会 native 崩溃（SIGABRT / SIGSEGV，Java 抓不住）。
+        releasePlayer()
         _status.value = EngineStatus.Idle
         // 保留最后一次测得的延迟，只把分析耗时刷新（停止后读数归零会让人误以为出错）
         val last = _latency.value
@@ -1256,13 +1319,22 @@ class VoiceEngine(
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val buf = ByteArray(BLOCK_FRAMES * 4)
 
+        // 通道当前是不是在播。
+        //
+        // **通道状态只由本线程改** —— 见 [syncMonitorThread] 的说明：
+        // 别的线程在 write() 飞行中改状态会触发 AudioTrack 的 native 断言。
+        var trackPlaying = false
+
         // 回放用的降噪：录音存的是原始信号（分析要用原始信号），
         // 播放时再降噪 —— 回放听到的仍然是干净的音频，
         // 和当时实时返听里听到的一致。
         val playBuf = ByteArray(BLOCK_FRAMES * 4)
         val playFloats = FloatArray(BLOCK_FRAMES * 2)
         val gate = monitorGate
-        while (running) {
+
+        // 退出标志：别的线程让它退出时（通道要释放了），
+        // 这里要能看到 —— 它是 @Volatile，写线程立刻能读到。
+        while (running && !monitorShouldExit) {
             // 没有实时返听、也没有快照 → 暂时没事干。
             //
             // 这里**不能直接退出线程**：退出和"UI 线程要重建线程"之间有竞态——
@@ -1271,9 +1343,25 @@ class VoiceEngine(
             //
             // 改成"等着"，由 UI 线程用 [signalMonitor] 叫醒。
             if (!replay.active && !liveMonitorOn) {
+                // 没东西可放 → 把通道暂停。
+                //
+                // 在**本线程**里暂停 —— 此刻本线程不在 write() 里，
+                // 所以不会出现「状态变更撞上飞行中的 write」。
+                if (trackPlaying) {
+                    runCatching { track.pause() }
+                    trackPlaying = false
+                }
                 // 等着。醒来后重新检查条件（signal 那边可能派了新活）。
                 if (!monitorSignal.awaitWork(false)) return
                 continue
+            }
+
+            // 要写了 → 恢复通道。
+            // 暂停过的通道不 play() 的话，write() 会一直阻塞（暂停的通道不消费缓冲）。
+            if (!trackPlaying) {
+                runCatching { track.setVolume(min(monitorGain, 1f)) }
+                runCatching { track.play() }
+                trackPlaying = true
             }
             val n = if (replay.active) {
                 // 回放中：喂快照，不再喂实时环形缓冲——实时返听自然就停了。

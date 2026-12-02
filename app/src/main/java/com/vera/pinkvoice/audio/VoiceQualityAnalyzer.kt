@@ -166,6 +166,15 @@ class VoiceQualityAnalyzer(
     /** 连续语音帧计数。 */
     private var voicedRun: Int = 0
 
+    /**
+     * 测试钩子：在 [process] 压缩缓冲之前调用一次。
+     *
+     * 只给单元测试用 —— 用来在「推进状态」的**中间**插入另一个线程的操作，
+     * 确定性复现跨线程清缓冲的竞态。
+     */
+    @Volatile
+    internal var beforeCompaction: (() -> Unit)? = null
+
     /** 连续无效帧计数（不是语音 / 算不出共振峰）。 */
     private var invalidRun: Int = 0
 
@@ -471,6 +480,7 @@ class VoiceQualityAnalyzer(
      * @param samples 分析支路的样本
      * @param count 有效样本数
      */
+    @Synchronized
     fun process(samples: FloatArray, count: Int, blockEndTimeNs: Long = 0L) {
         if (count <= 0) return
 
@@ -508,10 +518,33 @@ class VoiceQualityAnalyzer(
             }
         }
         if (consumed > 0) {
-            if (rateFill - consumed > 0) {
-                System.arraycopy(rateBuf, consumed, rateBuf, 0, rateFill - consumed)
+            // 测试钩子：在压缩缓冲**之前**调用一次。
+            //
+            // 用来把竞态窗口撑开 —— 见 [FlushStreamingRaceTest]。
+            // 正常运行时是 null，一次 volatile 读，可忽略。
+            beforeCompaction?.invoke()
+
+            // **只读一次** rateFill。
+            //
+            // 之前是 `if (rateFill - consumed > 0)` 和
+            // `arraycopy(..., rateFill - consumed)` 各读一次 ——
+            // 中间如果另一个线程把 rateFill 清零，
+            // 条件用的是旧值（通过），长度用的是新值（负数）→
+            // `System.arraycopy` 收到负的长度 → 崩溃。
+            //
+            // 真机崩溃栈：
+            // `ArrayIndexOutOfBoundsException: src.length=727 srcPos=177
+            //  dst.length=727 dstPos=0 length=-177`
+            val remaining = rateFill - consumed
+            if (remaining > 0) {
+                System.arraycopy(rateBuf, consumed, rateBuf, 0, remaining)
+                rateFill = remaining
+            } else {
+                // 不能让 rateFill 变成负数 ——
+                // 下一轮 `System.arraycopy(rateBuf, 0, rateBuf, rateFill, n)`
+                // 会用负的下标，又是一次崩溃。
+                rateFill = 0
             }
-            rateFill -= consumed
         }
 
         // 本块的帧写进历史。
@@ -724,6 +757,18 @@ class VoiceQualityAnalyzer(
      *
      * 回放结束时用：回放的音频和实时音频是两段不相干的声音，
      * 拼在一帧里算出来的共振峰是个怪值。
+     *
+     * ## 线程安全
+     *
+     * 这个方法从**监听线程**调（回放结束），
+     * 而 [process] 从**采集线程**调 —— 两个线程。
+     *
+     * `fill` / `rateFill` 是 `process()` 里的局部推进状态，
+     * 它清零的瞬间如果 `process()` 正在推进，就会出现
+     * `rateFill - consumed` 变成负数 →
+     * `System.arraycopy` 收到负的长度 → **ArrayIndexOutOfBoundsException**。
+     *
+     * 所以 [process] 和这个方法必须用**同一把锁**。
      */
     @Synchronized
     fun flushStreaming() {
@@ -732,6 +777,7 @@ class VoiceQualityAnalyzer(
     }
 
     /** 清空所有状态。 */
+    @Synchronized
     fun reset() {
         fill = 0
         validFrames = 0

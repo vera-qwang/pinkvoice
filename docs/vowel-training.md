@@ -1262,6 +1262,77 @@ REPLAY ana consumed=49487 rms=0.001669 hz=0 cl=0.00
 
 这一条钉在 `ReplaySignalConsistencyTest` 里。
 
+### 14.4d 回放时的两个崩溃
+
+回放功能上线后真机崩了两次，都是**并发**问题。
+
+#### 崩溃一：Java 层 ArrayIndexOutOfBoundsException
+
+```
+java.lang.ArrayIndexOutOfBoundsException: src.length=727 srcPos=177 dst.length=727 dstPos=0 length=-177
+    at java.lang.System.arraycopy(Native Method)
+    at VoiceQualityAnalyzer.process(VoiceQualityAnalyzer.kt:506)
+```
+
+`fill` / `rateFill` 是 `process()` 里的推进状态。
+`flushStreaming()`（回放结束时清半帧）从**监听线程**调，
+`process()` 从**采集线程**调 —— 两个线程。
+
+`flushStreaming()` 有 `@Synchronized`，但 `process()` **没有** ——
+锁形同虚设。清零的瞬间 `process()` 正在推进：
+
+```
+process():  consumed = 177, rateFill = 177   ← 推进中
+flush():    rateFill = 0                      ← 另一个线程清零
+process():  rateFill - consumed = -177        ← 负数 → arraycopy 崩
+```
+
+**修法**：`process()` 和 `flushStreaming()` 用**同一把锁**
+（Kotlin 的 `@Synchronized` 锁的是 `this`）。
+另外压缩缓冲时**只读一次** `rateFill` ——
+之前 `if (rateFill - consumed > 0)` 和 `arraycopy(..., rateFill - consumed)`
+各读一次，中间被清零就是条件用旧值、长度用新值。
+
+> 这条 bug 的**竞态窗口只有几个纳秒**，靠撞是撞不上的。
+> 所以测试用了一个钩子（`beforeCompaction`）把窗口撑开，
+> 再用 `Thread.holdsLock()` **直接验证互斥** —— 确定性，不靠运气。
+
+#### 崩溃二：native SIGABRT（AudioTrack 的断言）
+
+```
+Abort message: 'releaseBuffer: mUnreleased out of range,
+  !(stepCount:176 <= mUnreleased:16 <= mFrameCount:7696), BufferSizeInFrames:7696'
+signal 6 (SIGABRT) at AudioTrack::write
+```
+
+Java 层抓不住（native 崩溃），只能整个进程挂掉。
+
+两个成因：
+
+1. **别的线程在 `write()` 还在飞的时候改通道状态**
+   —— `syncMonitorThread()`（UI 线程调用）里有 `track.pause()`，
+   而监听线程可能正阻塞在 `write()` 里
+2. **两个线程同时写同一个通道**
+   —— `stopMonitorThread()` 原来把还活着的线程的引用丢掉
+   （`monitorThread = null`），下一次回放就**又开了一个线程**
+
+**修法**：
+
+- **通道状态只由监听线程自己改** —— 没活干时它自己 `pause()`，
+  要写时它自己 `play()`。别的线程一律不碰通道。
+  （暂停过的通道不 `play()` 的话，`write()` 会一直阻塞 ——
+  暂停的通道不消费缓冲。）
+- **监听线程只有一个** —— 加了 `monitorShouldExit` 退出标志，
+  `stopMonitorThread()` 要它**真的退出**才把引用丢掉；
+  上一个没退干净就**不开新的**。
+- **通道只在监听线程真的退出之后才释放** —— 线程没退出就宁可**泄漏**一个通道，
+  泄漏比崩掉好得多。
+
+#### 压测
+
+连按回放 10 次（每次中途打断）+ 20 次（穿插页面切换和退到后台）：
+**零崩溃**，进程健在，dropbox 里没有新的 native 崩溃记录。
+
 ### 14.5 LPC 方法没动，理由
 
 App 用**自相关法（Yule-Walker）**，参照工具用 **Burg**。
