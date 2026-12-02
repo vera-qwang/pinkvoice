@@ -214,6 +214,14 @@ class VoiceEngine(
     private val replayLock = Any()
 
     /**
+     * 监听线程专用的降噪器。
+     *
+     * 和采集线程那个是**两个实例** —— 门限器有内部状态（包络、增益），
+     * 两个线程共用一个会互相踩。
+     */
+    private var monitorGate: NoiseGate? = null
+
+    /**
      * 回放音频 → 分析支路的交接带。
      *
      * 播放线程写、采集线程读。详见 [ReplayAnalysisFeed]。
@@ -223,14 +231,23 @@ class VoiceEngine(
     /**
      * 回放的时间基准：回放开始的那一刻（纳秒）。
      *
-     * 分析支路用它给回放里的每一帧打时间戳。
+     * 分析支路用它给回放里的每一帧打时间戳，
+     * 也用它算「现在应该听到第几帧」。
      */
     @Volatile
-    private var replayBaseNs = 0L
+    private var replayStartNs = 0L
 
-    /** 回放里已经播出的样本数（用来算每一帧的时刻）。 */
+    /** 回放里已经消费掉的样本数（分析到哪儿了）。 */
     @Volatile
-    private var replaySamples = 0L
+    private var replayConsumed = 0L
+
+    /** 诊断用：回放支路最近一次的分析结果。 */
+    @Volatile
+    private var replayLastHz = 0f
+    @Volatile
+    private var replayLastClarity = 0f
+    @Volatile
+    private var replayLastRms = 0.0
 
     /** 返听线程的"有新活干"信号。 */
     private val monitorSignal = MonitorSignal()
@@ -400,6 +417,7 @@ class VoiceEngine(
         // 没有外接设备时完全不创建 AudioTrack——省内存、省 CPU，
         // 也从根本上杜绝了"内置扬声器拾取自己"的正反馈。
         noiseGate = NoiseGate(rate).also { it.level = noiseReductionLevel }
+        monitorGate = NoiseGate(rate).also { it.level = noiseReductionLevel }
         val track = if (monitoringEnabled) createTrack(rate) else null
         if (monitoringEnabled && track == null) {
             rec.release()
@@ -422,6 +440,7 @@ class VoiceEngine(
         liveMonitorOn = track != null
         ring.clear()
         noiseGate?.reset()
+        monitorGate?.reset()
         decimator!!.reset()
         yin!!.reset()
         history.clear()
@@ -491,21 +510,29 @@ class VoiceEngine(
         // 播放位置归零——听感上是"刚播的又从头来了一遍"。
         synchronized(replayLock) {
             if (replay.active) return false
+
+            // 回放状态必须在**挂上快照的同一把锁里**重置。
+            //
+            // 顺序反了会出竞态：采集线程看到 replay.active 已经为真，
+            // 却读到上一段回放的时间基准 —— 算出来的「该听到第几帧」
+            // 会是个巨大的数，于是把馈送里的数据一口气吃光。
+            //
+            // 时间基准：分析支路用它给回放里的每一帧打时间戳，
+            // 也用它算「现在应该听到第几帧」。
+            //
+            // 用回放自己的进度，而不是麦克风的采集时刻 ——
+            // 回放的内容是**几秒前**录的，用麦克风的时间戳会整体错位。
+            replayStartNs = System.nanoTime()
+            replayConsumed = 0L
+            // 上一段回放可能留了数据在馈送里
+            replayFeed.clear()
+            // 回放的音频和实时音频是两段不相干的声音，
+            // 拼在一帧里算出来的共振峰是个怪值。
+            quality?.flushStreaming()
+
             replay.begin(data)
             _replaying.value = true
         }
-
-        // 回放的时间基准：分析支路用它给回放里的每一帧打时间戳。
-        //
-        // 用回放自己的进度，而不是麦克风的采集时刻 ——
-        // 回放的内容是**几秒前**录的，用麦克风的时间戳会整体错位。
-        replayBaseNs = System.nanoTime()
-        replaySamples = 0L
-        // 上一段回放可能留了数据在馈送里
-        replayFeed.clear()
-        // 回放的音频和实时音频是两段不相干的声音，
-        // 拼在一帧里算出来的共振峰是个怪值。
-        quality?.flushStreaming()
 
         syncMonitorThread()
         // 用 Long 算：got 最多 288 万字节，×1000 就超过 Int 上限了
@@ -766,10 +793,7 @@ class VoiceEngine(
         var tsNs = 0L
         var sinceAnchor = 0
         var frameCount = 0
-
-        // 回放的时间基准：回放开始的那一刻，以及已播出的样本数。
-        var replayBaseNs = 0L
-        var replaySamples = 0L
+        var replayBlocks = 0
 
         while (running) {
             val n = rec.read(pcm, 0, BLOCK_FRAMES)
@@ -794,8 +818,23 @@ class VoiceEngine(
                         tsNs = ts.nanoTime
                     }
                 }
-                // 取正在播放的音频（播放线程按播放速度喂进来的）
-                val got = replayFeed.read(replayBytes)
+                // ---- 按**墙钟节奏**消费 ----
+                //
+                // 播放线程把回放的音频整块灌进馈送（AudioTrack 缓冲有 200 ms，
+                // 一次就能灌 200 ms 进去）。要是照着「有多少吃多少」来，
+                // 分析就会一阵一阵地跑 —— 界面上的频谱图在跳，不是往前走。
+                //
+                // 所以这里按墙钟算「现在应该听到第几帧」，
+                // 只消费到这个位置为止。馈送里的存货正好当缓冲用。
+                val elapsedNs = System.nanoTime() - replayStartNs
+                val target = elapsedNs * activeRate / 1_000_000_000L
+                var need = target - replayConsumed
+                if (need <= 0) {
+                    publishReplayState()
+                    continue
+                }
+                val maxBytes = minOf(need, (replayBytes.size / 2).toLong()).toInt() * 2
+                val got = replayFeed.read(replayBytes, maxBytes)
                 if (got > 1) {
                     val frames = got / 2
                     for (i in 0 until frames) {
@@ -808,19 +847,40 @@ class VoiceEngine(
                     // 不能用麦克风的采集时刻 —— 那是「麦克风什么时候收到这段声音」，
                     // 而回放的内容是**几秒前**录的。
                     // 用回放自己的进度算，界面上的时间轴才对得上。
-                    replaySamples += frames
-                    val t = replayBaseNs +
-                        replaySamples * 1_000_000_000L / activeRate
+                    replayConsumed += frames
+                    val t = replayStartNs +
+                        replayConsumed * 1_000_000_000L / activeRate
 
                     val m = decim.process(replayFloats, frames, floatsAnalysis)
                     if (m > 0) {
-                        detector.process(floatsAnalysis, m) { hz, clarity, rms ->
+                        var lastHz = 0f
+                    var lastClarity = 0f
+                    detector.process(floatsAnalysis, m) { hz, clarity, rms ->
                             quality?.voiced = hz > 0f && clarity >= 0.5f
+                            lastHz = hz
+                            lastClarity = clarity
                             history.add(t, hz, clarity, rms)
                         }
+                        replayLastHz = lastHz
+                        replayLastClarity = lastClarity
+                        replayLastRms = rmsOf(replayFloats, frames)
                         quality?.process(floatsAnalysis, m, t)
                     }
                 }
+                // 诊断：回放支路的消费进度、信号强度、音高判定。
+                //
+                // 「rms=0.000000」= 馈送里是静音 —— 这正是回放读数变「—」的
+                // 根因（降噪把安静段清零了，而分析必须看原始信号）。
+                if (Diagnostics.enabled && (++replayBlocks % 16 == 0)) {
+                    Log.d(
+                        TAG,
+                        "REPLAY ana consumed=%d pending=%d rms=%.6f hz=%.0f cl=%.2f".format(
+                            replayConsumed, replayFeed.pending, replayLastRms,
+                            replayLastHz, replayLastClarity,
+                        ),
+                    )
+                }
+                publishReplayState()
                 continue
             }
 
@@ -851,17 +911,24 @@ class VoiceEngine(
             //
             // 采集拿到的是 ShortArray（每样本 16 bit），
             // 内存录音器要的是字节序，所以逐样本拆成高低字节。
-            rawRecorder?.let { rec2 ->
-                for (i in 0 until n) {
-                    val v = pcm[i].toInt()
-                    rawBytes[i * 2] = (v and 0xFF).toByte()
-                    rawBytes[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
-                }
-                rec2.write(rawBytes, 0, n * 2)
+            for (i in 0 until n) {
+                val v = pcm[i].toInt()
+                rawBytes[i * 2] = (v and 0xFF).toByte()
+                rawBytes[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
             }
+            rawRecorder?.let { rec2 -> rec2.write(rawBytes, 0, n * 2) }
 
             if (!replay.active) {
-                audioRecorder.write(bytes, 0, n * 2)
+                // 录**原始**麦克风信号，不是降噪后的。
+                //
+                // 回放时分析的就是这份录音，而实时分析用的是原始信号 ——
+                // 两边必须一致，否则回放里显示的共振峰和当时实时看到的不一样。
+                //
+                // （之前录的是降噪后的：静音段被门限整段清零，
+                //   回放时 YIN 在大段静音里找不到周期，读数变成「—」。）
+                //
+                // 降噪放到**播放时**做 —— 回放听到的仍然是干净的音频。
+                audioRecorder.write(rawBytes, 0, n * 2)
             }
 
             // --- C. 实时返听 ---
@@ -1122,6 +1189,36 @@ class VoiceEngine(
     private var wasValid = false
 
     /** 把质量分析的结果发布出去（节流）。 */
+    /** 一段信号的均方根（诊断用）。 */
+    private fun rmsOf(x: FloatArray, n: Int): Double {
+        if (n <= 0) return 0.0
+        var sum = 0.0
+        for (i in 0 until n) {
+            val v = x[i].toDouble()
+            sum += v * v
+        }
+        return Math.sqrt(sum / n)
+    }
+
+    /**
+     * 回放期间发布状态。
+     *
+     * 回放分支走的是 `continue`，**不会**经过采集循环末尾的
+     * `updateLatency()` —— 那里面才有 `publishQuality()`。
+     * 不补这一下，界面上的 F1/F2/F3 读数就一直停在回放开始前的那一刻
+     * （甚至因为 valid=false 显示成「—」），只有轨迹图在动
+     * （轨迹走的是时间戳历史，不经过发布）。
+     *
+     * 只发布质量状态：延迟测量对回放没有意义（麦克风的数据这时没在分析），
+     * 所以延迟和丢样计数保持回放前的值。
+     */
+    private fun publishReplayState() {
+        val now = System.nanoTime()
+        if (now - lastPublishNs < PUBLISH_INTERVAL_NS) return
+        lastPublishNs = now
+        publishQuality()
+    }
+
     private fun publishQuality() {
         val q = quality ?: return
         if (Diagnostics.enabled && q.validFrames == 0 && wasValid) {
@@ -1158,6 +1255,13 @@ class VoiceEngine(
     private fun monitorLoop(track: AudioTrack) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val buf = ByteArray(BLOCK_FRAMES * 4)
+
+        // 回放用的降噪：录音存的是原始信号（分析要用原始信号），
+        // 播放时再降噪 —— 回放听到的仍然是干净的音频，
+        // 和当时实时返听里听到的一致。
+        val playBuf = ByteArray(BLOCK_FRAMES * 4)
+        val playFloats = FloatArray(BLOCK_FRAMES * 2)
+        val gate = monitorGate
         while (running) {
             // 没有实时返听、也没有快照 → 暂时没事干。
             //
@@ -1183,7 +1287,27 @@ class VoiceEngine(
                     // 复制一份给分析支路 ——
                     // 回放时频谱图和曲线要显示的正是这段内容，
                     // 而不是麦克风此刻收到的东西。
+                    //
+                    // **这份是原始信号** —— 和实时分析看到的是同一个东西，
+                    // 所以回放里的读数和你当时实时看到的一致。
                     replayFeed.write(buf, got)
+
+                    // 播放的那一份降噪（和实时返听用同一个门限）。
+                    if (gate != null && noiseReductionLevel > 0f) {
+                        val frames = got / 2
+                        for (i in 0 until frames) {
+                            val lo = buf[i * 2].toInt() and 0xFF
+                            val hi = buf[i * 2 + 1].toInt()
+                            playFloats[i] = ((hi shl 8) or lo).toShort() / 32768f
+                        }
+                        gate.process(playFloats, frames, playFloats)
+                        for (i in 0 until frames) {
+                            val v = (playFloats[i] * 32768f).toInt().coerceIn(-32768, 32767)
+                            playBuf[i * 2] = (v and 0xFF).toByte()
+                            playBuf[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+                        }
+                        System.arraycopy(playBuf, 0, buf, 0, got)
+                    }
                     got
                 }
             } else {
