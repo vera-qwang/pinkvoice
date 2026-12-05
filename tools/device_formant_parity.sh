@@ -54,19 +54,35 @@ if [ -z "$DUMP" ]; then
     $ADB -s "$SERIAL" logcat -d 2>&1 | grep -A 12 "FATAL EXCEPTION" | tail -14 >&2 || true
     exit 1
 fi
-$ADB -s "$SERIAL" pull "$DUMP" "$OUT/app.wav" >/dev/null
+
+# dump 落在**应用私有目录**（/data/data/<包名>/files/diagnostics）——
+# 外部存储在 Android 10 及以下别的 App 拿存储权限就能读，
+# 麦克风音频不能放在那里。
+#
+# 私有目录 `adb pull` 拉不了（没有 root），
+# debug 包可以用 `run-as` 以 App 的身份读出来。
+PKG="com.vera.pinkvoice"
+pull_internal() {
+    # $1 = 设备上的绝对路径，$2 = 本地目标路径
+    $ADB -s "$SERIAL" exec-out run-as "$PKG" cat "$1" > "$2"
+}
+pull_internal "$DUMP" "$OUT/app.wav"
+if [ ! -s "$OUT/app.wav" ]; then
+    echo "拉不到 dump 文件（路径 $DUMP）" >&2
+    echo "（debug 包才允许 run-as；release 包没有这个广播）" >&2
+    exit 1
+fi
 echo "音频: $OUT/app.wav"
 
 # 原始逐帧读数（带样本位置）
 FRAMES="$OUT/frames.csv"
-DUMP_CSV="$($ADB -s "$SERIAL" shell ls "${DUMP%.wav}-frames.csv" 2>/dev/null | tr -d '\r' || true)"
-if [ -n "$DUMP_CSV" ]; then
-    $ADB -s "$SERIAL" pull "$DUMP_CSV" "$FRAMES" >/dev/null
-    echo "原始帧: $FRAMES"
-else
+DUMP_CSV="${DUMP%.wav}-frames.csv"
+pull_internal "$DUMP_CSV" "$FRAMES"
+if [ ! -s "$FRAMES" ]; then
     echo "没有原始帧 CSV" >&2
     exit 1
 fi
+echo "原始帧: $FRAMES"
 
 # ---- 参照工具 ----
 #

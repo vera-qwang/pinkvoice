@@ -18,7 +18,8 @@ import kotlin.math.sqrt
  * 也是 Praat `To Formant` 用的同一条链路：
  *
  * ```
- * 预加重 → 加窗 → Burg 法求 LPC 系数 → 求反转多项式的根 → 根就是极点
+ * 预加重 → 加窗 → 自相关法（Yule-Walker 正规方程）求 LPC 系数
+ *          → 求反转多项式的根 → 根就是极点
  * ```
  *
  * ## 参数
@@ -40,7 +41,13 @@ import kotlin.math.sqrt
  * 反复调整到中位误差最小。
  *
  * 最终配置（11 kHz / 10 阶 / 50 ms 高斯窗 / 50 Hz 预加重 / 不筛带宽）
- * 在真人录音上的中位误差是 **F1 8.6 Hz、F2 19.2 Hz**。
+ * 在真人录音上的中位误差是 **F1 8.6 Hz、F2 19.2 Hz**
+ * —— 这是**按墙钟时间对齐**的离线测量。
+ *
+ * 真机上按**样本位置对齐**（同一段 11 kHz 音频、逐帧、948 帧）复测的结果是
+ * **F1 1.4 Hz、F2 2.3 Hz、F3 3.6 Hz**（中位偏差 < 0.5 Hz），
+ * 见 `docs/vowel-training.md` §13。
+ * 两个数字不矛盾：墙钟对齐会把导出时的滞后量算进误差里，样本对齐不会。
  *
  * > 参照工具用的是 GPL 许可，**本文件是独立实现，没有移植它的代码**。
  * > 详见 `docs/vowel-training.md` 的「与参照工具的一致性」一节。
@@ -56,8 +63,16 @@ import kotlin.math.sqrt
  * 自相关法的前向误差和后向误差完全相等，
  * 「最小化前向」和「最小化前向+后向」于是落到了同一个解上。
  *
- * 保留自相关法而不是换 Burg，是因为自相关法**不保证滤波器稳定** ——
- * 真要换，收益是稳定性而不是精度。
+ * 保留自相关法而不是换 Burg，有两个理由：
+ *
+ * 1. **它比 Burg 的递推不容易写错**——参照工具的 `VECburg` 是 GPL，不能抄；
+ *    真要换 Burg 只能照教科书重写，而 Burg 递推的符号约定很容易搞错。
+ * 2. **换 Burg 换不来额外收益**——唯一可能的理由（自相关法不保证滤波器稳定）
+ *    已经被"单位圆外的根**反射进圆**"这一步覆盖了，见 [extractFormantsByRoots]。
+ *
+ * 实测：两种方法在真实语音上**输出一个数都没变**；
+ * 而在纯正弦上 Burg 解出来的根反而跑到了单位圆外（|z| = 1.0106）。
+ * 详见 `docs/vowel-training.md` §14.5 / §14.6。
  *
  * ## 窗长为什么是 50 ms
  *
@@ -141,11 +156,29 @@ class LpcAnalyzer(
     /** 预加重 + 加窗后的工作区。 */
     private var work = FloatArray(0)
 
-    /** Burg 的前向误差。 */
-    private var fwd = FloatArray(0)
+    /**
+     * 自相关系数（复用）。
+     *
+     * ## 为什么预分配
+     *
+     * 以前每帧新建 `DoubleArray(order + 1)` —— 60 帧/秒就是 60 个短命对象。
+     * 现在**一次分配、帧间复用**，每帧只重填数值。
+     *
+     * 数值必须**逐位一致**：LPC 系数直接决定极点频率，
+     * 而这个 App 的 F1/F2 是逐帧对过 Praat 的（F1 1.4 Hz / F2 2.3 Hz）。
+     */
+    private val rBuf = DoubleArray(order + 1)
 
-    /** Burg 的后向误差。 */
-    private var bwd = FloatArray(0)
+    /**
+     * 高斯消元用的矩阵（复用）：`order` 行 × (`order`+1) 列。
+     *
+     * 以前每帧新建 `Array(order) { DoubleArray(order + 1) }` ——
+     * 也就是 11 个内部数组，60 帧/秒就是 660 个短命对象。
+     */
+    private val matBuf: Array<DoubleArray> = Array(order) { DoubleArray(order + 1) }
+
+    /** 回代用的解（复用）。 */
+    private val solBuf = DoubleArray(order)
 
     /** 本帧是否有效。 */
     var valid: Boolean = false
@@ -155,8 +188,6 @@ class LpcAnalyzer(
     fun prepare(frameSize: Int) {
         if (work.size != frameSize) {
             work = FloatArray(frameSize)
-            fwd = FloatArray(frameSize)
-            bwd = FloatArray(frameSize)
         }
     }
 
@@ -185,8 +216,6 @@ class LpcAnalyzer(
             val pre = x - preEmphasis * prev
             prev = x
             work[i] = pre * gaussianWeight(i, count)
-            fwd[i] = work[i]
-            bwd[i] = work[i]
         }
 
         var energy = 0f
@@ -279,7 +308,10 @@ class LpcAnalyzer(
         for (i in 0 until count) r0 += work[i].toDouble() * work[i]
         if (r0 <= 1e-12) return false
 
-        val r = DoubleArray(order + 1)
+        // 复用预分配的缓冲（见 rBuf 的说明）——
+        // 先清零，因为 k >= count 时 r[k] 必须和「新建的数组」一样是 0.0。
+        val r = rBuf
+        r.fill(0.0)
         r[0] = r0
         for (k in 1..order) {
             if (k >= count) break
@@ -294,7 +326,9 @@ class LpcAnalyzer(
         //
         // M[i][j] = r[|i−j|]（Toeplitz），右端 b[i] = −r[i+1]
         val m = order
-        val mat = Array(m) { i -> DoubleArray(m + 1) { 0.0 } }
+        // 复用预分配的矩阵（每帧的每个元素都会被重新写满，
+        // 所以上一帧留下的行序（主元交换）不会影响结果）。
+        val mat = matBuf
         for (i in 0 until m) {
             for (j in 0 until m) {
                 mat[i][j] = r[Math.abs(i - j)]
@@ -331,7 +365,7 @@ class LpcAnalyzer(
         }
 
         // ---- 回代 ----
-        val sol = DoubleArray(m)
+        val sol = solBuf
         for (row in m - 1 downTo 0) {
             var acc = mat[row][m]
             for (c in row + 1 until m) acc -= mat[row][c] * sol[c]
@@ -347,7 +381,11 @@ class LpcAnalyzer(
         return true
     }
 
-    /** 当前的 LPC 系数（诊断用）。 */
+    /**
+     * 当前的 LPC 系数（诊断 / 对拍用）。
+     *
+     * `a[0] == 1`，`a[1..order]` 是各阶系数。
+     */
     fun coefficients(): FloatArray = a.copyOf()
 
     /** 一个共振峰候选（由 LPC 的根得到）。 */
@@ -483,20 +521,6 @@ class LpcAnalyzer(
             f2 = roots.getOrNull(1)?.hz ?: 0f,
             f3 = roots.getOrNull(2)?.hz ?: 0f,
         )
-    }
-
-    /**
-     * LPC 谱包络的倾斜（dB/octave）。
-     *
-     * 负得多 = 低频多 = 厚；接近 0 = 高频占比高 = 薄。
-     */
-    fun spectralTilt(loHz: Float = 300f, hiHz: Float = 3000f): Float {
-        if (!valid) return 0f
-        val lo = envelopeDb(loHz)
-        val hi = envelopeDb(hiHz)
-        val octaves = (ln(hiHz.toDouble()) - ln(loHz.toDouble())) / ln(2.0)
-        if (octaves <= 0.0) return 0f
-        return (hi - lo) / octaves.toFloat()
     }
 
     /** 一帧的完整诊断（核对用）。 */

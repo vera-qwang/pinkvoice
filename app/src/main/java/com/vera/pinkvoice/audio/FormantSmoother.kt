@@ -8,8 +8,10 @@ package com.vera.pinkvoice.audio
  * LPC 每 16 ms 出一帧结果，帧与帧之间天然有几十 Hz 的抖动。
  * 直接显示最后一帧，数字会疯狂跳动 —— 看着像坏了。
  *
- * 更糟的是**识别结果**也跟着闪：「像『啊』」变成「像『衣』」
- * 再变回来，用户根本没法用。
+ * 更糟的是**轨迹**也跟着闪：一条线在两个值之间来回跳，
+ * 频谱图上对应的点也就跟着忽上忽下，用户根本没法用。
+ * （早先还有元音识别，识别标签会跟着闪 ——
+ *   「像『啊』」变成「像『衣』」再变回来。那个功能 2026-11-28 已移除。）
  *
  * ## 为什么用中位数而不是平均值
  *
@@ -67,8 +69,8 @@ class FormantSmoother(
     private val gapFrames: Int = 6,
 ) {
     private var unvoicedRun = 0
-    private val f1Buf = ArrayDeque<Float>(window)
-    private val f2Buf = ArrayDeque<Float>(window)
+    private val f1Buf = Ring(window)
+    private val f2Buf = Ring(window)
 
     /**
      * 加一帧，返回平滑后的共振峰。
@@ -111,9 +113,68 @@ class FormantSmoother(
         unvoicedRun = 0
     }
 
-    private fun median(buf: ArrayDeque<Float>): Float {
-        val arr = buf.toFloatArray()
-        arr.sort()
-        return arr[arr.size / 2]
+    /**
+     * 中位数。
+     *
+     * ## 为什么自己排序
+     *
+     * 以前是 `buf.toFloatArray()`（每帧两个新数组）+ `arr.sort()`。
+     * 60 帧/秒 → 每秒 120 个短命数组，全是垃圾。
+     *
+     * 现在复用一块预分配的 [scratch]，用 `Arrays.sort(a, from, to)`
+     * **原地**排序 —— 一次 `add()` 一个对象都不新建。
+     *
+     * ## 中位数的取法不许变
+     *
+     * 仍然是 `arr[arr.size / 2]`（偶数长度取**上**中位数）。
+     * 换一种取法会让读数偏半个档位，和 Praat 的对照就散了。
+     */
+    private fun median(buf: Ring): Float {
+        val n = buf.copyTo(scratch)
+        java.util.Arrays.sort(scratch, 0, n)
+        return scratch[n / 2]
+    }
+
+    /** 排序用的工作区（复用）。 */
+    private val scratch = FloatArray(window)
+
+    /**
+     * 定长的环形缓冲，存原始 `Float`（不装箱）。
+     *
+     * 以前用 `ArrayDeque<Float>` —— 每帧都要把 `Float` **装箱**成一个对象，
+     * 又是两个短命对象/帧。
+     */
+    private class Ring(private val capacity: Int) {
+        private val values = FloatArray(capacity)
+        private var head = 0
+        var size = 0
+            private set
+
+        fun isEmpty(): Boolean = size == 0
+
+        fun addLast(v: Float) {
+            values[(head + size) % capacity] = v
+            if (size < capacity) size++ else head = (head + 1) % capacity
+        }
+
+        fun removeFirst() {
+            if (size <= 0) return
+            head = (head + 1) % capacity
+            size--
+        }
+
+        fun clear() {
+            head = 0
+            size = 0
+        }
+
+        /** 把当前元素按顺序拷进 [dst]，返回个数。 */
+        fun copyTo(dst: FloatArray): Int {
+            val n = minOf(size, dst.size)
+            for (i in 0 until n) {
+                dst[i] = values[(head + i) % capacity]
+            }
+            return n
+        }
     }
 }

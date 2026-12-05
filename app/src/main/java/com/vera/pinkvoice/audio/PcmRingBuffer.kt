@@ -1,5 +1,7 @@
 package com.vera.pinkvoice.audio
 
+import androidx.annotation.VisibleForTesting
+
 /**
  * 单生产者单消费者的字节环形缓冲区：采集线程写入，返听线程读出。
  *
@@ -17,6 +19,22 @@ package com.vera.pinkvoice.audio
  *    否则读写指针就此错位，size 会一路涨过 capacity。
  *
  * 蓝牙耳机断连时这两个问题同时暴露，App 直接崩了。
+ *
+ * ## 为什么有锁（明明是 SPSC）
+ *
+ * 读写确实是单生产者单消费者，但 **`clear()` 是 UI 线程调的**
+ * （回放开始/结束时清空实时缓冲，见 [VoiceEngine.toggleReplay]）。
+ * 它把 head/tail/size 归零的那一刻，采集线程正在写、返听线程正在读：
+ * 返听线程算出的 size 可能是负数、head 可能越界 →
+ * 返听线程退出，或者播出错乱的数据。
+ *
+ * 锁的范围只是几次数组拷贝（每次几 KB），相对于音频数据的搬运量可以忽略。
+ * 换来的是下面这两条**硬不变量**永远成立。
+ *
+ * ## 硬不变量
+ *
+ * - `size` 永远在 `[0, capacity]`
+ * - `head` / `tail` 永远在 `[0, capacity]`
  */
 class PcmRingBuffer(private val capacity: Int) {
     private val buf = ByteArray(capacity)
@@ -24,6 +42,21 @@ class PcmRingBuffer(private val capacity: Int) {
     private var tail = 0
     private var size = 0
 
+    /**
+     * 环自己的锁。
+     *
+     * 只保护 head/tail/size 和缓冲区本身；
+     * 临界区里没有任何会回调外部的调用，不会死锁。
+     */
+    private val lock = Any()
+
+    /**
+     * 累计丢弃的字节数。
+     *
+     * @Volatile：采集线程写、采集线程读、UI 线程在 clear() 里清零，
+     * 不加 volatile 的话 UI 线程读到的可能是个旧值。
+     */
+    @Volatile
     var droppedBytes: Long = 0L
         private set
 
@@ -35,7 +68,7 @@ class PcmRingBuffer(private val capacity: Int) {
      *
      * @return 实际写进缓冲的字节数。
      */
-    fun write(src: ByteArray, off: Int, len: Int): Int {
+    fun write(src: ByteArray, off: Int, len: Int): Int = synchronized(lock) {
         var srcOff = off
         var remaining = len
 
@@ -71,15 +104,15 @@ class PcmRingBuffer(private val capacity: Int) {
             remaining -= n
             written += n
         }
-        return written
+        written
     }
 
     /**
      * 读出最多 [len] 字节，返回实际读出的字节数。
      */
-    fun read(dst: ByteArray, off: Int, len: Int): Int {
+    fun read(dst: ByteArray, off: Int, len: Int): Int = synchronized(lock) {
         val n = minOf(len, size)
-        if (n == 0) return 0
+        if (n == 0) return@synchronized 0
         var copied = 0
         var src = head
         while (copied < n) {
@@ -91,13 +124,40 @@ class PcmRingBuffer(private val capacity: Int) {
         // 取模回绕，不能写成"恰好等于 capacity"——见类注释。
         head = (head + n) % capacity
         size -= n
-        return n
+        n
     }
 
-    fun clear() {
+    fun clear() = synchronized(lock) {
         head = 0
         tail = 0
         size = 0
         droppedBytes = 0
     }
+
+    /**
+     * 内部状态的只读快照。
+     *
+     * 单元测试要断言不变量（size/head/tail 的取值范围），
+     * 但这些字段是 private 的 —— 不能为了测试把它们改成 public，
+     * 所以开一个**只读**的快照口。
+     */
+    @VisibleForTesting
+    fun snapshot(): RingBufferSnapshot = synchronized(lock) {
+        RingBufferSnapshot(size = size, head = head, tail = tail, capacity = capacity)
+    }
 }
+
+/**
+ * 环形缓冲的内部状态快照（只读）。
+ *
+ * @param size 当前缓冲里的字节数。
+ * @param head 读指针。
+ * @param tail 写指针。
+ * @param capacity 容量。
+ */
+data class RingBufferSnapshot(
+    val size: Int,
+    val head: Int,
+    val tail: Int,
+    val capacity: Int,
+)

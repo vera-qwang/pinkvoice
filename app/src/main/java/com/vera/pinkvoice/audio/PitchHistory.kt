@@ -15,7 +15,6 @@ class PitchHistory(
 ) {
     private val times = LongArray(capacity)
     private val hz = FloatArray(capacity)
-    private val rawHz = FloatArray(capacity)
     private val clarity = FloatArray(capacity)
     private val rms = FloatArray(capacity)
     private var head = 0
@@ -28,13 +27,36 @@ class PitchHistory(
     fun add(timeNs: Long, frequency: Float, cl: Float, level: Float) {
         times[head] = timeNs
         hz[head] = tracker.accept(frequency, cl)
-        rawHz[head] = frequency
         clarity[head] = cl
         rms[head] = level
         head = if (head + 1 == capacity) 0 else head + 1
         if (size < capacity) size++
         if (timeNs > latestTimeNs) latestTimeNs = timeNs
     }
+
+    /**
+     * 最新一条记录的物理下标。
+     *
+     * ## 为什么是 O(1)
+     *
+     * 原来这里是 `repeat(size - 1) { i = 前进一格 }` —— 每次调用都要空转
+     * 最多 4096 次才能定位到最新一条。而 [copyRange] / [statsIn] 在曲线上
+     * **每秒被调 20–30 次**（每帧调 copyRange，读数循环调 statsIn），
+     * 等于每秒十几万次纯无谓的迭代，白烧 CPU。
+     *
+     * ## 为什么式子对两种状态都成立
+     *
+     * 写指针 [head] 的语义永远是「**下一条要写的位置**」，
+     * 所以最新写进去的那条永远在它的**前一位**：
+     *
+     * - 没写满（`size < capacity`）：此时 `head == size`，
+     *   最新一条就是 `head - 1`（也就是第 `size - 1` 条）。
+     * - 写满了（`size == capacity`）：`head` 绕回到下一写位，
+     *   最新一条同样在 `head - 1`，只是要绕回环首（取模）。
+     *
+     * 两种状态可以合并成同一个式子，所以不用分支。
+     */
+    private fun latestIndex(): Int = (head - 1 + capacity) % capacity
 
     /**
      * 取出 [tMinNs, tMaxNs] 区间内的记录，按时间升序写入输出数组。
@@ -54,12 +76,7 @@ class PitchHistory(
         // 正向扫全环（最多 4096 条）每帧都是白费——窗口里通常只有 300 多条。
         var n = 0
         var visited = 0
-        var idx = if (size == 0) -1 else {
-            var i = if (size < capacity) 0 else head
-            // 定位到最新一条
-            repeat(size - 1) { i = if (i + 1 == capacity) 0 else i + 1 }
-            i
-        }
+        var idx = if (size == 0) -1 else latestIndex()
         while (idx >= 0 && visited < size) {
             visited++
             val t = times[idx]
@@ -138,8 +155,7 @@ class PitchHistory(
     fun statsIn(tMinNs: Long, tMaxNs: Long): WindowStats {
         if (size == 0) return WindowStats(null, 0f, 0f, 0f)
 
-        var idx = if (size < capacity) 0 else head
-        repeat(size - 1) { idx = if (idx + 1 == capacity) 0 else idx + 1 }
+        var idx = latestIndex()
 
         var visited = 0
         var total = 0

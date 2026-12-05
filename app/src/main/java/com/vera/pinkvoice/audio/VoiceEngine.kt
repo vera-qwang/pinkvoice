@@ -27,9 +27,16 @@ sealed interface EngineStatus {
 data class LatencyInfo(
     /** 麦克风采样 -> 应用拿到数据的延迟。 */
     val inputMs: Float = 0f,
-    /** 应用写入 -> 声卡输出的延迟（不含蓝牙栈）。 */
+    /**
+     * 应用写入 -> 声卡输出的延迟。
+     *
+     * **蓝牙栈的延迟算在里面** —— 这个值是用 `AudioTrack.getTimestamp()`
+     * 量到的「帧真正被播放」的时刻，蓝牙 A2DP 那 378–410 ms 就体现在这里
+     * （真机实测：Note 20 Ultra + Galaxy Buds Pro）。
+     * 视觉对齐量 = 本值 − 分析延迟，蓝牙也因此自动对齐上了。
+     */
     val outputMs: Float = 0f,
-    /** 输入 + 输出（不含蓝牙 A2DP 缓冲）。 */
+    /** 输入 + 输出（蓝牙时含 A2DP 缓冲，见 [outputMs]）。 */
     val totalMs: Float = 0f,
     /** 分析链路固有的滞后（FIR + YIN 窗口）。 */
     val analysisMs: Float = 0f,
@@ -94,10 +101,18 @@ class VoiceEngine(
         /** 回放窗口的下限（秒）。太短了听不出什么。 */
         const val MIN_REPLAY_SECONDS = 3
 
+        /** 回放时「还没录到声音」的提示。 */
+        const val REPLAY_EMPTY_MESSAGE = "还没录到声音，稍等一下再试"
+
+        /** 回放时「通道建不起来」的提示。 */
+        const val REPLAY_TRACK_FAILED_MESSAGE = "播放通道打不开，请检查音频输出"
+
+        /** 运行时开启返听失败的提示（非致命，采集和分析还在跑）。 */
+        const val MONITOR_ENABLE_FAILED_MESSAGE = "返听线程没能启动（上一个线程还没退出），已保持关闭"
+
         /** 延迟 / 丢样的发布间隔（纳秒）。 */
         private const val PUBLISH_INTERVAL_NS = 125_000_000L
 
-        /** 依次尝试的录音采样率：很多机型在 VOICE_RECOGNITION 源下只支持 16 kHz。 */
         /**
          * 采集速率候选。
          *
@@ -152,24 +167,15 @@ class VoiceEngine(
     val history = PitchHistory(capacity = 4096)
 
     /**
-     * 共振峰历史（F1/F2 轨迹）。
-     *
-     * 由质量分析器写入，这里只是转发一份出去给 UI 读。
-     */
-    val formantHistory: FormantHistory
-        get() = quality?.formantHistory ?: emptyFormantHistory
-
-    /**
      * 频谱图历史。
      *
-     * 和 [formantHistory] 同一路数据 —— 每列频谱带着同一时刻的 F1/F2，
+     * 每列频谱带着**同一时刻**的 F1/F2（原始逐帧值），
      * 所以界面上的点能严丝合缝地落在谱上。
      */
     val spectrogramHistory: SpectrogramHistory
         get() = quality?.spectrogramHistory ?: emptySpectrogramHistory
 
     /** 质量分析还没建起来时的占位。 */
-    private val emptyFormantHistory = FormantHistory()
     private val emptySpectrogramHistory = SpectrogramHistory()
 
     private val ring = PcmRingBuffer(RING_BYTES)
@@ -222,15 +228,67 @@ class VoiceEngine(
     private var monitorGate: NoiseGate? = null
 
     /**
-     * 返听线程的退出标志。
+     * 返听线程的生命周期状态机 —— **唯一的策略实现**。
      *
-     * 线程活着的时候**不能**被「忘掉」——
-     * 忘掉之后再来一次回放就会**开第二个线程**，
-     * 两个线程写同一个 AudioTrack，缓冲账目会被写坏 →
-     * native 崩溃（`releaseBuffer: mUnreleased out of range`）。
+     * 它管三件事（每一条都有单元测试直接盯着，见 `MonitorLifecycleTest`）：
+     *
+     * 1. **同一时刻只有一个返听线程** —— [MonitorLifecycle.tryAcquire]
+     *    拿不到许可就不给开。
+     * 2. **线程没真退出就不释放通道** —— [MonitorLifecycle.onThreadExited]
+     *    在线程还活着时返回 false（释放一个正被 `write()` 用的 AudioTrack
+     *    会 native 崩溃：SIGABRT / SIGSEGV，Java 层抓不住）。
+     * 3. **旧线程还活着就不许开新的** —— 同 1。
+     *
+     * ## 每个线程一份退出标志
+     *
+     * 以前退出标志是**引擎级的一个全局变量**，
+     * 而 [startMonitorThread] 每次开线程都会把它重置成 false。
+     * 上一个线程 join 超时还活着的话，它读到的标志又变回 false ——
+     * **旧线程被"复活"**，而新线程也开了 → 两个线程写同一个 AudioTrack →
+     * 缓冲账目被写坏 → native 崩溃
+     * （`releaseBuffer: mUnreleased out of range` → SIGABRT，v0.1.4 修过一次）。
+     *
+     * 现在标志在 [MonitorLifecycle.Session] 里，**每个线程一份**，
+     * "让这个线程退出"就只影响这个线程。
      */
-    @Volatile
-    private var monitorShouldExit = false
+    private val monitorLifecycle = MonitorLifecycle()
+
+    /**
+     * 回放准备的状态机（纯逻辑，可单测）。
+     *
+     * 管两件事：
+     * - **同一时刻只有一次准备**（连点两下不会准备两次）；
+     * - **用户中途取消 → 在途的快照要丢掉**（不能又自己开起来）。
+     */
+    private val replayPreparation = ReplayPreparation()
+
+    /** 在后台线程做回放准备（拷快照）。 */
+    private val replayPreparer = ReplayPreparer()
+
+    /**
+     * 回放出错的提示（给 UI 显示一行小字）。
+     *
+     * 回放改成异步之后，「失败」不再发生在按钮回调里 ——
+     * 它发生在后台线程上，只能用状态流告诉 UI。
+     */
+    private val _replayError = MutableStateFlow<String?>(null)
+    val replayError: StateFlow<String?> = _replayError.asStateFlow()
+
+    /**
+     * 返听通道启用失败的提示（**非致命**）。
+     *
+     * ## 为什么不能把整个引擎置成 Error
+     *
+     * 那一刻采集和分析**还在正常跑**，只有返听通道没起来。
+     * 但 UI 的控制条用 `status is EngineStatus.Running` 判断「停止监听」按钮 ——
+     * 状态一变 Error，按钮会**变回「开始监听」**，
+     * 于是用户在一个仍在运行的引擎上看到「开始监听」，
+     * 再点就会撞上「上一次采集线程还没退出」的闸门，报一个莫名其妙的错。
+     *
+     * 所以：非致命的问题走这个提示通道，**不动 [_status]**。
+     */
+    private val _monitorWarning = MutableStateFlow<String?>(null)
+    val monitorWarning: StateFlow<String?> = _monitorWarning.asStateFlow()
 
     /**
      * 回放音频 → 分析支路的交接带。
@@ -247,6 +305,32 @@ class VoiceEngine(
      */
     @Volatile
     private var replayStartNs = 0L
+
+    /**
+     * 回放的时间轴：把「已呈现帧位置」换算成「该消费到第几帧」。
+     *
+     * ## 对齐契约
+     *
+     * > **回放期间写入历史的帧，其时间戳是「这一帧被听到的墙钟时间」**，
+     * > 而不是「这一帧被写进 AudioTrack 的时间」。
+     *
+     * 于是频谱图的右边缘（最新一列）= 此刻正在听到的那一帧 ——
+     * 频谱图**不需要**额外的偏移补偿；
+     * F0 曲线沿用现有的 `- offsetMs` 逻辑，但**回放期间 `autoOffsetMs` 必须是 0**
+     * （否则会重复补偿）。详见 [ReplayTimeline] 的类文档。
+     */
+    private val replayTimeline = ReplayTimeline(preferredRate)
+
+    /**
+     * 回放流第 0 帧在通道里的位置（写位置）。
+     *
+     * 由**回放线程**在写出第一个回放块之前记下来 ——
+     * 只有它知道真正的起点（引擎 `startReplay()` 那一刻，
+     * 通道里可能还压着实时返听的尾巴）。
+     *
+     * −1 = 还没有回放帧写进通道。
+     */
+    private val replayOriginPosition = AtomicLong(-1L)
 
     /** 回放里已经消费掉的样本数（分析到哪儿了）。 */
     @Volatile
@@ -291,10 +375,13 @@ class VoiceEngine(
     private var liveMonitorOn = false
 
     /**
-     * 嗓音质量分析器（元音 / 稳态度 / 音色轴）。
+     * 嗓音质量分析器（共振峰 + 频谱）。
      *
-     * **默认不跑** —— 监测页只需要 f0 曲线，LPC 是额外的 CPU 开销。
-     * 训练页打开时才启用。
+     * **默认不跑** —— F0 页只需要音高曲线，LPC 是额外的 CPU 开销。
+     * F1/F2 页打开时才启用。
+     *
+     * （元音识别 / 目标区 / 稳态度 / 音色轴这些「评判」类的东西
+     *   2026-11-28 已从 App 里移除，理由见 `docs/vowel-training.md` §10。）
      */
     private var quality: VoiceQualityAnalyzer? = null
 
@@ -312,7 +399,6 @@ class VoiceEngine(
             }
         }
 
-    /** 开始录基准（音色轴的个人基准 + 声道长度校准）。 */
     /** 质量分析的结果（给 UI 订阅）。 */
     private val _qualityState = MutableStateFlow(QualityState.EMPTY)
     val qualityState: StateFlow<QualityState> = _qualityState.asStateFlow()
@@ -320,7 +406,6 @@ class VoiceEngine(
     /** 返听降噪器（噪声门 + 高通）。 */
     private var noiseGate: NoiseGate? = null
     private var captureThread: Thread? = null
-    private var monitorThread: Thread? = null
 
     @Volatile
     private var running = false
@@ -356,6 +441,14 @@ class VoiceEngine(
             if (c != field) {
                 field = c
                 noiseGate?.level = c
+                // **两个门限器都要更新。**
+                //
+                // `noiseGate` 是采集线程那个（实时返听），
+                // `monitorGate` 是返听线程那个（**回放播放**）。
+                // 以前只更新了前者，于是 `monitorGate.level` 一直停在**启动时**的值：
+                // 开始监听之后才把降噪拉起来 → 实时返听有降噪、回放没有；
+                // 把降噪关掉 → 回放里反而还在降噪。
+                monitorGate?.level = c
             }
         }
 
@@ -381,6 +474,22 @@ class VoiceEngine(
 
     /** @return null 表示成功，否则返回错误描述。 */
     private fun tryStart(rate: Int): String? {
+        // ---- 上一次没收干净的检查 ----
+        //
+        // 上一次采集线程还活着 → **不能开新的**：
+        // 两个线程读同一个 AudioRecord，缓冲账目会乱；
+        // 而且 [stop] 只会 join 其中一个，另一个会一直活着。
+        if (!CaptureLifecycle.canStartCapture(captureThread?.isAlive == true)) {
+            return CaptureLifecycle.CAPTURE_BUSY_MESSAGE
+        }
+        // 线程已经死了、但录音器还留着（异常中断时没释放干净的）：
+        // 这时候释放是安全的 —— 已经没有线程在用它了。
+        // 不释放的话，每重新开始一次就漏一个 AudioRecord。
+        releaseLeftoverRecorder()
+        // 播放通道同理：异常中断后通道还留着，
+        // 重新开始时不能直接覆盖引用（那会把旧通道漏掉）。
+        releaseLeftoverPlayer()
+
         // 分析支路固定 16 kHz。不整除的速率直接跳过 ——
         // 硬算的话会得到 22050 这种非预期速率，
         // 而分析器仍按 16 kHz 换算，结果整体偏。
@@ -474,12 +583,42 @@ class VoiceEngine(
             start()
         }
         if (track != null) {
-            monitorThread = Thread({ monitorLoop(track) }, "voice-monitor").apply {
-                priority = Thread.MAX_PRIORITY
-                start()
-            }
+            // 走统一的入口：会话（退出标志）只能在那儿创建，
+            // 这里自己 new 一个线程的话就没有会话，退出标志无处安放。
+            startMonitorThread(track)
         }
         return null
+    }
+
+    /**
+     * 释放上一次没释放干净的录音器。
+     *
+     * 只有在**采集线程确实已经死了**的时候才释放 ——
+     * 线程还活着的话，释放正在被 read() 用的录音器会 native 崩溃。
+     * （和通道那边的策略一样：宁可泄漏，也不能崩。）
+     */
+    private fun releaseLeftoverRecorder() {
+        if (recorder == null) return
+        if (captureThread?.isAlive == true) return
+        runCatching { recorder?.stop() }
+        runCatching { recorder?.release() }
+        recorder = null
+        captureThread = null
+    }
+
+    /**
+     * 释放上一次没释放干净的播放通道。
+     *
+     * 只有在**返听线程确实已经死了**的时候才释放 ——
+     * 线程还活着的话，释放正在被 write() 用的通道会 native 崩溃
+     * （`releaseBuffer: mUnreleased out of range` → SIGABRT）。
+     */
+    private fun releaseLeftoverPlayer() {
+        val track = player ?: return
+        if (monitorLifecycle.hasLiveThread) return
+        runCatching { track.stop() }
+        runCatching { track.release() }
+        player = null
     }
 
     /**
@@ -491,24 +630,115 @@ class VoiceEngine(
      * 另开一个 AudioTrack 的话，蓝牙耳机下会出现两个流抢输出设备，
      * 切换延迟、音量打架都是麻烦。
      *
-     * @return 是否真的开始回放（没在监听 / 没录音 / 没耳机时返回 false）
+     * ## 为什么是异步的
+     *
+     * 取快照要拷最多 **2.9 MB**（30 秒 @ 48 kHz PCM16）。
+     * 在**主线程**上做这件事，最坏接近 1 秒的界面卡死 ——
+     * 用户看到的是「点了没反应」。
+     *
+     * 现在：拷贝在**后台线程**（[ReplayPreparer]），
+     * 主线程只发一个指令就返回。
+     *
+     * 「还没录到声音」是**同步**判断的（不用等后台），
+     * 所以 UI 那条提示还是即时的。
+     *
+     * @return 是否**开始**了准备（还没开始播）。
+     *   没在监听 / 没录到声音 / 已经有一个准备在进行时返回 false。
      */
     fun startReplay(): Boolean {
         if (!running) return false
 
-        // 先取快照。取不到就什么都别做——
-        // 建了通道再发现没东西可放，白白占一个 AudioTrack。
+        // 还没录到声音 → 立刻失败（同步判断，UI 可以马上提示）。
+        //
+        // 也省得白占一个 AudioTrack。
         val bytesPerSecond = activeRate * 2
         val want = (replayWindowSeconds * bytesPerSecond)
             .coerceAtMost(audioRecorder.availableBytes())
         if (want <= 0) return false
-        val data = ByteArray(want)
-        val got = audioRecorder.snapshotRecent(data, 0, want)
-        if (got <= 0) return false
 
+        // 「同一时刻只有一次准备」由状态机保证（连点两下不会准备两次）。
+        val ticket = replayPreparation.begin()
+        if (ticket == 0L) return false
+
+        _replaying.value = true
+        // 上一次的失败提示清掉（不然会一直挂着）。
+        _replayError.value = null
+        replayPreparer.prepare(
+            work = {
+                val data = ByteArray(want)
+                val got = audioRecorder.snapshotRecent(data, 0, want)
+                if (got <= 0) null else data
+            },
+            onDone = { result -> onReplaySnapshotReady(ticket, result) },
+        )
+        return true
+    }
+
+    /**
+     * 后台快照取回来了。
+     *
+     * **跑在后台线程上** —— 所以动引擎状态要拿锁。
+     */
+    private fun onReplaySnapshotReady(ticket: Long, result: ReplayPreparationResult) {
+        when (result) {
+            is ReplayPreparationResult.Ready -> {
+                if (!replayPreparation.complete(ticket)) {
+                    // 用户已经取消了 → 快照丢掉（不能又自己开起来）。
+                    Log.i(TAG, "REPLAY 准备完成但已取消，丢弃快照")
+                    _replaying.value = false
+                    return
+                }
+                beginReplay(result.snapshot)
+            }
+
+            is ReplayPreparationResult.Empty -> {
+                _replaying.value = false
+                if (replayPreparation.fail(ticket, REPLAY_EMPTY_MESSAGE)) {
+                    _replayError.value = REPLAY_EMPTY_MESSAGE
+                }
+                Log.i(TAG, "REPLAY 没有可播的内容")
+            }
+
+            is ReplayPreparationResult.Failed -> {
+                _replaying.value = false
+                if (replayPreparation.fail(ticket, result.message)) {
+                    _replayError.value = result.message
+                }
+                Log.w(TAG, "REPLAY 准备失败：${result.message}")
+            }
+        }
+    }
+
+    /**
+     * 取消正在进行的回放准备。
+     *
+     * 状态机把**代号**作废 → 后台准备完了回来一看代号不对，
+     * 快照直接丢掉（见 [ReplayPreparation.complete]）。
+     */
+    private fun cancelReplayPreparation() {
+        if (!replayPreparation.isPreparing) return
+        replayPreparation.cancel()
+        _replaying.value = false
+    }
+
+    /**
+     * 快照好了，开始播。
+     *
+     * **跑在后台线程上**（回放准备是异步的）。
+     */
+    private fun beginReplay(data: ByteArray) {
         // 通道：耳机模式下它已经在做实时返听（直接复用），
         // 扬声器模式下它是新建的、只为回放而存在。
-        val track = ensureTrack() ?: return false
+        //
+        // 建通道放在**后台线程**上：它只要几毫秒，
+        // 但在主线程上会顶掉一帧。
+        val track = ensureTrack()
+        if (track == null) {
+            _replaying.value = false
+            _replayError.value = REPLAY_TRACK_FAILED_MESSAGE
+            Log.w(TAG, "REPLAY 通道创建失败")
+            return
+        }
 
         // **先把快照挂上，再拉线程。**
         //
@@ -520,7 +750,10 @@ class VoiceEngine(
         // 连点两下的话，两个调用都通过了检查，后一个把前一个的快照盖掉，
         // 播放位置归零——听感上是"刚播的又从头来了一遍"。
         synchronized(replayLock) {
-            if (replay.active) return false
+            if (replay.active) {
+                _replaying.value = false
+                return
+            }
 
             // 回放状态必须在**挂上快照的同一把锁里**重置。
             //
@@ -540,17 +773,22 @@ class VoiceEngine(
             // 回放的音频和实时音频是两段不相干的声音，
             // 拼在一帧里算出来的共振峰是个怪值。
             quality?.flushStreaming()
+            // 新的回放 → 时间轴要重新锚定（起点由回放线程记，见 monitorLoop）。
+            resetReplayTimeline()
 
             replay.begin(data)
             _replaying.value = true
+            // 回放期间**立刻**把自动对齐偏移清零（不等下一次节流发布）——
+            // F0 曲线和频谱图必须显示的是**同一个瞬间**。
+            // 理由见 [publishReplayState]。
+            _autoOffsetMs.value = 0f
         }
 
         syncMonitorThread()
-        // 用 Long 算：got 最多 288 万字节，×1000 就超过 Int 上限了
+        // 用 Long 算：数据最多 288 万字节，×1000 就超过 Int 上限了
         // （30 秒窗口时 got*1000 = 28.8 亿 > 21.47 亿，会溢出成负数）。
-        val ms = got.toLong() * 1000L / (activeRate.toLong() * 2L)
+        val ms = data.size.toLong() * 1000L / (activeRate.toLong() * 2L)
         Log.i(TAG, "REPLAY start ms=$ms avail=${audioRecorder.availableBytes()}")
-        return true
     }
 
     /**
@@ -566,32 +804,28 @@ class VoiceEngine(
      * @return 这次操作的结果。UI 靠它决定要不要提示。
      */
     fun toggleReplay(): ReplayAction {
+        // 正在**准备**（后台在拷快照）→ 这次点击是「取消」。
+        //
+        // 不这么做的话，用户在「准备中」按停止，
+        // 后台准备完了又自己开起来 —— 用户明明停了，声音又响了。
+        if (replayPreparation.isPreparing) {
+            cancelReplayPreparation()
+            Log.i(TAG, "REPLAY cancel (preparing)")
+            return ReplayAction.STOPPED
+        }
         synchronized(replayLock) {
             if (replay.active) {
                 replay.finish()
                 _replaying.value = false
                 ring.clear()
+                resetReplayTimeline()
+                restoreAutoOffset()
                 syncMonitorThread()
                 Log.i(TAG, "REPLAY stop")
                 return ReplayAction.STOPPED
             }
         }
         return if (startReplay()) ReplayAction.STARTED else ReplayAction.FAILED
-    }
-
-    /**
-     * 停止回放，回到实时返听。
-     *
-     * 实时环形缓冲会被清空——不然回放结束后会接着播 2.7 秒前的旧声音，
-     * 听起来像"延迟了一下才恢复"。
-     */
-    fun stopReplay() {
-        finishReplay()
-        // 线程和通道的状态也得跟上：
-        // - 扬声器模式 → 没有实时返听可回，线程退出、通道暂停
-        // - 耳机模式   → 回到实时返听，线程继续跑
-        syncMonitorThread()
-        Log.i(TAG, "REPLAY stop")
     }
 
     /**
@@ -609,7 +843,26 @@ class VoiceEngine(
             quality?.flushStreaming()
             replayFeed.clear()
             ring.clear()
+            resetReplayTimeline()
+            restoreAutoOffset()
         }
+    }
+
+    /** 回放结束/取消：清掉时间轴的锚点（下一段回放要重新锚）。 */
+    private fun resetReplayTimeline() {
+        replayTimeline.reset()
+        replayOriginPosition.set(-1L)
+    }
+
+    /**
+     * 回放结束后把 **autoOffsetMs 恢复**成回放前的值。
+     *
+     * 回放期间它是 0（见 [publishReplayState]）——
+     * 回到实时模式后必须恢复，否则实时返听又不对齐了。
+     */
+    private fun restoreAutoOffset() {
+        val last = _latency.value
+        _autoOffsetMs.value = (last.outputMs - analysisLatencyMs).coerceAtLeast(0f)
     }
 
     /**
@@ -635,7 +888,27 @@ class VoiceEngine(
             }
             track.setVolume(min(monitorGain, 1f))
             liveMonitorOn = true
-            syncMonitorThread()
+            if (!syncMonitorThread()) {
+                // 线程没开起来（比如上一个返听线程还没退出）——
+                // 不能把"正在返听"这个标记留在那儿：
+                // 界面显示在返听，实际上一颗音频都没出去（静默失效）。
+                // 回滚 + 提示，让用户知道返听没起来。
+                liveMonitorOn = false
+                Log.w(TAG, "运行时开启返听失败：返听线程没能启动，保持关闭")
+                // **不要动 [_status]** ——
+                // 那一刻采集和分析**还在正常跑**，只有返听通道没起来。
+                //
+                // 把整个引擎置成 Error 的话，UI 的控制条
+                // （用 `status is EngineStatus.Running` 判断「停止监听」按钮）
+                // 会变回「开始监听」—— 用户在一个仍在运行的引擎上
+                // 看到「开始监听」，再点就会撞上
+                // 「上一次采集线程还没退出」的闸门，报一个莫名其妙的错。
+                //
+                // 所以走**非致命**的提示通道，状态保持 Running。
+                _monitorWarning.value = MONITOR_ENABLE_FAILED_MESSAGE
+                return
+            }
+            _monitorWarning.value = null
             Log.i(TAG, "monitoring enabled at runtime")
         } else {
             liveMonitorOn = false
@@ -655,21 +928,19 @@ class VoiceEngine(
      *
      * **始终只有一个 AudioTrack**——耳机模式下它做实时返听，
      * 扬声器模式下它做回放，同一个通道在不同时间干不同的事。
+     *
+     * 加锁的原因：回放的准备是**异步**的（后台线程建通道），
+     * 而 `applyMonitoringEnabled` 可能在主线程上同时建 ——
+     * 两个线程各建一个通道的话，一个会被白白丢掉（泄漏），
+     * 而且两个通道会抢输出设备。
      */
-    private fun ensureTrack(): AudioTrack? {
+    private fun ensureTrack(): AudioTrack? = synchronized(replayLock) {
         player?.let { return it }
         val track = createTrack(activeRate) ?: return null
         player = track
-        return track
+        track
     }
 
-    /**
-     * 让返听线程和播放通道的状态对上。
-     *
-     * 线程存在的条件：通道在，而且**要么**在实时返听**要么**在回放。
-     * 两者都没有 → 线程退出、通道暂停（但不释放，
-     * 下次回放还能复用，也避免和"建新通道"抢同一个对象）。
-     */
     /**
      * 安全地释放播放通道。
      *
@@ -698,35 +969,75 @@ class VoiceEngine(
         player = null
     }
 
-    private fun syncMonitorThread() {
+    /**
+     * 让返听线程和播放通道的状态对上。
+     *
+     * 线程存在的条件：通道在，而且**要么**在实时返听**要么**在回放。
+     * 两者都没有 → 线程退出、通道暂停（但不释放，
+     * 下次回放还能复用，也避免和"建新通道"抢同一个对象）。
+     *
+     * @return 返听线程是否**真的**在跑（本来就在跑，或这次成功开起来了）。
+     *   false = 此刻没人返听 —— 调用方要据此回滚"正在返听"的标记，
+     *   不然界面显示在返听、实际上一颗音频都没出去（静默失效）。
+     */
+    private fun syncMonitorThread(): Boolean {
         val track = player
         val need = track != null && (liveMonitorOn || replay.active)
-        val alive = monitorThread?.isAlive == true
-        if (need && !alive) {
-            // **不要在这里 play/pause 通道。**
-            //
-            // 通道状态只能由**监听线程自己**改 ——
-            // 别的线程在监听线程正阻塞在 write() 里的时候改状态，
-            // 会踩到 AudioTrack 的断言：
-            // `releaseBuffer: mUnreleased out of range` → native SIGABRT。
-            // （Java 层抓不住，只能崩。）
-            //
-            // 上一个线程还没退干净就**不能开新的** ——
-            // 两个线程写同一个通道，缓冲账目会被写坏，同样 native 崩溃。
-            if (monitorThread != null) {
-                monitorThread?.join(500)
-                if (monitorThread?.isAlive == true) {
-                    Log.w(TAG, "上一个返听线程还没退出，先不重开")
-                    return
-                }
-                monitorThread = null
+
+        // 「有活线程」由状态机说了算（不许开第二个）。
+        var alive = monitorLifecycle.hasLiveThread
+        // 已经被判了死刑的线程（[stopMonitorThread] 置过 shouldExit）不能复用：
+        // 它一醒来就退出。先等它真的死掉。
+        val condemned = alive && monitorLifecycle.exitRequested
+        if (condemned) {
+            monitorLifecycle.joinCurrent(500)
+            alive = monitorLifecycle.hasLiveThread
+        }
+        // 线程确实死了才把状态清掉 ——
+        // 忘掉一个还活着的线程，下一次就会开出第二个线程写同一个通道。
+        if (!alive) {
+            monitorLifecycle.onThreadExited()
+        }
+
+        if (!need) {
+            // 现在没活干：线程留着（它自己会暂停通道并等着），
+            // 由 [stopMonitorThread] / [releasePlayer] 收尾。
+            if (alive) signalMonitor()
+            return false
+        }
+
+        if (alive) {
+            if (condemned) {
+                // 旧线程正在退，等它退干净再说 —— 不能开第二个。
+                Log.w(TAG, "上一个返听线程还没退出，先不重开")
+                return false
             }
-            startMonitorThread(track!!)
-        } else if (alive) {
             // 线程活着：叫醒它，让它自己判断有没有活干。
             // 没活干的话它会自己暂停通道并等着（见 [monitorLoop]）。
             signalMonitor()
+            return true
         }
+
+        // **不要在这里 play/pause 通道。**
+        //
+        // 通道状态只能由**监听线程自己**改 ——
+        // 别的线程在监听线程正阻塞在 write() 里的时候改状态，
+        // 会踩到 AudioTrack 的断言：
+        // `releaseBuffer: mUnreleased out of range` → native SIGABRT。
+        // （Java 层抓不住，只能崩。）
+        //
+        // 上一个线程还没退干净就**不能开新的** ——
+        // 两个线程写同一个通道，缓冲账目会被写坏，同样 native 崩溃。
+        if (monitorLifecycle.hasLiveThread) {
+            monitorLifecycle.joinCurrent(500)
+            if (monitorLifecycle.hasLiveThread) {
+                Log.w(TAG, "上一个返听线程还没退出，先不重开")
+                return false
+            }
+            monitorLifecycle.onThreadExited()
+        }
+        startMonitorThread(track!!)
+        return monitorLifecycle.hasLiveThread
     }
 
     /**
@@ -767,6 +1078,19 @@ class VoiceEngine(
             Log.w(TAG, "播放通道创建失败：${e.message}")
             return null
         }
+        // **新通道 → 帧位置计数归零。**
+        //
+        // `framesWritten`（已写进通道的帧数）和 AudioTrack 自己的
+        // 「已呈现帧位置」必须**同一个起点** ——
+        // 回放的对齐就是靠这两个数相减算出来的。
+        //
+        // 不归零的话：换了一个通道之后，`framesWritten` 还留着上一个通道的
+        // 累计值，算出来的「已听到第几帧」会是个巨大的负数 ——
+        // 回放会**一个字都不消费**（静默无声）。
+        //
+        // 顺带把 [updateLatency] 里那个 `written - framePosition` 的
+        // 起点假设也修对了（它同样要求同一个起点）。
+        framesWritten.set(0L)
         if (track.state != AudioTrack.STATE_INITIALIZED) {
             track.release()
             return null
@@ -774,12 +1098,29 @@ class VoiceEngine(
         return track
     }
 
+    /**
+     * 开一个返听线程。
+     *
+     * ## 拿不到许可就不开
+     *
+     * [MonitorLifecycle.tryAcquire] 是唯一的「能不能开线程」判据 ——
+     * 已经有活线程时它返回 null，**绝不开第二个**
+     * （两个线程写同一个 AudioTrack → 缓冲账目被写坏 → native SIGABRT）。
+     */
     private fun startMonitorThread(track: AudioTrack) {
-        monitorShouldExit = false
-        monitorThread = Thread({ monitorLoop(track) }, "voice-monitor").apply {
-            priority = Thread.MAX_PRIORITY
-            start()
+        // 每个返听线程一份退出标志（见 [MonitorLifecycle.Session]）：
+        // 引擎级的全局标志会被这里重置，旧线程就"复活"了。
+        val session = monitorLifecycle.tryAcquire()
+        if (session == null) {
+            Log.w(TAG, "上一个返听线程还没退出，不开新的")
+            return
         }
+        val t = Thread({ monitorLoop(track, session) }, "voice-monitor")
+        // 先登记再启动 —— 登记和启动之间的窗口里，
+        // 状态机看到的是「有活线程」（保守但安全）。
+        monitorLifecycle.attach(t)
+        t.priority = Thread.MAX_PRIORITY
+        t.start()
     }
 
     /**
@@ -788,30 +1129,56 @@ class VoiceEngine(
      * @return 是否真的退出了（false = 还活着，不能释放通道）。
      */
     private fun stopMonitorThread(): Boolean {
+        // 置的是**这个线程自己的**会话标志：
+        // 引擎级的全局标志会被下一次 [startMonitorThread] 重置成 false，
+        // 旧线程读到 false 就"复活"了 —— 两个线程写同一个通道 → native 崩溃。
+        monitorLifecycle.requestExit()
         // 先叫醒它：线程空闲时在 monitorSignal 上等（最长 200 ms），
         // 不叫醒的话 join 要白等那么久——这是在 UI 线程上等的。
-        monitorShouldExit = true
         monitorSignal.signal()
-        monitorThread?.join(500)
-        val dead = monitorThread?.isAlive != true
-        // 只有真的退出了才把引用丢掉 ——
-        // 忘掉一个还活着的线程，下一次就会开出第二个线程写同一个通道。
-        if (dead) monitorThread = null
+        monitorLifecycle.joinCurrent(500)
+        // 只有**真的**退出了才算 dead ——
+        // 还活着就不能释放通道（native 崩溃）。
+        // 「宁可泄漏一个通道，也不能崩掉」。
+        val exited = monitorLifecycle.onThreadExited()
+        val dead = exited || !monitorLifecycle.hasLiveThread
         return dead
     }
 
     fun stop() {
         if (!running && recorder == null) return
         running = false
+        // 正在准备的回放也要作废 —— 不然后台准备完了会自己开起来。
+        cancelReplayPreparation()
         replay.finish()
         _replaying.value = false
+        resetReplayTimeline()
         // 叫醒可能在等的返听线程，别让 stop() 白等 200 ms
         monitorSignal.signal()
         captureThread?.join(500)
-        captureThread = null
-        runCatching { recorder?.stop() }
-        runCatching { recorder?.release() }
-        recorder = null
+        // 采集线程还没死 → **不能**释放 AudioRecord：
+        // 它可能正卡在 native read() 里，释放正在被读着的录音器 → native 崩溃。
+        //
+        // 和通道那边同一个策略（见 [releasePlayer]）：
+        // 宁可**泄漏**一个录音器，也不能崩。
+        // 引用也留着（recorder / captureThread 都不置空），
+        // 下一次 stop() 会再 join 一次，那时线程大概已经死了。
+        if (captureThread?.isAlive == true) {
+            Log.w(TAG, "采集线程还没退出，录音器先不释放（宁可泄漏也不能崩）")
+        } else {
+            captureThread = null
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            recorder = null
+        }
+        // 分析器整体重新开始 —— 缓冲、计数器、历史全部推倒重来。
+        //
+        // 「停止监听 → 重新开始」正是"全部推倒重来"的语义：
+        // 不清的话，上一次残留的半帧样本会混进下一次的第一帧。
+        //
+        // `reset()` 和采集线程的 `process()` 共用同一把锁，所以这里不会和
+        // 还在跑的采集线程撞上。
+        quality?.reset()
         // 通道最后释放 —— 走 [releasePlayer]，它会先确认返听线程真的退出了。
         //
         // 直接 `player?.release()` 的话，线程要是还卡在 write() 里，
@@ -861,7 +1228,15 @@ class VoiceEngine(
         while (running) {
             val n = rec.read(pcm, 0, BLOCK_FRAMES)
             if (n <= 0) {
-                if (n == AudioRecord.ERROR_DEAD_OBJECT || n == AudioRecord.ERROR_INVALID_OPERATION) break
+                if (n == AudioRecord.ERROR_DEAD_OBJECT || n == AudioRecord.ERROR_INVALID_OPERATION) {
+                    // 麦克风被别的应用抢走（ERROR_DEAD_OBJECT）或录音器失效：
+                    // read() 不会再有数据了，采集线程只能退出。
+                    //
+                    // 状态得在这里收好 —— 不然界面还显示"正在监听"，
+                    // 曲线冻住，用户完全不知道出了什么事。
+                    handleCaptureInterruption(n)
+                    break
+                }
                 continue
             }
             totalRead += n
@@ -881,17 +1256,34 @@ class VoiceEngine(
                         tsNs = ts.nanoTime
                     }
                 }
-                // ---- 按**墙钟节奏**消费 ----
+                // ---- 按**已呈现帧位置**消费 ----
                 //
                 // 播放线程把回放的音频整块灌进馈送（AudioTrack 缓冲有 200 ms，
                 // 一次就能灌 200 ms 进去）。要是照着「有多少吃多少」来，
                 // 分析就会一阵一阵地跑 —— 界面上的频谱图在跳，不是往前走。
                 //
-                // 所以这里按墙钟算「现在应该听到第几帧」，
-                // 只消费到这个位置为止。馈送里的存货正好当缓冲用。
-                val elapsedNs = System.nanoTime() - replayStartNs
-                val target = elapsedNs * activeRate / 1_000_000_000L
-                var need = target - replayConsumed
+                // 所以这里只消费到「**已经播出去**」的位置为止。
+                //
+                // ## 为什么不能按墙钟
+                //
+                // 旧算法是 `target = elapsedNs * rate / 1e9` —— 墙钟走的是
+                // 「**写进 AudioTrack** 的进度」，不是「**播出去**的进度」。
+                // AudioTrack 自己的缓冲 + 设备输出延迟
+                // （蓝牙 A2DP 实测 378–410 ms）全都没算进去 ——
+                // 于是频谱图/F0 曲线比耳朵听到的内容早约 390 ms。
+                //
+                // 现在跟的是 AudioTrack 的**已呈现帧位置**
+                // （`AudioTimestamp.framePosition`）——
+                // 那是「已经呈现到输出设备」的帧数，设备延迟已经被它算进去了。
+                sampleReplayPresentedPosition()
+                val origin = replayOriginPosition.get()
+                if (origin >= 0L) {
+                    replayTimeline.sampleRate = activeRate
+                    if (!replayTimeline.isAnchored) {
+                        replayTimeline.begin(origin, replayStartNs)
+                    }
+                }
+                var need = replayTimeline.framesHeard() - replayConsumed
                 if (need <= 0) {
                     publishReplayState()
                     continue
@@ -905,14 +1297,19 @@ class VoiceEngine(
                         val hi = replayBytes[i * 2 + 1].toInt()
                         replayFloats[i] = ((hi shl 8) or lo).toShort() / 32768f
                     }
-                    // 时间戳：按回放自己的进度算。
+                    // 时间戳：**这一帧被听到的墙钟时间**。
                     //
                     // 不能用麦克风的采集时刻 —— 那是「麦克风什么时候收到这段声音」，
                     // 而回放的内容是**几秒前**录的。
-                    // 用回放自己的进度算，界面上的时间轴才对得上。
+                    //
+                    // 也不能用「回放开始 + 进度」那种合成时间轴 ——
+                    // 那算的是「写进 AudioTrack 的时刻」，
+                    // 比「耳朵听到的时刻」早了整整一个设备延迟（蓝牙 ~390 ms）。
+                    //
+                    // 对齐契约见 [ReplayTimeline]：回放期间，图上的某一列
+                    // 对应用户耳朵里的那一刻。
                     replayConsumed += frames
-                    val t = replayStartNs +
-                        replayConsumed * 1_000_000_000L / activeRate
+                    val t = replayTimeline.consumedTimeNs(replayConsumed)
 
                     val m = decim.process(replayFloats, frames, floatsAnalysis)
                     if (m > 0) {
@@ -1061,6 +1458,36 @@ class VoiceEngine(
     }
 
     /**
+     * 采集线程意外中断时的收尾。
+     *
+     * 采集循环 break 出来有两条路：
+     * - **正常停止**：用户按了停止，[stop] 先把 running 置成 false，
+     *   循环下一轮就退出 —— 这时候不该报错（用户自己知道停了）。
+     * - **意外中断**：麦克风被别的应用抢走（ERROR_DEAD_OBJECT）
+     *   或录音器失效（ERROR_INVALID_OPERATION），
+     *   没有任何人叫停，`running` 还是 true —— 这时候**必须**把状态改成错误，
+     *   不然界面还显示"正在监听"，曲线冻住，用户完全不知道出了什么事。
+     *
+     * ## 绝不能在这里调用 [stop]
+     *
+     * stop() 会 join 采集线程，而当前线程**就是**采集线程 → join 自己 → 死锁。
+     * 所以这里只做两件事：把状态改成错误、让返听线程退出。
+     * 录音器的释放留给下一次 [stop]（那时采集线程已经死了）。
+     */
+    private fun handleCaptureInterruption(readError: Int) {
+        val message = CaptureLifecycle.errorMessage(running, readError) ?: return
+        Log.w(TAG, "采集线程意外中断：$message")
+        // 先把 running 置 false：返听线程的循环条件带着它，
+        // 不置的话它会拿着陈旧的音频继续播下去。
+        running = false
+        // 让返听线程退出（它可能正阻塞在 write() 里，
+        // 但标志 + 信号能让它在下一轮循环就退出）。
+        stopMonitorThread()
+        // 状态：用户要看到"出事了"，而不是界面冻在"正在监听"。
+        fail(message)
+    }
+
+    /**
      * 把内存里最近录到的音频写成 WAV 文件（debug 诊断用）。
      *
      * ## 为什么需要
@@ -1190,6 +1617,36 @@ class VoiceEngine(
         return h
     }
 
+    /**
+     * 采样 AudioTrack 的「已呈现帧位置」。
+     *
+     * ## 三级降级
+     *
+     * 1. [AudioTimestamp]（`AudioTrack.getTimestamp(AudioTimestamp)`，since API 19）——
+     *    最准：既给帧位置，也给那个位置对应的墙钟时间。
+     *    注意它返回的是 **boolean**（有没有拿到时间戳），
+     *    和 `AudioRecord.getTimestamp(AudioTimestamp, int)` 的 **int 状态码** 语义不同。
+     * 2. `getPlaybackHeadPosition()` —— 也是已呈现帧数，
+     *    但**没有**配套的墙钟时间（用采样时刻近似），而且 32 位**会回绕**。
+     * 3. 都没有 → 回放时间轴退回墙钟（已知会超前，只是兜底）。
+     */
+    private fun sampleReplayPresentedPosition() {
+        val track = player ?: return
+        val ts = AudioTimestamp()
+        // 单参版本（since API 19）。
+        //
+        // **没有**带 timebase 的重载可调 —— `AudioTrack` 只有单参版本，
+        // （`AudioRecord` 才有 `getTimestamp(AudioTimestamp, int)`，since=24）。
+        // 所以这里既不需要版本分支，也不需要反射。
+        if (track.getTimestamp(ts)) {
+            replayTimeline.onSample(ts.framePosition.toLong(), ts.nanoTime)
+            return
+        }
+        // 退化到播放头位置（32 位，无符号，会回绕）。
+        val head = track.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
+        replayTimeline.onSample(head, System.nanoTime())
+    }
+
     /** 用 AudioTimestamp 估算输入/输出延迟。 */
     private fun updateLatency(rec: AudioRecord, rate: Int, totalRead: Long) {
         val recTs = AudioTimestamp()
@@ -1272,6 +1729,17 @@ class VoiceEngine(
      * （甚至因为 valid=false 显示成「—」），只有轨迹图在动
      * （轨迹走的是时间戳历史，不经过发布）。
      *
+     * ## 回放期间 `autoOffsetMs` 必须是 0
+     *
+     * F0 曲线用 `endNs = history.latestTimeNs - offsetMs` 做视觉对齐。
+     * 回放时帧的时间戳已经是「**被听到的时刻**」了，
+     * 再减一次输出延迟就等于**重复补偿** —— 曲线会又超前一次。
+     *
+     * 而回放分支走 `continue`，从来不经过 [updateLatency]，
+     * 所以 `_autoOffsetMs` 一直保持着**回放前**的旧值
+     * （蓝牙下 ≈ 390 ms）——
+     * 不清零的话，F0 曲线和频谱图显示的就不是同一个瞬间。
+     *
      * 只发布质量状态：延迟测量对回放没有意义（麦克风的数据这时没在分析），
      * 所以延迟和丢样计数保持回放前的值。
      */
@@ -1279,6 +1747,8 @@ class VoiceEngine(
         val now = System.nanoTime()
         if (now - lastPublishNs < PUBLISH_INTERVAL_NS) return
         lastPublishNs = now
+        // 回放期间不做输出延迟补偿（理由见上面的注释）。
+        _autoOffsetMs.value = 0f
         publishQuality()
     }
 
@@ -1315,7 +1785,7 @@ class VoiceEngine(
 
     // ---------------------------------------------------------------- 返听
 
-    private fun monitorLoop(track: AudioTrack) {
+    private fun monitorLoop(track: AudioTrack, session: MonitorLifecycle.Session) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val buf = ByteArray(BLOCK_FRAMES * 4)
 
@@ -1334,7 +1804,10 @@ class VoiceEngine(
 
         // 退出标志：别的线程让它退出时（通道要释放了），
         // 这里要能看到 —— 它是 @Volatile，写线程立刻能读到。
-        while (running && !monitorShouldExit) {
+        //
+        // 读的是**本线程自己的**会话标志（不是引擎级的全局标志）：
+        // 全局标志会被下一次开线程重置，旧线程就"复活"了。
+        while (running && !session.shouldExit) {
             // 没有实时返听、也没有快照 → 暂时没事干。
             //
             // 这里**不能直接退出线程**：退出和"UI 线程要重建线程"之间有竞态——
@@ -1365,6 +1838,16 @@ class VoiceEngine(
             }
             val n = if (replay.active) {
                 // 回放中：喂快照，不再喂实时环形缓冲——实时返听自然就停了。
+                //
+                // **回放流第 0 帧在通道里的位置**记在这儿 ——
+                // 只有回放线程知道真正的起点：引擎准备回放的那一刻，
+                // 通道里可能还压着实时返听的尾巴（那部分不属于回放流）。
+                //
+                // `framesWritten` 是「已经写进通道的帧数」，
+                // 写之前取就是这一块第一帧的位置。
+                if (replayOriginPosition.get() < 0L) {
+                    replayOriginPosition.set(framesWritten.get())
+                }
                 val got = replay.read(buf)
                 if (got == 0) {
                     // 快照播完 → 回到实时返听（扬声器模式下会在循环开头退出线程）
@@ -1441,6 +1924,51 @@ enum class ReplayAction {
 
     /** 没开始成（还没录到声音之类）。 */
     FAILED,
+}
+
+/**
+ * 采集线程的生命周期规则。
+ *
+ * ## 为什么抽出来
+ *
+ * `AudioRecord` 是 Android 的类，单元测试里造不出来，
+ * 但「什么情况算异常中断、报什么文案」「上一次线程没死能不能开新的」
+ * 恰恰是最容易写错、最需要钉住的地方 ——
+ * 所以抽成纯逻辑，让单元测试能直接覆盖。
+ */
+object CaptureLifecycle {
+
+    /**
+     * 采集循环意外中断时的错误文案。
+     *
+     * @param running 出错时引擎的 running 标志。
+     *   false = 用户已经按了停止（[VoiceEngine.stop] 先置 false 再 join），
+     *   采集线程看到 false 退出是**正常停止**，不该报错。
+     *   true = 没有任何人叫停，是麦克风自己出问题了。
+     * @param readError `AudioRecord.read()` 的返回值。
+     * @return 面向用户的中文文案；null 表示不用管（继续循环）。
+     */
+    fun errorMessage(running: Boolean, readError: Int): String? {
+        if (!running) return null
+        return when (readError) {
+            AudioRecord.ERROR_DEAD_OBJECT ->
+                "麦克风被其他应用占用，已停止监听（请关闭占用麦克风的应用后重试）"
+            AudioRecord.ERROR_INVALID_OPERATION ->
+                "录音器已失效，已停止监听（请重新开始监听）"
+            else -> null
+        }
+    }
+
+    /**
+     * 上一次采集线程还活着的时候，能不能开新的。
+     *
+     * 不能：两个线程读同一个 AudioRecord，缓冲账目会乱，
+     * 而且 [VoiceEngine.stop] 只会 join 其中一个 —— 另一个会一直活着。
+     */
+    fun canStartCapture(previousThreadAlive: Boolean): Boolean = !previousThreadAlive
+
+    /** 不能开新的采集线程时，给用户的中文提示。 */
+    const val CAPTURE_BUSY_MESSAGE = "上一次采集线程还没退出，请先停止监听再重新开始"
 }
 
 /** 读取当前默认音频输出设备类型（蓝牙 / 有线 / 内置扬声器）。 */

@@ -8,7 +8,8 @@ package com.vera.pinkvoice.audio
  * 分析器吐出来的已经是平滑后的值。
  *
  * 每条记录带**采集时刻**的时间戳，UI 按时间窗口裁剪，
- * 这样「最近 8 秒」的轨迹不会因为分块大小变化而长度忽长忽短。
+ * 这样「最近 N 秒」（N 跟「回放窗口」设置走，10 / 20 / 30 秒）的轨迹
+ * 不会因为分块大小变化而长度忽长忽短。
  */
 class FormantHistory(
     private val capacity: Int = 1024,

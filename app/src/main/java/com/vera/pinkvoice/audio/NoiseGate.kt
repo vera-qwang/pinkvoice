@@ -48,14 +48,45 @@ class NoiseGate(private val sampleRate: Int) {
             }
         }
 
-    /** 线性幅度门限。 */
-    private var threshold = 0f
+    /**
+     * 降噪参数快照（不可变）。
+     *
+     * ## 为什么不能是三个普通字段
+     *
+     * [level] 由 **UI 线程**写（引擎的 `noiseReductionLevel` setter），
+     * 而门限/高通系数由 **音频线程**在 [process] 里读。
+     *
+     * `@Volatile` 只保证 [level] **本身**可见：写进普通字段的
+     * threshold / hpAlpha / hpEnabled **不保证**另一个线程立刻看到，
+     * 更糟的是两个字段可能被读到**不同步的组合**（新 threshold + 旧 alpha）——
+     * 表现就是降噪行为随线程调度抖动，同一段声音时开时关。
+     *
+     * ## 改成不可变快照
+     *
+     * 三个参数打包成一个不可变对象，用**一个** `@Volatile` 引用整体替换：
+     * 一次 volatile 写就同时发布三个字段，不会撕裂；
+     * 音频线程在 [process] 开头取一次快照，整个块用这一份，
+     * 保证「一个块内系数一致」。
+     */
+    internal class Params(
+        /** 线性幅度门限。 */
+        val threshold: Float,
+        /** 高通的一阶系数。 */
+        val hpAlpha: Float,
+        /** 高通是否启用。 */
+        val hpEnabled: Boolean,
+        /**
+         * 版本号：每次重算 +1。
+         *
+         * 只给单元测试用 —— 三个字段来自同一个版本，
+         * 才说明它们是**一次**发布出去的（没被撕裂）。
+         */
+        val version: Int,
+    )
 
-    /** 高通的一阶系数。 */
-    private var hpAlpha = 1f
-
-    /** 高通是否启用。 */
-    private var hpEnabled = false
+    /** 当前生效的参数快照。整体替换，读的时候只读一次。 */
+    @Volatile
+    private var params: Params = Params(0f, 1f, false, 0)
 
     /** 包络的能量（平方）。 */
     private var envSq = 0f
@@ -74,20 +105,35 @@ class NoiseGate(private val sampleRate: Int) {
     /** 强度变化时重算系数。 */
     private fun update() {
         if (level <= 0f) {
-            hpEnabled = false
-            threshold = 0f
+            // 不处理：门限 0、高通关闭。
+            // 仍然要**整体替换**快照 —— 三个字段必须一起被发布。
+            params = Params(threshold = 0f, hpAlpha = 1f, hpEnabled = false, version = params.version + 1)
             return
         }
-        hpEnabled = true
         // 门限：-70 dB → -25 dB
         val db = MIN_THRESHOLD_DB + (MAX_THRESHOLD_DB - MIN_THRESHOLD_DB) * level
-        threshold = Math.pow(10.0, (db / 20.0).toDouble()).toFloat()
+        val threshold = Math.pow(10.0, (db / 20.0).toDouble()).toFloat()
         // 高通：20 Hz → 80 Hz
         val fc = MIN_HIGHPASS_HZ + (MAX_HIGHPASS_HZ - MIN_HIGHPASS_HZ) * level
         val rc = 1f / (2f * Math.PI.toFloat() * fc)
         val dt = 1f / sampleRate
-        hpAlpha = rc / (rc + dt)
+        val hpAlpha = rc / (rc + dt)
+        params = Params(
+            threshold = threshold,
+            hpAlpha = hpAlpha,
+            hpEnabled = true,
+            version = params.version + 1,
+        )
     }
+
+    /**
+     * 当前参数快照（供单元测试观察）。
+     *
+     * 单元测试要验证「三个参数是一起变的」，
+     * 就必须**一次**拿到整份快照 —— 分三次读的话，
+     * 中间正好夹着一次更新，读到的仍然是撕裂的组合。
+     */
+    internal fun currentParams(): Params = params
 
     /** 重新开始（停止监听时调用，避免上一段的残留状态影响下一段）。 */
     fun reset() {
@@ -105,7 +151,16 @@ class NoiseGate(private val sampleRate: Int) {
      * @param output 输出（-1..1），可以与 input 是同一个数组
      */
     fun process(input: FloatArray, count: Int, output: FloatArray) {
-        if (level <= 0f) {
+        // **只取一次快照**，整个块用这一份参数。
+        //
+        // 为什么要这样：UI 线程随时可能在改降噪强度。
+        // 如果在循环里逐个读 threshold / hpAlpha / hpEnabled，
+        // 一次块处理的中途参数就可能变了 —— 比如门限已经是新的、
+        // 高通系数还是旧的，那一段的声音会被用错系数处理。
+        // 取一次快照 → 一个块内系数一致，也不会读到撕裂的组合。
+        val p = params
+        if (!p.hpEnabled) {
+            // 不处理：完全透明。
             System.arraycopy(input, 0, output, 0, count)
             return
         }
@@ -114,17 +169,16 @@ class NoiseGate(private val sampleRate: Int) {
         val closeCoef = 1f - exp(-1f / (CLOSE_TAU_S * sampleRate))
         for (i in 0 until count) {
             var x = input[i]
-            if (hpEnabled) {
-                // 一阶高通：y = a*(y_prev + x - x_prev)
-                val y = hpAlpha * (hpPrevOut + x - hpPrevIn)
-                hpPrevIn = x
-                hpPrevOut = y
-                x = y
-            }
+            // 高通一定开着 —— 上面 !p.hpEnabled 已经提前返回了。
+            // 一阶高通：y = a*(y_prev + x - x_prev)
+            val y = p.hpAlpha * (hpPrevOut + x - hpPrevIn)
+            hpPrevIn = x
+            hpPrevOut = y
+            x = y
             // 短时 RMS 包络
             envSq += (x * x - envSq) * envCoef
             val env = sqrt(envSq)
-            val target = if (env >= threshold) 1f else 0f
+            val target = if (env >= p.threshold) 1f else 0f
             gain += (target - gain) * (if (target > gain) openCoef else closeCoef)
             output[i] = x * gain
         }

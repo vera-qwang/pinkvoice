@@ -5,7 +5,7 @@ package com.vera.pinkvoice.audio
  *
  * 用一个不可变的数据类打包，而不是拆成好几个 StateFlow ——
  * 界面需要的是"这一瞬间的一致快照"，拆开会出现
- * F1 是新的、稳态度还是旧的这种撕裂。
+ * F1 是新的、有效性标记还是旧的这种撕裂。
  */
 data class QualityState(
     /** 原始频率的共振峰。 */

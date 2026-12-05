@@ -1,8 +1,14 @@
 package com.vera.pinkvoice.audio
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import java.io.File
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 播放通道（AudioTrack）的生命周期不变量。
@@ -25,127 +31,236 @@ import org.junit.Test
  * 2. **两个线程同时写同一个通道**
  *    → 账目一样会被写坏
  *
- * 第 2 条的来源：`stopMonitorThread()` 原来把还活着的线程的引用丢掉
- * （`monitorThread = null`），下一次回放就**又开了一个线程**。
+ * 第 2 条有两个来源：
+ * - `stopMonitorThread()` 原来把还活着的线程的引用丢掉
+ *   （`monitorThread = null`），下一次回放就**又开了一个线程**。
+ * - 退出标志原来是**引擎级的一个全局变量**，
+ *   而 `startMonitorThread()` 每次开线程都会把它重置成 false ——
+ *   上一个 join 超时还活着的线程读到 false 就"复活"了，
+ *   于是新旧两个线程同时写同一个通道。
  *
  * ## 这里要钉住的东西
  *
  * - 通道状态的修改**只在监听线程里**做
  * - 监听线程**只有一个** —— 上一个没退出就不开新的
  * - 通道**只在监听线程真的退出之后**才释放
+ * - 退出标志**每个线程各一份**（会话对象），不是引擎级的全局标志
  *
- * 这些都在 [VoiceEngine] 里，靠 ADB 真机验证（AudioTrack 是 Android 的类，
- * 单元测试跑不了）。这里做的是**结构性的**检查：
- * 保证这些规则在代码里写成了「同一个线程做」的形式，
- * 而不是靠调用顺序凑出来的。
+ * ## 为什么这里**不读源码**
+ *
+ * 以前这个文件是「读 `VoiceEngine.kt` 的源码文本，然后 `contains(".pause()")`」
+ * —— 那种测试只能证明「源码里出现过某个字符串」，
+ * **完全不能证明线程安全**，而且任何重构都会让它误报
+ * （比如把 `monitorThread` 换成状态机，它就红了，
+ *   可行为其实一点没变）。
+ *
+ * 现在这四条不变量都由 [MonitorLifecycle] 表达，
+ * 这里是**用真线程把它们跑出来**：
+ * 申请许可 → 起线程 → 请求退出 → 线程真的退出 → 才允许释放/重开。
  */
 class TrackLifecycleTest {
 
-    @Test
-    fun theEngineOnlyEverHasOneMonitorThread() {
-        val src = readSource("VoiceEngine.kt")
-
-        // 通道的 play/pause 只能出现在监听线程里。
-        //
-        // 原来 `syncMonitorThread()`（UI 线程调用）里有 `track.pause()`，
-        // 而监听线程可能正阻塞在 write() 里 —— 那就是 native 崩溃。
-        val syncBody = bodyOf(src, "private fun syncMonitorThread()")
-        assertTrue(
-            "syncMonitorThread 里不能碰通道状态（play/pause/release）",
-            !syncBody.contains(".pause()") &&
-                !syncBody.contains(".play()") &&
-                !syncBody.contains(".release()") &&
-                !syncBody.contains(".stop()"),
-        )
-
-        // 监听线程自己管通道状态。
-        val loopBody = bodyOf(src, "private fun monitorLoop(track: AudioTrack)")
-        assertTrue(
-            "监听线程要自己 pause 通道（没活干的时候）",
-            loopBody.contains("track.pause()"),
-        )
-        assertTrue(
-            "监听线程要自己 play 通道（要写的时候）",
-            loopBody.contains("track.play()"),
-        )
-    }
-
-    @Test
-    fun theTrackIsOnlyReleasedAfterTheMonitorThreadIsGone() {
-        val src = readSource("VoiceEngine.kt")
-
-        val releaseBody = bodyOf(src, "private fun releasePlayer()")
-        assertTrue(
-            "释放通道前必须先让监听线程退出",
-            releaseBody.contains("stopMonitorThread()"),
-        )
-        assertTrue(
-            "线程没退出就不能释放通道",
-            releaseBody.contains("if (!dead)") || releaseBody.contains("if (!alive)"),
-        )
-
-        // stopMonitorThread 必须真的让线程退出，
-        // 不能只是把引用丢掉 —— 丢掉活着的线程会导致开第二个。
-        val stopBody = bodyOf(src, "private fun stopMonitorThread()")
-        assertTrue(
-            "stopMonitorThread 要置退出标志",
-            stopBody.contains("monitorShouldExit = true"),
-        )
-        assertTrue(
-            "线程没死就不能把引用丢掉",
-            stopBody.contains("isAlive"),
-        )
-    }
-
-    @Test
-    fun aNewMonitorThreadIsNotStartedWhileTheOldOneLives() {
-        val src = readSource("VoiceEngine.kt")
-        val syncBody = bodyOf(src, "private fun syncMonitorThread()")
-        assertTrue(
-            "开新线程前要确认上一个真的退出了",
-            syncBody.contains("monitorThread?.isAlive == true"),
-        )
-        assertTrue(
-            "上一个线程没退干净就不能开新的",
-            syncBody.contains("先不重开") || syncBody.contains("return"),
-        )
-    }
-
-    // ------------------------------------------------------------ 源码检查的小工具
+    /**
+     * 造一个「活着」的线程（由 latch 控制何时退出）。
+     *
+     * 真的线程，不是假的 —— 「线程到底退没退」正是要验的东西。
+     */
+    private fun liveThread(latch: CountDownLatch): Thread =
+        Thread { latch.await() }.apply { isDaemon = true; start() }
 
     /**
-     * 读主源码文件。
+     * 同一时刻只有一个返听线程。
      *
-     * 走文件系统而不是 classpath ——
-     * Android 单元测试的工作目录是模块目录（`app/`）。
+     * 第二个申请必须失败 —— 否则会开出第二个线程写同一个通道。
      */
-    private fun readSource(name: String): String {
-        val rel = "src/main/java/com/vera/pinkvoice/audio/$name"
-        val candidates = listOf(File(rel), File("app/$rel"), File("../$rel"))
-        for (f in candidates) {
-            if (f.exists()) return f.readText()
+    @Test
+    fun onlyOneMonitorThreadAtATime() {
+        val lc = MonitorLifecycle()
+        val latch = CountDownLatch(1)
+        val t = liveThread(latch)
+        try {
+            assertNotNull("第一个线程应该能开", lc.tryAcquire())
+            lc.attach(t)
+            assertTrue("引擎应该认为有活线程", lc.hasLiveThread)
+
+            assertNull("不能开第二个线程", lc.tryAcquire())
+            assertNull("再试一次还是不行", lc.tryAcquire())
+        } finally {
+            latch.countDown()
+            t.join(2000)
         }
-        error(
-            "找不到源码 $name（工作目录 ${File(".").absolutePath}，" +
-                "试过 ${candidates.joinToString { it.path }}）",
-        )
     }
 
-    /** 取出某个函数的花括号体。 */
-    private fun bodyOf(src: String, signature: String): String {
-        val start = src.indexOf(signature)
-        assertTrue("源码里找不到 `$signature`", start >= 0)
-        val open = src.indexOf('{', start)
-        var depth = 0
-        for (i in open until src.length) {
-            when (src[i]) {
-                '{' -> depth++
-                '}' -> {
-                    depth--
-                    if (depth == 0) return src.substring(open, i + 1)
-                }
-            }
+    /**
+     * 线程没真退出，就**不能**释放通道。
+     *
+     * 释放一个正被 `write()` 使用的 AudioTrack 会 native 崩溃。
+     * 「请求退出」和「可以释放」必须是两件事。
+     */
+    @Test
+    fun theChannelIsOnlyReleasedAfterTheThreadReallyExited() {
+        val lc = MonitorLifecycle()
+        val latch = CountDownLatch(1)
+        val t = liveThread(latch)
+        try {
+            lc.tryAcquire()
+            lc.attach(t)
+
+            // 请求退出 —— 线程还没退
+            lc.requestExit()
+            assertTrue("退出请求要能被看到", lc.exitRequested)
+            assertFalse(
+                "线程还没退出 → 通道不能释放",
+                lc.onThreadExited(),
+            )
+            assertTrue("线程还在 → 引擎仍然认为有活线程", lc.hasLiveThread)
+        } finally {
+            latch.countDown()
+            t.join(2000)
         }
-        error("`$signature` 的花括号没配对")
+    }
+
+    /**
+     * 旧线程没死，就不许开新的。
+     */
+    @Test
+    fun aNewThreadIsNotStartedWhileTheOldOneLives() {
+        val lc = MonitorLifecycle()
+        val latch = CountDownLatch(1)
+        val t = liveThread(latch)
+        try {
+            lc.tryAcquire()
+            lc.attach(t)
+
+            lc.requestExit()
+            assertFalse(lc.onThreadExited())
+            assertNull("旧线程还活着 → 不许开新的", lc.tryAcquire())
+
+            // 让它真的退出
+            latch.countDown()
+            t.join(2000)
+            assertFalse("线程确实死了", t.isAlive)
+
+            assertTrue("线程退干净了 → 通道可以释放了", lc.onThreadExited())
+            assertFalse("释放之后没有活线程了", lc.hasLiveThread)
+            assertNotNull("现在可以开新的了", lc.tryAcquire())
+        } finally {
+            latch.countDown()
+            t.join(2000)
+        }
+    }
+
+    /**
+     * 并发申请只能有一个成功。
+     *
+     * 「同一时刻只有一个线程」这条不变量在**竞态**下也必须成立 ——
+     * 顺序对了不代表并发下也对。
+     */
+    @Test
+    fun concurrentAcquiresOnlyOneWins() {
+        val lc = MonitorLifecycle()
+        val n = 16
+        val barrier = CyclicBarrier(n)
+        val start = CountDownLatch(1)
+        val wins = AtomicInteger(0)
+        val workers = (0 until n).map {
+            Thread {
+                start.await()
+                barrier.await()
+                if (lc.tryAcquire() != null) wins.incrementAndGet()
+            }.apply { isDaemon = true; start() }
+        }
+        start.countDown()
+        workers.forEach { it.join(5000) }
+        assertEquals("并发申请只能有一个成功", 1, wins.get())
+    }
+
+    /**
+     * 退出标志**每个线程各一份**。
+     *
+     * 这是「旧线程被复活」那个 native 崩溃的根源：
+     * 标志是引擎级的全局变量，新线程一开就把它重置成 false，
+     * 上一个 join 超时还活着的线程就"复活"了 ——
+     * 于是新旧两个线程同时写同一个通道。
+     */
+    @Test
+    fun everyThreadHasItsOwnExitFlag() {
+        val lc = MonitorLifecycle()
+        val latch = CountDownLatch(1)
+        val t = liveThread(latch)
+        try {
+            val first = lc.tryAcquire()!!
+            lc.attach(t)
+
+            // 让第一个线程退出
+            lc.requestExit()
+            assertTrue("第一个会话的标志要置上", first.shouldExit)
+            latch.countDown()
+            t.join(2000)
+            assertTrue(lc.onThreadExited())
+
+            // 开第二个线程 —— 它的标志必须是**干净的**
+            val second = lc.tryAcquire()!!
+            assertFalse("新会话不能继承上一个的退出标志", second.shouldExit)
+            assertTrue("旧会话的标志要保持 true（不能被新线程重置）", first.shouldExit)
+        } finally {
+            latch.countDown()
+            t.join(2000)
+        }
+    }
+
+    /**
+     * join 超时、线程还没死，但后来确实死了 → 还能再开一个。
+     *
+     * 「许可被占着」不能变成永久性的死锁。
+     */
+    @Test
+    fun aThreadThatDiesLateDoesNotBlockTheNextStartForever() {
+        val lc = MonitorLifecycle()
+        val latch = CountDownLatch(1)
+        val t = liveThread(latch)
+        try {
+            lc.tryAcquire()
+            lc.attach(t)
+
+            // 模拟 join 超时：线程还活着
+            lc.joinCurrent(50)
+            assertTrue("线程还活着", t.isAlive)
+            assertNull("还活着就不许开新的", lc.tryAcquire())
+
+            // 后来它自己退了
+            latch.countDown()
+            t.join(2000)
+            assertFalse(t.isAlive)
+            assertTrue("线程退了 → 通道可以释放", lc.onThreadExited())
+            assertNotNull("可以开新的了", lc.tryAcquire())
+        } finally {
+            latch.countDown()
+            t.join(2000)
+        }
+    }
+
+    /**
+     * 「静默失效」必须能被上层发现。
+     *
+     * 以前 `syncMonitorThread()` 没有返回值，调用方不知道
+     * 「界面显示在返听，实际上一颗音频都没出去」。
+     * 现在它返回 Boolean，而「能不能开线程」由 [MonitorLifecycle] 说了算 ——
+     * 拿不到许可就是 false。
+     */
+    @Test
+    fun aSilentFailureIsVisibleToTheCaller() {
+        val lc = MonitorLifecycle()
+        val latch = CountDownLatch(1)
+        val t = liveThread(latch)
+        try {
+            lc.tryAcquire()
+            lc.attach(t)
+            // 拿不到许可 → 上层必须能知道「现在没有真的在返听」
+            assertNull("拿不到许可", lc.tryAcquire())
+        } finally {
+            latch.countDown()
+            t.join(2000)
+        }
     }
 }

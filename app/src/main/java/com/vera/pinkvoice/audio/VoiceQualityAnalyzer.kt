@@ -1,7 +1,12 @@
 package com.vera.pinkvoice.audio
 
 /**
- * 嗓音质量分析：共振峰、元音识别、训练进度。
+ * 嗓音质量分析：共振峰 + 频谱。
+ *
+ * 输出的只有**测出来的量**（F1 / F2 / F3 和频谱列）。
+ * 元音识别、目标区、稳态度、音色轴这些"评判"类的东西
+ * 2026-11-28 已从 App 里移除（理由见 `docs/vowel-training.md` §10）——
+ * 显示一个够不到的目标，比不显示更糟。
  *
  * ## 数据流
  *
@@ -10,7 +15,7 @@ package com.vera.pinkvoice.audio
  *      ↓ 重采样 11:16
  * 11 kHz  ← LPC 在这上面跑（理由见 [Resampler16kTo11k]）
  *      ↓ 550 点窗（50 ms）/ 177 点跳（16 ms）
- * 共振峰 → 平滑 → 识别 / 目标区判定
+ * 共振峰 → 跟踪 → 平滑 → 显示 / 频谱图上的 F1·F2 轨迹
  * ```
  *
  * 为什么要多一次重采样：LPC 在 11 kHz 上明显更准 ——
@@ -23,7 +28,7 @@ package com.vera.pinkvoice.audio
  *
  * ## 性能
  *
- * Burg 10 阶 + 10 个根。每秒约 60 帧。
+ * 自相关法 10 阶 + 10 个根。每秒约 60 帧。
  * 重采样每输出样本约 15 次乘加。
  * 整体在手机上仍然很轻。
  *
@@ -78,9 +83,9 @@ class VoiceQualityAnalyzer(
     /**
      * F1/F2 的中位数平滑。
      *
-     * 显示、识别、距离都用**平滑后**的值 ——
+     * 显示、频谱轨迹都用**平滑后**的值 ——
      * 原始帧的抖动有几十 Hz，直接显示的话数字会疯狂跳，
-     * 识别结果也会在两个元音之间来回闪。
+     * 频谱图上对应的点也会忽上忽下。
      */
     private val smoother = FormantSmoother()
 
@@ -560,12 +565,20 @@ class VoiceQualityAnalyzer(
                 formantHistory.add(t, blockF1[k], blockF2[k])
                 // 频谱列和它的 F1/F2 **同一时刻** ——
                 // UI 直接按列对齐，不用再按时间戳换算。
+                //
+                // 轨迹值用**原始逐帧值**（raw）：平滑值滞后约 190 ms，
+                // 换音时轨迹点会落到谱的前面一列上（点不在峰上）。
+                // 大数字读数仍然是平滑值（读数要稳）—— 见 blockF1 / blockF1Raw。
+                //
+                // 频谱列直接从共享缓冲按偏移拷，不再 copyOfRange
+                // （以前每帧一个 116 字节的临时数组）。
                 spectrogramHistory.add(
                     t,
-                    blockGray.copyOfRange(
-                        k * spectrogram.bins,
-                        (k + 1) * spectrogram.bins,
-                    ),
+                    blockGray,
+                    k * spectrogram.bins,
+                    blockF1Raw[k],
+                    blockF2Raw[k],
+                    blockF3Raw[k],
                     blockF1[k],
                     blockF2[k],
                 )
@@ -600,9 +613,21 @@ class VoiceQualityAnalyzer(
 
     /**
      * 本块产生的帧（等整块处理完再写进历史，时间戳才对得准）。
+     *
+     * [blockF1]/[blockF2] 是**平滑后**的值 —— 给大数字读数用。
      */
     private val blockF1 = FloatArray(64)
     private val blockF2 = FloatArray(64)
+
+    /**
+     * 本块每一帧的**原始逐帧** F1/F2/F3（Hz）。
+     *
+     * 频谱图上的轨迹用的是它们 ——
+     * 轨迹必须和频谱列**严格同帧**，否则点会落到谱的前面一列上。
+     */
+    private val blockF1Raw = FloatArray(64)
+    private val blockF2Raw = FloatArray(64)
+    private val blockF3Raw = FloatArray(64)
 
     /** 本块每一帧的频谱列（展平存放，每帧 [spectrogram.bins] 个字节）。 */
     private val blockGray = ByteArray(64 * spectrogram.bins)
@@ -664,6 +689,16 @@ class VoiceQualityAnalyzer(
                 blockGray, slot * spectrogram.bins,
                 spectrogram.bins,
             )
+            // 这一列的共振峰**先清零**。
+            //
+            // 不清的话，无效帧会沿用**上一个块**同一槽位留下的旧值 ——
+            // 轨迹上会出现一个「其实这一帧没测到」的幽灵点。
+            // 有效帧在下面会重新写进来。
+            blockF1[slot] = 0f
+            blockF2[slot] = 0f
+            blockF1Raw[slot] = 0f
+            blockF2Raw[slot] = 0f
+            blockF3Raw[slot] = 0f
             blockFrameCount++
         }
 
@@ -728,10 +763,10 @@ class VoiceQualityAnalyzer(
         invalidRun = 0
         validFrames++
 
-        // 平滑 —— 显示、识别、距离都用平滑后的值。
+        // 平滑 —— 显示和频谱轨迹都用平滑后的值。
         //
         // 原始帧的抖动有几十 Hz，直接显示的话数字疯狂跳，
-        // 识别结果也会在两个元音之间来回闪。
+        // 频谱图上的点也会忽上忽下。
         //
         // 用的是**原始频率**，不做声道归一化 ——
         // 归一换算是跨人对比的科研工具，对训练没帮助，
@@ -745,9 +780,17 @@ class VoiceQualityAnalyzer(
         //
         // 用的是**上面同一个 slot** —— 频谱列和它的 F1/F2 必须严格对应，
         // 差一帧的话点就会落在谱的前一列上。
+        //
+        // 两套值：
+        // - `blockF1Raw/F2Raw/F3Raw`：**原始逐帧值**，给频谱图上的轨迹用
+        //   （轨迹必须和频谱列同帧，否则换音时点落在谱的前面约 190 ms）；
+        // - `blockF1/F2`：**平滑后**的值，给大数字读数用（读数要稳）。
         if (slot < blockF1.size) {
             blockF1[slot] = smooth.f1
             blockF2[slot] = smooth.f2
+            blockF1Raw[slot] = raw.f1
+            blockF2Raw[slot] = raw.f2
+            blockF3Raw[slot] = raw.f3
         }
 
     }
@@ -776,14 +819,54 @@ class VoiceQualityAnalyzer(
         rateFill = 0
     }
 
-    /** 清空所有状态。 */
+    /**
+     * 清空所有状态 —— **全部推倒重来**。
+     *
+     * ## 和 [flushStreaming] 的区别
+     *
+     * | | [flushStreaming] | [reset] |
+     * |---|---|---|
+     * | 用途 | 回放结束时丢掉半帧 | 分析器整体重新开始 |
+     * | 流式缓冲 | 清 `fill` / `rateFill` | 清 `fill` / `rateFill` |
+     * | 历史 | **不碰** | **清空** |
+     * | 计数器 | **不碰** | 清零 |
+     * | 跟踪器 | **不碰** | 清零 |
+     *
+     * [flushStreaming] 是「**只丢掉半帧**」：
+     * 回放的音频和实时音频是两段不相干的声音，
+     * 拼在一帧里算出来的共振峰是个怪值；
+     * 但那还是同一场分析，历史和计数器得留着。
+     *
+     * [reset] 是「**全部推倒重来**」：
+     * 连历史、连连续帧计数器、连起音确认都一起清。
+     * 少清一样，就会把上一段的状态带进新的一段：
+     *
+     * - `rateFill` 不清 → 重采样缓冲里 `rateFill` 之后残留的旧样本
+     *   会被当成新数据，混进第一帧；
+     * - `voicedRun` 不清 → 起音确认（要连续 [onsetFrames] 帧）被跳过，
+     *   新一段的第一帧就被当成有效帧；
+     * - `invalidRun` 不清 → 连续无效帧的计数还是上一段的，
+     *   新的一段可能刚开口就被判定成「已经沉默很久」而清空读数。
+     */
     @Synchronized
     fun reset() {
+        // ---- 流式缓冲：半帧和重采样后的残留都要丢 ----
         fill = 0
+        rateFill = 0
+        // ---- 连续帧计数器 ----
+        voicedRun = 0
+        invalidRun = 0
+        // ---- 本块攒的临时帧（时间戳还没写进历史） ----
+        blockFrameCount = 0
+        // ---- 对外的读数 ----
         validFrames = 0
         formants = LpcAnalyzer.Formants(0f, 0f, 0f)
+        // ---- 跟踪 / 平滑 / 限速：都带着上一段的记忆 ----
         tracker.reset()
         smoother.reset()
         slew.reset()
+        // ---- 历史：全部推倒重来 ----
+        formantHistory.clear()
+        spectrogramHistory.clear()
     }
 }

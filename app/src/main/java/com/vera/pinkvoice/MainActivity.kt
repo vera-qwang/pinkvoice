@@ -23,23 +23,7 @@ class MainActivity : ComponentActivity() {
             (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         com.vera.pinkvoice.audio.Diagnostics.enabled = debuggable
         if (debuggable) {
-            // debug 专用：把最近录到的音频导出来做离线对照
-            registerReceiver(
-                object : android.content.BroadcastReceiver() {
-                    override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                        val f = java.io.File(
-                            getExternalFilesDir(null),
-                            "live-${System.currentTimeMillis()}.wav",
-                        )
-                        // 分析域（11 kHz）：共振峰分析跑在这一层，
-                        // 对照时必须给参照工具同一段样本。
-                        val sec = engine.dumpAnalysisAudio(f, 20)
-                        android.util.Log.i("PinkVoiceDiag", "DUMP ${f.absolutePath} ${sec}s")
-                    }
-                },
-                android.content.IntentFilter("com.vera.pinkvoice.DUMP_AUDIO"),
-                android.content.Context.RECEIVER_EXPORTED,
-            )
+            registerDumpReceiver()
         }
         super.onCreate(savedInstanceState)
         setContent {
@@ -66,5 +50,57 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         engine.stop()
+    }
+
+    /**
+     * 注册「导出最近音频」的调试接收器。
+     *
+     * ## 为什么只在 debug 版注册
+     *
+     * 这个广播会把**最近 20 秒的麦克风音频**写到磁盘上。
+     * 正式版绝不能有这条路 —— App 对用户的承诺是「音频不落盘」，
+     * 正式版要是留着一个能导出麦克风音频的广播，承诺就废了。
+     * 所以这里用 `FLAG_DEBUGGABLE` 把住，和 [Diagnostics.enabled] 用的是同一个判据。
+     *
+     * ## 为什么文件写应用内部目录
+     *
+     * 原来写的是 `getExternalFilesDir(null)` ——
+     * 那是 `/sdcard/Android/data/<包名>/files`，
+     * 在 Android 10 及以下**别的 App 拿存储权限就能读**。
+     * 也就是说 debug 包上，等于把「麦克风音频」公开给同设备上的任意 App。
+     *
+     * 现在写 `filesDir`（`/data/data/<包名>/files`）——
+     * 这是**应用私有目录**，别的 App 读不到（root 除外）。
+     * debug 包要取文件用：
+     * ```
+     * adb shell run-as com.vera.pinkvoice cat <路径> > out.wav
+     * ```
+     *
+     * ## 残余风险（已知，明确接受）
+     *
+     * 接收器是 `RECEIVER_EXPORTED` —— 同设备上的任意 App 都能触发导出。
+     * 想用 signature 级权限挡住，就得在 manifest 里声明权限并要求发送方持有，
+     * 但那样 `adb shell am broadcast` 也会被挡掉（shell 用户拿不到 signature 权限），
+     * 调试流程直接断掉。权衡下来：**保留导出，但文件只落内部目录**，
+     * 于是最坏情况也只是「同设备任意 App 让本 App 把音频写到自己私有目录」，
+     * 文件本身别人读不到。
+     */
+    private fun registerDumpReceiver() {
+        registerReceiver(
+            object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
+                    // 诊断目录：放应用私有目录，不放外部存储。
+                    val dir = java.io.File(filesDir, "diagnostics")
+                    val f = java.io.File(dir, "live-${System.currentTimeMillis()}.wav")
+                    // 分析域（11 kHz）：共振峰分析跑在这一层，
+                    // 对照时必须给参照工具同一段样本。
+                    val sec = engine.dumpAnalysisAudio(f, 20)
+                    // 打印完整路径 —— 脚本靠这行拿到文件位置。
+                    android.util.Log.i("PinkVoiceDiag", "DUMP ${f.absolutePath} ${sec}s")
+                }
+            },
+            android.content.IntentFilter("com.vera.pinkvoice.DUMP_AUDIO"),
+            android.content.Context.RECEIVER_EXPORTED,
+        )
     }
 }

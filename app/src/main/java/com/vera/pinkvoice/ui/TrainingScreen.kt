@@ -14,7 +14,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -68,9 +68,23 @@ fun FormantContent(
     val status by engine.status.collectAsState()
     val running = status is com.vera.pinkvoice.audio.EngineStatus.Running
 
-    // 只在训练页打开时才跑 LPC（监测页不需要）
-    LaunchedEffect(Unit) {
+    // 只在训练页打开时才跑 LPC（监测页不需要）。
+    //
+    // 用 DisposableEffect 而不是 LaunchedEffect：
+    // LaunchedEffect 只管"进来"，**离开时不会关**——
+    // 用户进过一次 F1/F2 页再回 F0 页，LPC 就一直在跑（白烧 CPU）。
+    // 引擎那边的注释也写了「默认不跑，训练页打开时才启用」，
+    // 所以离开这一页就得把开关关回去。
+    //
+    // 引擎的 setter 收到 false 会把分析器置空、状态清空，
+    // 频谱图的历史也就自然清掉了 —— 重新进来时是新的历史，
+    // SpectrogramView 用 remember(history, ...) 作 key，
+    // 会重建一个新的滚动缓冲并从历史重建一次，不会崩、也不会串帧。
+    DisposableEffect(engine) {
         engine.qualityAnalysisEnabled = true
+        onDispose {
+            engine.qualityAnalysisEnabled = false
+        }
     }
 
     Column(
