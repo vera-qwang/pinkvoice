@@ -221,6 +221,20 @@ F0 曲线（原来写死 6 秒）、频谱图（写死 480 列 ≈ 7.7 秒）、
   而分析用的是原始信号 → 两条路径看到的不是一个东西。
   现在录音存原始信号，降噪挪到播放时做。
 
+### [x] v0.1.4 已发布
+
+https://github.com/vera-qwang/pinkvoice/releases/tag/v0.1.4
+
+- `pinkvoice-0.1.4.apk`（6.29 MB），签名 `CN=PinkVoice`
+- SHA-256 `A8:1D:62:E3:9A:AE:8C:77:30:BB:94:A2:C6:6B:B3:CA:37:08:EE:E4:D8:D6:9B:6A:F6:56:89:E8:82:04:F7:9B`
+  （与 v0.1.3 **完全一致** → 可以直接覆盖升级）
+- versionName 0.1.4 / versionCode 26120216（时间戳编码）
+
+### [x] release 版 DUMP_AUDIO 不出文件 —— 不是 bug
+
+诊断广播的接收器**只在 debug 版注册**（`if (debuggable)`），
+release 版本来就不该有。`Diagnostics.enabled` 同理。
+
 ### [ ] 共振峰：F3/F4 与 48 kHz 支路
 
 11 kHz 分析域对 F3 偏高的人（女声）不够准。要准确定位 F3/F4
