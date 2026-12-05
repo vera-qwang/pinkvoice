@@ -1,8 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+      只有 RECORD_AUDIO 一个权限。
+
+      早先还声明过 MODIFY_AUDIO_SETTINGS，但它从来没用上：
+      AudioManager 只用来 getDevices() 和 registerAudioDeviceCallback()，
+      这两个都不需要它；AudioTrack.setVolume() 是通道级 API，也不需要。
+      删掉之后，README 里「除 RECORD_AUDIO 外不申请任何运行时权限」这句话才成立。
+
+      （打包后的清单里还有一条 androidx.core 自动注入的
+        DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION —— 签名级、非运行时权限，
+        是库内部给「未导出」广播接收器做标记用的。）
+    -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <uses-feature
         android:name="android.hardware.microphone"

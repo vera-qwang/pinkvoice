@@ -32,16 +32,38 @@ internal class SpectrogramScroll(
     /** 像素缓冲（行优先）：第 r 行 = 频点 (bins−1−r)，即从高频到低频。 */
     val pixels = IntArray(visibleColumns * bins)
 
-    /** 每列的 F1（Hz），0 表示没测到。 */
+    /**
+     * 每列的**原始逐帧** F1（Hz），0 表示没测到。
+     *
+     * 频谱图上的轨迹用的就是它 —— 和频谱列**严格同帧**，
+     * 所以点落在哪一列的峰上，就是那一帧的峰。
+     */
     val f1Track = FloatArray(visibleColumns)
 
-    /** 每列的 F2（Hz）。 */
+    /** 每列的**原始逐帧** F2（Hz）。 */
     val f2Track = FloatArray(visibleColumns)
 
-    /** 当前值（最新一列的 F1/F2）。 */
+    /** 每列的**原始逐帧** F3（Hz），0 表示这一帧没有第三个根。 */
+    val f3Track = FloatArray(visibleColumns)
+
+    /**
+     * 每列的**平滑后** F1/F2（Hz）。
+     *
+     * 和大数字读数同源 —— 画成一条淡线，和原始的点区分开。
+     */
+    val f1SmoothTrack = FloatArray(visibleColumns)
+    val f2SmoothTrack = FloatArray(visibleColumns)
+
+    /** 当前值（最新一列的**原始** F1/F2）。 */
     var currentF1 = 0f
         private set
     var currentF2 = 0f
+        private set
+
+    /** 当前值（最新一列的**平滑后** F1/F2）—— 和大数字读数一致。 */
+    var currentSmoothF1 = 0f
+        private set
+    var currentSmoothF2 = 0f
         private set
 
     /**
@@ -54,20 +76,43 @@ internal class SpectrogramScroll(
         pixels.fill(0)
         f1Track.fill(0f)
         f2Track.fill(0f)
+        f3Track.fill(0f)
+        f1SmoothTrack.fill(0f)
+        f2SmoothTrack.fill(0f)
         currentF1 = 0f
         currentF2 = 0f
+        currentSmoothF1 = 0f
+        currentSmoothF2 = 0f
     }
 
     /**
      * 把新到的列推进缓冲。
      *
      * @param gray 每列的灰度值（展平，列优先，每列 [bins] 个字节）
-     * @param f1 每列的 F1
-     * @param f2 每列的 F2
+     * @param f1 每列的**原始** F1
+     * @param f2 每列的**原始** F2
      * @param n 列数
      * @return 实际推进的列数（超过屏幕容量的部分会被丢掉）
      */
-    fun push(gray: ByteArray, f1: FloatArray, f2: FloatArray, n: Int): Int {
+    fun push(gray: ByteArray, f1: FloatArray, f2: FloatArray, n: Int): Int =
+        push(gray, f1, f2, null, null, null, n)
+
+    /**
+     * 把新到的列推进缓冲（完整版：原始轨迹 + 平滑轨迹）。
+     *
+     * @param f3 每列的**原始** F3；null 表示没有
+     * @param f1Smooth 每列的**平滑后** F1；null 表示没有
+     * @param f2Smooth 每列的**平滑后** F2；null 表示没有
+     */
+    fun push(
+        gray: ByteArray,
+        f1: FloatArray,
+        f2: FloatArray,
+        f3: FloatArray?,
+        f1Smooth: FloatArray?,
+        f2Smooth: FloatArray?,
+        n: Int,
+    ): Int {
         if (n <= 0) return 0
 
         // 只取最后 visibleColumns 列 —— 多的那些是「攒下来的」，
@@ -87,9 +132,12 @@ internal class SpectrogramScroll(
                 visibleColumns - shift,
             )
         }
-        // F1/F2 轨迹同样左移
+        // F1/F2/F3 轨迹同样左移
         System.arraycopy(f1Track, shift, f1Track, 0, visibleColumns - shift)
         System.arraycopy(f2Track, shift, f2Track, 0, visibleColumns - shift)
+        System.arraycopy(f3Track, shift, f3Track, 0, visibleColumns - shift)
+        System.arraycopy(f1SmoothTrack, shift, f1SmoothTrack, 0, visibleColumns - shift)
+        System.arraycopy(f2SmoothTrack, shift, f2SmoothTrack, 0, visibleColumns - shift)
 
         // 新列写到最右边
         for (k in 0 until take) {
@@ -104,9 +152,14 @@ internal class SpectrogramScroll(
             }
             f1Track[col] = f1[skip + k]
             f2Track[col] = f2[skip + k]
+            f3Track[col] = f3?.get(skip + k) ?: 0f
+            f1SmoothTrack[col] = f1Smooth?.get(skip + k) ?: 0f
+            f2SmoothTrack[col] = f2Smooth?.get(skip + k) ?: 0f
         }
         currentF1 = f1[n - 1]
         currentF2 = f2[n - 1]
+        currentSmoothF1 = f1Smooth?.get(n - 1) ?: 0f
+        currentSmoothF2 = f2Smooth?.get(n - 1) ?: 0f
         return take
     }
 }

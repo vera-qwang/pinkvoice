@@ -1,8 +1,6 @@
 package com.vera.pinkvoice.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -31,11 +29,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 
-/** 状态点：运行中绿色，空闲灰色。 */
+/**
+ * 状态点：一个小圆点。
+ *
+ * **颜色由调用方传入** —— 组件本身不决定"运行中绿 / 空闲灰"这类状态色，
+ * 那样会把语义写死在一个通用组件里。
+ *
+ * 当前唯一的调用点是控制条的「开始监听」按钮，固定传 `Color.White`。
+ */
 @Composable
 fun StatusDot(color: Color, size: androidx.compose.ui.unit.Dp = 10.dp) {
     Canvas(Modifier.size(size)) {
         drawCircle(color)
+        // 中心再叠一个更小的白点（半径 = size / 2.4），做柔光效果。
         drawCircle(Color.White.copy(alpha = 0.35f), radius = this.size.minDimension / 2.4f)
     }
 }
@@ -203,25 +209,6 @@ fun DetailRow(label: String, value: String, modifier: Modifier = Modifier) {
             fontWeight = FontWeight.Medium,
             color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
         )
-    }
-}
-
-/** 细边框卡片背景。 */
-@Composable
-fun CardSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val palette = LocalVoicePalette.current
-    Box(
-        modifier = modifier.background(
-            color = androidx.compose.material3.MaterialTheme.colorScheme.surface,
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-        ),
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(Color.Transparent),
-        )
-        content()
     }
 }
 

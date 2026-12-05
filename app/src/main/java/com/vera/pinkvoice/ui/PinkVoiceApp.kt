@@ -2,7 +2,6 @@ package com.vera.pinkvoice.ui
 
 import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -20,19 +19,24 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,12 +51,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.vera.pinkvoice.Prefs
 import com.vera.pinkvoice.audio.AudioOutputInfo
 import com.vera.pinkvoice.audio.EngineStatus
@@ -89,7 +97,7 @@ fun PinkVoiceApp(
     onThemeModeChange: (ThemeMode) -> Unit,
 ) {
     val palette = LocalVoicePalette.current
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val audioManager = remember {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
@@ -163,6 +171,11 @@ fun PinkVoiceApp(
         )
     }
 
+    // 频率轴的可见范围放在根上——
+    // 设置面板里的「恢复默认」要复位**同一个对象**，
+    // 而且放在根上之后，切页（F0 ↔ F1/F2）不会再把用户调好的范围丢掉。
+    val freqRange = rememberFrequencyRange()
+
     LaunchedEffect(gain) { engine.monitorGain = gain }
     LaunchedEffect(noiseLevel) { engine.noiseReductionLevel = noiseLevel }
     LaunchedEffect(replayWindow) {
@@ -192,7 +205,11 @@ fun PinkVoiceApp(
             when (tab) {
                 // 两页的图形都按「回放窗口」显示 ——
                 // 图形上看到的，就是回放会播出来的。
-                AppTab.F0 -> MonitorContent(engine = engine, windowSeconds = replayWindow)
+                AppTab.F0 -> MonitorContent(
+                    engine = engine,
+                    windowSeconds = replayWindow,
+                    range = freqRange,
+                )
                 AppTab.FORMANTS -> FormantContent(engine = engine, windowSeconds = replayWindow)
             }
         }
@@ -216,6 +233,7 @@ fun PinkVoiceApp(
             onGainChange = { gain = it },
             replayWindow = replayWindow,
             onReplayWindowChange = { replayWindow = it },
+            range = freqRange,
         )
     }
 }
@@ -284,20 +302,80 @@ private fun AppHeader(
  */
 @Composable
 private fun ControlBar(engine: VoiceEngine) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
+    // rationale 要用 Activity 查——LocalContext 可能是包装过的，取不到就查不到。
+    val activity = remember(context) { context.findActivity() }
     val status by engine.status.collectAsState()
     val running = status is EngineStatus.Running
     val replaying = engine.replaying.collectAsState().value
 
-    var granted by remember {
-        mutableStateOf(
-            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
-    }
+    // 引擎的两个**非致命**提示通道。
+    //
+    // 以前这两件事都是靠 `EngineStatus.Error` 表达的，但那会把整个界面变成错误态：
+    // 控制条用 `status is Running` 判断「停止监听」按钮，
+    // 状态一变成 Error，按钮就变回「开始监听」——
+    // 用户在一个**还在正常运行**的引擎上看到「开始监听」，再点会撞上
+    // 「上一次采集线程还没退出」的闸门，报一个莫名其妙的错。
+    //
+    // 所以引擎改成用独立的提示通道报「非致命」的问题，界面在这里显示出来。
+    val replayError by engine.replayError.collectAsState()
+    val monitorWarning by engine.monitorWarning.collectAsState()
+
+    // ---------------- 麦克风权限（三态） ----------------
+    //
+    // 以前只有一个 granted 开关，分不出两种很不一样的情况：
+    // 「还没申请过」和「被永久拒绝了」。
+    // 这两种情况调 launch() 都会**立刻返回 denied、什么都不弹**——
+    // 按钮看着能点，实际毫无反应，App 里也没有任何地方能去系统设置开权限。
+    var permission by remember { mutableStateOf<MicPermissionState>(MicPermissionState.NeedsRequest) }
+    // 权限相关的提示（永久拒绝时告诉用户去哪儿开）
+    var permissionHint by remember { mutableStateOf<String?>(null) }
+    // 拒绝过一次、还能再问时：先在 App 里说明为什么要麦克风
+    var showRationale by remember { mutableStateOf(false) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted = it }
+    ) { granted ->
+        // 申请回调：只有在这个时机才能区分「从没问过」和「被永久拒绝」——
+        // 两种情况下 shouldShowRationale 都是 false。
+        permission = MicPermission.decide(
+            granted = granted,
+            rationale = activity.shouldShowMicRationale(),
+            requestDenied = !granted,
+            previous = permission,
+        )
+        if (!granted) {
+            permissionHint = if (permission == MicPermissionState.PermanentlyDenied) {
+                "系统不会再弹出麦克风申请框了，请到系统设置里手动开启。"
+            } else {
+                "没有麦克风权限，监听无法启动。"
+            }
+        }
+    }
+
+    // 从系统设置返回后要重新检查权限。
+    //
+    // 用户在设置里把麦克风打开后回到 App，按钮必须立刻变回「开始监听」，
+    // 而不是还停在「去系统设置」，让人以为没生效再点一次。
+    val lifecycleOwner = activity as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val next = MicPermission.decide(
+                    granted = context.hasMicPermission(),
+                    rationale = activity.shouldShowMicRationale(),
+                    previous = permission,
+                )
+                permission = next
+                if (next == MicPermissionState.Granted) {
+                    // 已经在设置里开好了，之前的提示就没用了。
+                    permissionHint = null
+                }
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
 
     // 回放提示（比如"还没录到东西"），null = 不显示
     var replayHint by remember { mutableStateOf<String?>(null) }
@@ -325,8 +403,23 @@ private fun ControlBar(engine: VoiceEngine) {
                 onClick = {
                     when {
                         running -> engine.stop()
-                        granted -> engine.start()
-                        else -> permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        permission == MicPermissionState.Granted -> engine.start()
+                        permission == MicPermissionState.PermanentlyDenied -> {
+                            // 系统不会再弹申请框了，再调 launch() 也是白调——
+                            // 直接把用户送到系统设置页，那儿才有开关。
+                            permissionHint = "系统已不再弹出麦克风申请框，" +
+                                "请在系统设置里手动开启「麦克风」权限。"
+                            openAppSettings(context)
+                        }
+                        else -> {
+                            // 还没申请过 → 直接弹系统框；
+                            // 拒绝过但还能再问 → 先说明为什么需要麦克风。
+                            if (activity.shouldShowMicRationale()) {
+                                showRationale = true
+                            } else {
+                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
                     }
                 },
                 modifier = Modifier
@@ -356,7 +449,9 @@ private fun ControlBar(engine: VoiceEngine) {
                 Text(
                     text = when {
                         running -> "停止监听"
-                        !granted -> "授予麦克风权限"
+                        // 主按钮的职责始终是「开始监听 / 停止监听」——
+                        // 永久拒绝时也不把它改成设置入口，那另有出处（下面的警告行）。
+                        permission == MicPermissionState.NeedsRequest -> "授予麦克风权限"
                         else -> "开始监听"
                     },
                     fontSize = 15.sp,
@@ -409,11 +504,86 @@ private fun ControlBar(engine: VoiceEngine) {
             }
         }
 
+        // ---------------- 永久拒绝时的出路 ----------------
+        //
+        // 不能只把主按钮变灰装死——用户必须知道去哪儿开权限，
+        // 所以这里给一行警告 + 一个显眼的入口。
+        if (permission == MicPermissionState.PermanentlyDenied) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.errorContainer,
+                        RoundedCornerShape(14.dp),
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "麦克风权限已被拒绝，系统不会再弹申请框。" +
+                        "请到系统设置里手动开启。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = {
+                        permissionHint = "正在打开系统设置，请在「权限 → 麦克风」里打开。"
+                        openAppSettings(context)
+                    },
+                    // 无障碍：点击区不小于 48 dp
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = "去系统设置",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+        }
+
+        permissionHint?.let {
+            Text(
+                text = it,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         replayHint?.let {
             Text(
                 text = it,
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // 返听通道启用失败：采集和分析**还在正常跑**，
+        // 只是没有返听。必须显示出来，否则用户完全不知道耳机没接上。
+        monitorWarning?.let {
+            Text(
+                text = it,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // 回放的**异步**失败（快照拷贝失败等）：
+        // 回放准备在后台线程做，失败只能由引擎发过来。
+        replayError?.let {
+            Text(
+                text = it,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.error,
             )
         }
 
@@ -424,5 +594,40 @@ private fun ControlBar(engine: VoiceEngine) {
                 color = MaterialTheme.colorScheme.error,
             )
         }
+    }
+
+    // 拒绝过一次、还能再问时：先在 App 里说明为什么要麦克风，再弹系统框。
+    // 知道为什么的用户更可能给权限。
+    if (showRationale) {
+        AlertDialog(
+            onDismissRequest = { showRationale = false },
+            title = { Text("为什么需要麦克风") },
+            text = {
+                Text(
+                    text = "PinkVoice 用麦克风实时分析你的音高和共振峰，" +
+                        "并把声音返听给你，让你边唱边听。" +
+                        "音频只在本机内存里流转，不落盘、不上传。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRationale = false
+                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("继续")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showRationale = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }

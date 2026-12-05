@@ -50,7 +50,7 @@ enum class AppTab(
     /** 基频（音高）曲线。 */
     F0("F0", NavIcon.PITCH),
 
-    /** 第一、第二共振峰（元音图）。 */
+    /** 第一、第二共振峰（频谱图 + F1/F2 轨迹）。 */
     FORMANTS("F1/F2", NavIcon.VOWEL),
 }
 

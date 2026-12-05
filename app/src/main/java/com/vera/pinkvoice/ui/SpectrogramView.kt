@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -59,17 +60,21 @@ private const val FREQ_MAX = 5000f
  *
  * 和专业语音工具的「频谱图上叠加共振峰」是同一种看法：
  *
- * - **背景**：滚动频谱（横轴时间，纵轴频率，**对数**刻度）
+ * - **背景**：滚动频谱（横轴时间，纵轴频率，**线性**刻度 0–5000 Hz）
  * - **粉点**：F1 和 F2 的轨迹，一列一个点
  *
- * ## 为什么纵轴用对数刻度
+ * ## 为什么纵轴是**线性**刻度
  *
- * 语音的频谱在低频区信息最密（F1 就在 300–1000 Hz），
- * 线性轴会把那一半压扁。
+ * 位图本身是**按频点线性排的**（第 k 个频点 = k × 43 Hz），
+ * 画到屏幕上如果用对数轴，谱和点就对不上了 ——
+ * 点会落在谱的错误位置上，「点落在峰上」这个判断就废了。
  *
- * 对数轴还有一个好处：**F1 和 F2 的相对移动看起来一样** ——
- * F1 抬 20% 和 F2 抬 20%，在图上移动的距离一样。
- * 这正是「整体把共振峰空间往前、往上抬」需要的读法。
+ * 参照工具的频谱图也是线性轴：
+ * 拿它的截图反推，红点峰值在高度的 12% / 28% / 53% 处，
+ * 换算成频率正好是 F1≈660、F2≈1540、F3≈2900 —— 线性轴成立。
+ * 用对数轴反推会得出 F1≈83 Hz，不可能。
+ *
+ * （早先这份注释写的是"对数刻度"，是笔误 —— 实现一直是线性的。）
  *
  * ## 为什么点要画在谱上
  *
@@ -189,20 +194,55 @@ fun SpectrogramView(
                 )
             }
 
-            // ---- F1 / F2 轨迹 ----
+            // ---- F1 / F2 / F3 轨迹 ----
             //
-            // 两条线**画在谱上**：点落在峰上说明读数对，
-            // 落在一个谷里说明读数有问题（阶数不够、窗不对、信号太弱）。
-            // 光看数字永远判断不出这一点。
+            // 两套线，**样式必须一眼分得开**：
             //
-            // F1 粉、F2 蓝 —— 同色的话分不清谁是谁。
+            // | 样式 | 是什么 | 为什么 |
+            // |---|---|---|
+            // | **点**（+ 极淡的连线） | **原始逐帧值** | 和频谱列**严格同帧** —— 点落在哪一列的峰上，就是那一帧的峰 |
+            // | **虚线** | **平滑后的值** | 和大数字读数同源，读数要稳 |
+            //
+            // 以前这里画的是**平滑值**：跟踪器 + 25 帧中位数（≈ 400 ms 窗，
+            // 延迟约 12 帧 ≈ 190 ms），而频谱列没有任何滞后 ——
+            // 于是换音时轨迹点落在谱的**前面**约 190 ms，
+            // 也就是落在**错误的那一列 / 那一个峰**上。
+            //
+            // F1 粉、F2 蓝、F3 灰 —— 同色的话分不清谁是谁。
             clipRect(left, top, left + w, top + h) {
+                // 平滑读数（虚线）：和大数字一致
+                drawTrack(
+                    values = state.scroll.f1SmoothTrack,
+                    color = palette.trace.copy(alpha = 0.85f),
+                    yOf = ::yOf,
+                    left = left,
+                    w = w,
+                    style = TrackStyle.DASHED,
+                )
+                drawTrack(
+                    values = state.scroll.f2SmoothTrack,
+                    color = palette.traceSecondary.copy(alpha = 0.85f),
+                    yOf = ::yOf,
+                    left = left,
+                    w = w,
+                    style = TrackStyle.DASHED,
+                )
+                // 原始逐帧读数（点）：和频谱列同帧
+                drawTrack(
+                    values = state.scroll.f3Track,
+                    color = palette.axisLabel.copy(alpha = 0.6f),
+                    yOf = ::yOf,
+                    left = left,
+                    w = w,
+                    style = TrackStyle.DOTS,
+                )
                 drawTrack(
                     values = state.scroll.f1Track,
                     color = palette.trace,
                     yOf = ::yOf,
                     left = left,
                     w = w,
+                    style = TrackStyle.DOTS,
                 )
                 drawTrack(
                     values = state.scroll.f2Track,
@@ -210,12 +250,21 @@ fun SpectrogramView(
                     yOf = ::yOf,
                     left = left,
                     w = w,
+                    style = TrackStyle.DOTS,
                 )
             }
 
+            // ---- 图例：哪条是哪条 ----
+            //
+            // 不写的话用户会把虚线当成"读数"、把点当成"噪声"。
+            drawLegend(measurer, left, top, palette)
+
             // ---- 当前值（放大一点，在最右端）----
-            val curF1 = state.scroll.currentF1
-            val curF2 = state.scroll.currentF2
+            //
+            // 用**平滑后**的值 —— 和旁边的大数字读数是同一个数，
+            // 不能一个用原始一个用平滑（那就成了「两页显示的不是同一个瞬间」）。
+            val curF1 = state.scroll.currentSmoothF1
+            val curF2 = state.scroll.currentSmoothF2
             if (curF1 > 0f) {
                 val y = yOf(curF1)
                 if (!y.isNaN()) {
@@ -276,6 +325,23 @@ fun SpectrogramView(
 }
 
 /**
+ * 轨迹线的画法。
+ *
+ * 为什么要三种：图上同时有「原始逐帧」和「平滑读数」两条信息，
+ * 画法**必须一眼分得开**，否则用户会把平滑线当成真实读数。
+ */
+private enum class TrackStyle {
+    /** 连续实线。 */
+    LINE,
+
+    /** 虚线（平滑读数）。 */
+    DASHED,
+
+    /** 点（原始逐帧读数）—— 点落在谱的峰上，一眼能看出对不对。 */
+    DOTS,
+}
+
+/**
  * 画一条轨迹线。
  *
  * 没有测到的列（值为 0）会**断开线段** ——
@@ -291,9 +357,11 @@ private fun DrawScope.drawTrack(
     yOf: (Float) -> Float,
     left: Float,
     w: Float,
+    style: TrackStyle = TrackStyle.LINE,
 ) {
     var path: Path? = null
     val stroke = Stroke(width = 1.6.dp.toPx())
+    val dotRadius = 1.3.dp.toPx()
     for (x in values.indices) {
         val hz = values[x]
         if (hz <= 0f) {
@@ -313,13 +381,54 @@ private fun DrawScope.drawTrack(
             continue
         }
         val px = left + (x.toFloat() + 0.5f) / values.size * w
+        if (style == TrackStyle.DOTS) {
+            // 原始逐帧读数：画点，不画线 ——
+            // 连线会让人以为帧与帧之间是连续的，而实际上每列都是独立的读数。
+            drawCircle(color, dotRadius, Offset(px, y))
+            continue
+        }
         if (path == null) {
             path = Path().apply { moveTo(px, y) }
         } else {
             path.lineTo(px, y)
         }
     }
-    path?.let { drawPath(it, color, style = stroke) }
+    path?.let {
+        if (style == TrackStyle.DASHED) {
+            // 虚线：和平滑读数的线条明显区分开
+            drawPath(
+                it,
+                color,
+                style = Stroke(
+                    width = 1.6.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f),
+                ),
+            )
+        } else {
+            drawPath(it, color, style = stroke)
+        }
+    }
+}
+
+/**
+ * 图例：说清楚「点」和「虚线」分别是什么。
+ *
+ * 没有它，用户会把平滑线当成真实读数 —— 而平滑线滞后约 190 ms，
+ * 换音时它落在谱的前面，那正是这个 bug 的样子。
+ */
+private fun DrawScope.drawLegend(
+    measurer: TextMeasurer,
+    left: Float,
+    top: Float,
+    palette: VoicePalette,
+) {
+    val style = TextStyle(fontSize = 8.sp, color = palette.axisLabel.copy(alpha = 0.85f))
+    val text = "● 逐帧原始　┄ 平滑读数"
+    val w = measurer.measure(text, style).size.width
+    // 放在绘图区左上角（谱是深色的，浅色字看得清）
+    val x = left + 4.dp.toPx()
+    val y = top + 2.dp.toPx()
+    drawText(measurer, text, topLeft = Offset(x, y), style = style)
 }
 
 /**
@@ -348,6 +457,9 @@ private class SpectrogramState(
     private val grayBuf = ByteArray(maxColumns * history.bins)
     private val f1Buf = FloatArray(maxColumns)
     private val f2Buf = FloatArray(maxColumns)
+    private val f3Buf = FloatArray(maxColumns)
+    private val f1SmoothBuf = FloatArray(maxColumns)
+    private val f2SmoothBuf = FloatArray(maxColumns)
     private val timeBuf = LongArray(maxColumns)
 
     /**
@@ -360,17 +472,23 @@ private class SpectrogramState(
      * 重建只做一次，之后走正常的增量路径。
      */
     fun rebuildFromHistory() {
-        val n = history.copyLast(maxColumns, grayBuf, f1Buf, f2Buf, timeBuf)
+        val n = history.copyLast(
+            maxColumns, grayBuf, f1Buf, f2Buf, f3Buf, f1SmoothBuf, f2SmoothBuf, timeBuf,
+        )
         scroll.reset()
-        if (n > 0) scroll.push(grayBuf, f1Buf, f2Buf, n)
+        if (n > 0) {
+            scroll.push(grayBuf, f1Buf, f2Buf, f3Buf, f1SmoothBuf, f2SmoothBuf, n)
+        }
         lastColumn = history.lastColumn
     }
 
     /** 把新到的列搬进缓冲。 */
     fun pull() {
-        val n = history.copyNew(lastColumn, grayBuf, f1Buf, f2Buf, timeBuf)
+        val n = history.copyNew(
+            lastColumn, grayBuf, f1Buf, f2Buf, f3Buf, f1SmoothBuf, f2SmoothBuf, timeBuf,
+        )
         if (n <= 0) return
         lastColumn = history.lastColumn
-        scroll.push(grayBuf, f1Buf, f2Buf, n)
+        scroll.push(grayBuf, f1Buf, f2Buf, f3Buf, f1SmoothBuf, f2SmoothBuf, n)
     }
 }

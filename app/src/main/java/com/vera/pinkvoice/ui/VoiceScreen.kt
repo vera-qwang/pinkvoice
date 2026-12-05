@@ -14,7 +14,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,18 +34,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
@@ -71,7 +62,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -105,14 +95,22 @@ private data class Readout(
 )
 
 /**
- * 主界面。
+ * 主界面的**内容层**（F0 页 / F1/F2 页）。
  *
- * 信息层级（从上到下）：
- *   1. 状态条   —— 运行与否、当前输出设备、设置入口
- *   2. 读数卡   —— 歌手最需要的信息：音名 + 音分偏差（带指针表）
- *   3. 曲线卡   —— 实时音高轨迹 + 男/女声参考音域带
- *   4. 控制条   —— 开始/停止 + 返听音量
- * 调参类（对齐补偿、延迟明细、外放提示）收进底部设置面板，不占主界面空间。
+ * ## 整页的信息层级（自上而下）
+ *
+ * ```
+ * 1. 头部      品牌标题 + 当前输出设备芯片 + 设置入口   ← 两个页面共用
+ * 2. 页面内容  F0 页：读数卡 + 曲线卡
+ *              F1/F2 页：频谱图 + F1/F2 轨迹
+ * 3. 控制条    监听按钮 + 回放按钮                      ← 两个页面共用
+ * 4. 底部导航  F0 │ F1/F2                               ← 页面切换
+ * ```
+ *
+ * 头部、控制条、底部导航、设置面板都由根页面 [PinkVoiceApp] 统一管。
+ *
+ * 调参类（自动对齐读数、延迟明细、回放窗口、返听音量、降噪、外放提示）
+ * 全收进底部设置面板，不占主界面空间。
  */
 /**
  * F0 页的内容：读数卡 + 曲线卡。
@@ -130,6 +128,14 @@ fun MonitorContent(
      * 这样「我要重听刚才那段」时能直接对上。
      */
     windowSeconds: Int = AnalysisTiming.DEFAULT_DISPLAY_SECONDS,
+    /**
+     * 频率轴的可见范围：曲线上滑动 / 双指缩放可以调。
+     *
+     * 由根页面 [PinkVoiceApp] 创建并传下来：
+     * 设置面板里的「恢复默认」要复位**同一个对象**，
+     * 而且放在根上之后，切页（F0 ↔ F1/F2）不会再把用户调好的范围丢掉。
+     */
+    range: FrequencyRange = rememberFrequencyRange(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -142,12 +148,12 @@ fun MonitorContent(
     // 曲线和窗口统计看的是同一段 —— 跟着「回放窗口」设置走。
     val windowMs = windowSeconds * 1000L
 
-    // 频率轴的可见范围：曲线上滑动 / 双指缩放可以调
-    val freqRange = rememberFrequencyRange()
-
     // 音量/降噪/回放窗口由根页面统一管（两个页面共用）。
 
-    // 视觉对齐量 = 输出延迟 - 分析延迟（推导见 README），蓝牙附加部分手动补
+    // 视觉对齐量 = 输出延迟 - 分析延迟（推导见 technical-notes §2）
+    //
+    // 蓝牙那 390 ms 系统测得到，已经自动算进去了 ——
+    // **没有手动补偿滑块**，用户什么都不用拖。
     //
     // 延迟是诊断值，却在界面顶层被 collect —— 每次发布都会让整屏重组
     // （读数卡 + 曲线卡 + 控制条）。这里只在设置面板打开时才订阅它，
@@ -345,7 +351,7 @@ fun MonitorContent(
                         textMeasurer = textMeasurer,
                         active = running,
                         avgHz = readout.avgHz,
-                        range = freqRange,
+                        range = range,
                     )
                 }
 
@@ -364,7 +370,7 @@ fun MonitorContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     // 频率范围。点一下回到默认。
-                    FrequencyRangeChip(range = freqRange)
+                    FrequencyRangeChip(range = range)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -475,211 +481,6 @@ internal fun DeviceChip(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun SettingsSheet(
-    onDismiss: () -> Unit,
-    engine: VoiceEngine,
-    device: AudioOutputInfo.Device,
-    monitoringAvailable: Boolean,
-    themeMode: ThemeMode,
-    onThemeModeChange: (ThemeMode) -> Unit,
-    noiseLevel: Float,
-    onNoiseLevelChange: (Float) -> Unit,
-    replayWindow: Int,
-    onReplayWindowChange: (Int) -> Unit,
-    gain: Float,
-    onGainChange: (Float) -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val palette = LocalVoicePalette.current
-    // 只有设置面板打开时才订阅延迟明细——面板是折叠的，不该让主界面为它重组
-    val latency by engine.latency.collectAsState()
-    val dropped by engine.droppedBytes.collectAsState()
-    val autoOffsetMs by engine.autoOffsetMs.collectAsState()
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                text = "设置",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            // --- 外观 ---
-            SectionLabel("外观")
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                ThemeMode.entries.forEachIndexed { index, mode ->
-                    SegmentedButton(
-                        selected = themeMode == mode,
-                        onClick = { onThemeModeChange(mode) },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = ThemeMode.entries.size,
-                        ),
-                        colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = MaterialTheme.colorScheme.primary,
-                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    ) {
-                        Text(mode.displayName)
-                    }
-                }
-            }
-
-            // --- 频率范围 ---
-            SectionLabel("频率范围")
-            Text(
-                text = "曲线上有两条参考线：「虚线」= 窗口平均音高，" +
-                    "「实线 + 圆点」= 当前音高。颜色跟着所在音域走（女声区粉、男声区蓝）。",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "在曲线上「上下滑动」可以调整可见的频率范围，" +
-                    "「双指捏合」可以缩放。默认覆盖 80–270 Hz，" +
-                    "也就是男声区和女声区。改过的范围点一下右下角就能复位。",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            // --- 返听音量 ---
-            //
-            // 两个滑块（返听音量 / 降噪）用**一样的结构**：
-            // 「图标 + 数值」一行，滑块在下面占满整行。
-            //
-            // 之前返听音量是图标在上、滑块在下，降噪却是数值在左、
-            // 滑块在右——两个长得不一样，看着像两个不同的东西。
-            SectionLabel("返听音量")
-            LabeledSlider(
-                value = gain,
-                // 返听不可用时滑块置灰不可拖——避免让人以为调了音量有效果
-                onValueChange = { if (monitoringAvailable) onGainChange(it) },
-                enabled = monitoringAvailable,
-                valueText = if (monitoringAvailable) {
-                    "${(gain * 100).roundToInt()}%"
-                } else {
-                    "不可用"
-                },
-                // 0%–200%。超过 100% 走软件增益（硬件音量封顶 1.0）。
-                valueRange = 0f..2f,
-            )
-
-            // --- 降噪 ---
-            SectionLabel("降噪")
-            Text(
-                text = "压掉返听里的环境底噪（空调、远处说话、风扇）。" +
-                    "只影响耳朵里听到的——曲线和读数仍然是真实的声音，" +
-                    "所以降噪不会让轻声唱的音高丢失。",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            LabeledSlider(
-                value = noiseLevel,
-                onValueChange = onNoiseLevelChange,
-                enabled = true,
-                valueText = if (noiseLevel <= 0f) {
-                    "关闭"
-                } else {
-                    "${noiseGateThresholdDb(noiseLevel).roundToInt()} dB"
-                },
-            )
-
-            // --- 回放 ---
-            SectionLabel("回放")
-            Text(
-                text = "回放最近录下的一段。音频只存在内存里，" +
-                    "关掉 App 就没了——不落盘、不上传。",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                REPLAY_WINDOW_OPTIONS.forEachIndexed { index, seconds ->
-                    SegmentedButton(
-                        selected = replayWindow == seconds,
-                        onClick = { onReplayWindowChange(seconds) },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = REPLAY_WINDOW_OPTIONS.size,
-                        ),
-                        colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = MaterialTheme.colorScheme.primary,
-                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    ) {
-                        Text("${seconds}秒")
-                    }
-                }
-            }
-
-            // --- 视觉对齐 ---
-            SectionLabel("视觉对齐")
-            Text(
-                text = "曲线会自动补偿输出延迟，让它和耳朵听到的同步。" +
-                    "蓝牙耳机这段延迟系统测得到（实测约 390 ms），已自动计入。",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "当前对齐 ${autoOffsetMs.roundToInt()} ms（输出延迟 − 分析延迟）",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            // --- 延迟明细 ---
-            SectionLabel("延迟明细")
-            DetailRow("采集（麦克风 → App）", "${latency.inputMs.roundToInt()} ms")
-            DetailRow("输出（App → 扬声器）", "${latency.outputMs.roundToInt()} ms")
-            DetailRow("分析（FIR + YIN）", "${latency.analysisMs.roundToInt()} ms")
-            DetailRow("当前输出设备", device.name)
-            DetailRow("返听丢样", "${dropped / 2} 帧")
-
-            // --- 未接耳机提示 ---
-            if (!monitoringAvailable) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.meterTrack.copy(alpha = 0.45f))
-                        .padding(12.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "没接耳机，已关闭返听：手机扬声器会把麦克风的声音" +
-                            "再播回来，形成啸叫。当前只做音高监测。" +
-                            "接上耳机或蓝牙耳机后自动恢复返听。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Text(
-                text = "麦克风音频只在设备内存中流转，不落盘、不上传。",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
 /**
  * 读数卡里的一格统计（标签 + 数值）。
  *
@@ -725,87 +526,6 @@ private fun rmsToRatio(rms: Float): Float {
 }
 
 /**
- * RMS 转成 dBFS。
- *
- * 底噪在 -60 dB 附近（真机实测静音时 rms ≈ 0.0009 → -61 dB），
- * 所以下限取 -60 dB：再往下都是底噪，显示出来没有意义。
- */
-/**
- * 一条带数值标签的滑块。
- *
- * 两个滑块（返听音量 / 降噪）共用，所以：
- * - 长度一样（数值列定宽，两条对齐）
- * - 样式一样（小圆点拇指，不是 M3 那个竖条）
- */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun LabeledSlider(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    enabled: Boolean,
-    valueText: String,
-    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-) {
-    val primary = MaterialTheme.colorScheme.primary
-    val track = MaterialTheme.colorScheme.surfaceVariant
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            enabled = enabled,
-            colors = SliderDefaults.colors(
-                thumbColor = primary,
-                activeTrackColor = primary,
-                inactiveTrackColor = track,
-                disabledThumbColor = MaterialTheme.colorScheme.outline,
-                disabledActiveTrackColor = MaterialTheme.colorScheme.outline,
-                disabledInactiveTrackColor = track,
-            ),
-            // M3 默认的拇指是一条竖线，又高又抢眼——换成小圆点。
-            thumb = {
-                Box(
-                    Modifier
-                        .size(16.dp)
-                        .background(
-                            if (enabled) primary else MaterialTheme.colorScheme.outline,
-                            CircleShape,
-                        ),
-                )
-            },
-            // 默认轨道在拇指两侧各留一段缺口，这里要连续的。
-            track = { state ->
-                SliderDefaults.Track(
-                    sliderState = state,
-                    colors = SliderDefaults.colors(
-                        thumbColor = primary,
-                        activeTrackColor = primary,
-                        inactiveTrackColor = track,
-                        disabledThumbColor = MaterialTheme.colorScheme.outline,
-                        disabledActiveTrackColor = MaterialTheme.colorScheme.outline,
-                        disabledInactiveTrackColor = track,
-                    ),
-                    drawStopIndicator = null,
-                    drawTick = { _, _ -> },
-                )
-            },
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = valueText,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            // 定宽：两条滑块才能一样长
-            modifier = Modifier.width(48.dp),
-            textAlign = TextAlign.End,
-        )
-    }
-}
-
-/**
  * 降噪的默认门限（dBFS）。
  *
  * -50 dB：比室内底噪（约 -60 dB）高一点，
@@ -818,15 +538,6 @@ internal val DEFAULT_NOISE_LEVEL =
     (DEFAULT_NOISE_THRESHOLD_DB - NoiseGate.MIN_THRESHOLD_DB) /
         (NoiseGate.MAX_THRESHOLD_DB - NoiseGate.MIN_THRESHOLD_DB)
 
-/** 回放窗口的可选长度（秒）。 */
-/**
- * 回放窗口的档位（秒）。
- *
- * 和图形显示区间用的是同一组数字（[AnalysisTiming.WINDOW_OPTIONS]）——
- * 图形上看到的，就是回放会播出来的。
- */
-private val REPLAY_WINDOW_OPTIONS = AnalysisTiming.WINDOW_OPTIONS
-
 /**
  * 降噪强度对应的门限（dBFS）。
  *
@@ -837,6 +548,12 @@ internal fun noiseGateThresholdDb(level: Float): Float =
     NoiseGate.MIN_THRESHOLD_DB +
         (NoiseGate.MAX_THRESHOLD_DB - NoiseGate.MIN_THRESHOLD_DB) * level.coerceIn(0f, 1f)
 
+/**
+ * RMS 转成 dBFS。
+ *
+ * 底噪在 -60 dB 附近（真机实测静音时 rms ≈ 0.0009 → -61 dB），
+ * 所以下限取 -60 dB：再往下都是底噪，显示出来没有意义。
+ */
 private fun rmsToDb(rms: Float): Float =
     (20f * log10(max(rms, 1e-6f))).coerceAtLeast(-60f)
 

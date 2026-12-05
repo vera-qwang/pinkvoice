@@ -47,7 +47,7 @@ private const val CURVE_FRAME_INTERVAL_NS = 50_000_000L
  * 不读 tick 之后它只在自身参数变化时才重绘。
  *
  * @param offsetMs 视觉对齐偏移：曲线整体滞后多少毫秒，用来补偿
- *   "采集 → 播放" 的延迟（蓝牙耳机通常额外 100~300 ms）。
+ *   "采集 → 播放" 的延迟（蓝牙耳机实测额外 378–410 ms，已自动计入）。
  * @param active 引擎是否在运行。为 false 时停止重绘，避免空闲时白烧 CPU。
  */
 @Composable
@@ -319,7 +319,7 @@ fun PitchCurve(
  * - 整个视野都在同一侧 → 贴在绘图区的上/下边缘
  *
  * @param female 要算女声标签（true）还是男声标签（false）
- * @param splitY 分界线（147 Hz）的 y 坐标
+ * @param splitY 分界线（164.81 Hz / E3）的 y 坐标
  * @param labelHeight 文字高度（px）
  * @param gap 与分界线/边缘的间距（px）
  * @return 标签顶边的 y；该音域完全不在视野内时返回 null（不画）
@@ -363,15 +363,15 @@ private fun DrawScope.drawBands(
     fMax: Float,
     palette: VoicePalette,
 ) {
-    // 男女声分界（D3 = 147 Hz）
+    // 男女声分界（E3 = 164.81 Hz）
     val splitY = yFor(BandBoundaryHz, height, fMin, fMax)
 
     // 色带是**无限延伸**的：分界以下整片男声区浅蓝，以上整片女声区浅粉。
     //
     // 之前色带是有限区间（82–147 / 147–255），滑到 255 Hz 以上时
     // 两个色带都在视野外，整个绘图区变成一片空白——看着像坏了。
-    // 现在色带只回答"这里是男声还是女声"，具体落在哪个音区
-    // 由那三条标准边界线（82 / 147 / 255 Hz）标出。
+    // 现在色带只回答"这里是男声还是女声"，边界只有一条：
+    // BandBoundaryHz = 164.81 Hz（E3）。
     drawRect(
         color = palette.femaleBand,
         topLeft = Offset(left, 0f),
@@ -473,8 +473,9 @@ private fun midiRange(fMin: Float, fMax: Float): IntRange {
 /**
  * 某个频率所在音域的标签色。
  *
- * 女声区优先判定：分界线 165 Hz 归粉色区，所以 E3（164.8 Hz）算蓝色、
- * F3（174.6 Hz）算粉色，与色带画出来的边界一致。
+ * 女声区优先判定：分界线 164.81 Hz（E3）归粉色区，
+ * 所以 E3（164.81 Hz）算粉色、F3（174.6 Hz）也算粉色，
+ * 与色带画出来的边界一致。
  *
  * 坐标轴刻度和读数卡的大音名共用这个判定，两处颜色永远一致。
  */
