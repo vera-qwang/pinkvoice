@@ -81,10 +81,21 @@ class PitchAnalyzerBridge(
     private val input: FloatArray = FloatArray(captureRate / 4)
 
     /** 曲线的采样点数（Swift 侧画曲线用）。 */
-    var curvePoints: Int = 240
+    var curvePoints: Int = 640
         set(value) {
-            field = value.coerceIn(16, 1024)
+            // 上限 4096 = 历史缓冲的容量。
+            // 30 秒窗口需要 62.5 × 30 ≈ 1875 个点，1024 装不下 ——
+            // 装不下的话曲线只覆盖窗口的一部分。
+            field = value.coerceIn(16, 4096)
         }
+
+    /**
+     * 每秒产生多少帧音高（YIN 的帧率，约 62.5）。
+     *
+     * Swift 侧用它算「这个窗口需要多少个曲线点」：
+     * `curvePoints = framesPerSecond * windowSeconds + 余量`。
+     */
+    val framesPerSecond: Int get() = pipeline.framesPerSecond
 
     /** 当前显示窗口（秒）。 */
     var windowSeconds: Int = AnalysisTiming.DEFAULT_DISPLAY_SECONDS

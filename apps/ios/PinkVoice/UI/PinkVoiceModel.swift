@@ -111,6 +111,7 @@ final class PinkVoiceModel: ObservableObject {
         didSet {
             // Kotlin 的 Int 在 Swift 侧是 Int32。
             analyzer.windowSeconds = Int32(windowSeconds)
+            updateCurvePointCount()
             UserDefaults.standard.set(windowSeconds, forKey: Keys.windowSeconds)
         }
     }
@@ -137,6 +138,22 @@ final class PinkVoiceModel: ObservableObject {
         return lo...max(hi, lo + 1)
     }
 
+    /// 按「窗口长度 × 帧率」算曲线要多少个点。
+    ///
+    /// ## 为什么不能写死
+    ///
+    /// YIN 每秒出 62.5 帧（16 kHz ÷ 256 跳距）。
+    /// 10 秒窗口就是 625 个点 —— 只给 240 个的话，
+    /// 曲线只覆盖最近 **3.8 秒**，左边一大片是空的，
+    /// 看起来像「数据丢了」。
+    ///
+    /// 多留 8 个点的余量：分析帧偶尔会丢一帧（切页、暂停），
+    /// 留点余量就不会把最左边那一小段切掉。
+    private func updateCurvePointCount() {
+        let fps = Int(analyzer.framesPerSecond)
+        analyzer.curvePoints = Int32(fps * windowSeconds + 8)
+    }
+
     /// 采集 + 播放的固有延迟（毫秒）—— **估计值**。
     ///
     /// iOS 拿不到 Android 那种实测延迟，所以界面必须标「估计」。
@@ -155,7 +172,7 @@ final class PinkVoiceModel: ObservableObject {
         rangeMin = defaults.object(forKey: Keys.rangeMin) as? Double ?? 80
         rangeMax = defaults.object(forKey: Keys.rangeMax) as? Double ?? 270
         analyzer.windowSeconds = Int32(windowSeconds)
-        analyzer.curvePoints = Int32(240)
+        updateCurvePointCount()
 
         engine.onSamples = { [weak self] samples, count, timeNs in
             self?.handleSamples(samples, count: count, timeNs: timeNs)

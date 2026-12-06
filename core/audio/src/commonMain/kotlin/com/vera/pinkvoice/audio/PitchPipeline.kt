@@ -105,6 +105,16 @@ class PitchPipeline(
         get() = decimator.groupDelayInputSamples +
             (captureRate / analysisRate).coerceAtLeast(1) * detector.analysisLagSamples
 
+    /**
+     * 每秒产生多少帧音高。
+     *
+     * = 分析速率 ÷ YIN 的跳距（16000 / 256 = 62.5）。
+     *
+     * 画曲线时要按它算「一个窗口需要多少个点」——
+     * 点少了曲线只覆盖窗口的一小段，看起来像「只有右半边有数据」。
+     */
+    val framesPerSecond: Int get() = detector.framesPerSecond
+
     /** 16 kHz 分析域的数据（[decimate] 之后有效）。 */
     val analysis: FloatArray get() = analysisBuffer
 
