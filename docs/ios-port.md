@@ -115,12 +115,22 @@ CI 的 `core` job（macos runner）会跑完整的
 `:core:audio:iosSimulatorArm64Test` —— **真的在 iOS 上执行那些断言**，
 不是只编译。
 
-## 5. 单测分两处
+## 5. 单测分几处
 
 | 位置 | 跑在哪 | 里面是什么 |
 |---|---|---|
-| `core/audio/src/commonTest` | **JVM 和 iOS 都跑** | 纯算法断言（195 个用例 / 31 个测试类） |
+| `core/audio/src/commonTest` | **JVM 和 iOS 都跑** | 纯算法断言（198 个用例 / 33 个测试类） |
+| `core/ai/src/commonTest` | **JVM 和 iOS 都跑** | AI 协议断言（91 个用例）：JSON、base64、事件名、提示词、状态归约 |
 | `apps/android/src/test` | 仅 JVM | 文件 IO、反射（分配计数）、真线程并发、`VoiceEngine` |
+| `apps/android/src/testAi` | 仅 JVM（AI flavor） | Android 专属的 UI 映射 |
+| `apps/ios/PinkVoiceTests` | 仅 iOS | **互操作层**冒烟测试（不是算法测试） |
+
+**分界线是「能不能在 iOS 上跑」**：只要断言不依赖 JVM 专有的东西，
+就往 `commonTest` 放 —— 这样两端跑的是**同一份**断言。
+
+`apps/ios/PinkVoiceTests` 只测「Swift 能不能正确地用这个 API」
+（参数顺序、类型转换），**不重复测算法** ——
+算法由 `core/*/src/commonTest` 负责，在 iOS 模拟器上真跑。
 
 `core/audio` 的单测用 `kotlin.test`（不是 JUnit4）。
 批量转换的脚本在 `tools/convert_junit_to_kotlin_test.py`。
