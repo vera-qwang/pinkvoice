@@ -12,6 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -191,10 +194,12 @@ fun PinkVoiceApp(
     // 而且放在根上之后，切页（F0 ↔ F1/F2）不会再把用户调好的范围丢掉。
     val freqRange = rememberFrequencyRange()
 
-    // AI 版在这里拿到「对话」页；主版的 flavor 实现返回空列表。
+    // AI 版在这里拿到 AI 对话入口；主版返回 null，
+    // 所以主版既没有「对话」标签，监测页上也没有 AI 按钮。
+    //
     // 只调用一次 —— 它内部的 remember 会创建对话 controller，
-    // 调用两次会造出两个 controller（两个 TTS / 两个请求）。
-    val aiTabs = rememberAiTabs(engine)
+    // 调用两次会造出两个 controller（两个连接 / 两个请求）。
+    val aiEntry = rememberAiEntry(engine)
 
     LaunchedEffect(gain) { engine.monitorGain = gain }
     LaunchedEffect(noiseLevel) { engine.noiseReductionLevel = noiseLevel }
@@ -238,7 +243,9 @@ fun PinkVoiceApp(
                 AppTabSpec(AppTab.FORMANTS) {
                     FormantContent(engine = engine, windowSeconds = replayWindow)
                 },
-            ) + aiTabs
+            ) + (aiEntry?.let { entry ->
+                listOf(AppTabSpec(AppTab.AI) { entry.tabContent() })
+            } ?: emptyList())
 
             val current = tabs.firstOrNull { it.tab == tab } ?: tabs.first()
             current.content()
@@ -248,12 +255,15 @@ fun PinkVoiceApp(
         // 不需要再叠一条「监听 / 回放」控制条。
         // 主版永远不会出现 AppTab.AI，所以这里对主版没有影响。
         if (tab != AppTab.AI) {
-            ControlBar(engine = engine)
+            ControlBar(engine = engine, aiEntry = aiEntry)
         }
 
         AppNavBar(
             current = tab,
-            tabs = (listOf(AppTab.F0, AppTab.FORMANTS) + aiTabs.map { it.tab }).distinct(),
+            tabs = (
+                listOf(AppTab.F0, AppTab.FORMANTS) +
+                    (aiEntry?.let { listOf(AppTab.AI) } ?: emptyList())
+                ).distinct(),
             onSelect = { tab = it },
         )
     }
@@ -340,7 +350,7 @@ private fun AppHeader(
  * 两个页面共用 —— 麦克风是全局的事，不该每页各画一套。
  */
 @Composable
-private fun ControlBar(engine: VoiceEngine) {
+private fun ControlBar(engine: VoiceEngine, aiEntry: AiEntry?) {
     val context = LocalContext.current
     // rationale 要用 Activity 查——LocalContext 可能是包装过的，取不到就查不到。
     val activity = remember(context) { context.findActivity() }
@@ -537,6 +547,46 @@ private fun ControlBar(engine: VoiceEngine) {
                         text = if (replaying) "■ 停止" else "▶ 回放",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // ---------------- AI 对话 ----------------
+            //
+            // 只有 AI 版有（主版的 rememberAiEntry 返回 null）。
+            //
+            // 放监测页而不是只放在「对话」页，是因为**这两件事要一起看**：
+            // 一边说话一边看自己的音高曲线，训练才有意义。
+            // 这个按钮只管开关会话，**不显示对话内容** ——
+            // 监测页上要的是曲线，不是聊天记录。
+            if (aiEntry != null) {
+                val aiUi by aiEntry.uiState.collectAsState()
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // 图标是自绘的 Canvas，没有 contentDescription 的话
+                    // TalkBack 读不出来 —— 补一句人话。
+                    val label = if (aiUi.active) "结束 AI 对话" else "开始 AI 对话"
+                    IconButton(
+                        onClick = { aiEntry.onToggle() },
+                        modifier = Modifier
+                            .width(54.dp)
+                            .height(54.dp)
+                            .semantics { contentDescription = label },
+                    ) {
+                        if (aiUi.active) {
+                            StopGlyph(color = MaterialTheme.colorScheme.primary)
+                        } else {
+                            MicGlyph(tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    // 状态只有一行小字 —— 用户要的是「连上了没」，
+                    // 不是一整块聊天面板。
+                    Text(
+                        text = aiUi.statusText,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                 }

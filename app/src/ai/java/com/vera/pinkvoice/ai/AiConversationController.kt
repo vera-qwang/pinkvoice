@@ -17,6 +17,7 @@ import com.vera.pinkvoice.ai.speech.RealtimeAudioPlayer
 import com.vera.pinkvoice.ai.speech.RealtimeAudioSender
 import com.vera.pinkvoice.audio.EngineStatus
 import com.vera.pinkvoice.audio.VoiceEngine
+import com.vera.pinkvoice.ui.AiUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +65,17 @@ class AiConversationController(
 
     private val _state = MutableStateFlow(ChatState(settings = settingsStore.load()))
     val state: StateFlow<ChatState> = _state.asStateFlow()
+
+    /**
+     * 监测页用的派生状态（flavor 无关）。
+     *
+     * 主版的控件栏在 `src/main`，它得知道「要不要画 AI 按钮」、
+     * 「按钮现在是什么状态」，但**不该**看见 [ChatState] ——
+     * 那个类型只存在于 `src/ai`。所以在这里转一道。
+     */
+    val uiState: StateFlow<AiUiState> = _state
+        .map { aiUiState(it.phase, it.aiSpeaking) }
+        .stateIn(scope, SharingStarted.Eagerly, aiUiState(ChatPhase.Idle, false))
 
     /** 引擎是否在采集（AI 页也要能看/能停，因为这一页隐藏了全局 ControlBar）。 */
     val monitoring: StateFlow<Boolean> = engine.status
@@ -341,6 +353,8 @@ class AiConversationController(
         turnEndJob?.cancel()
         turnEndJob = null
         aiSpeaking = false
+        // 会话结束 → 曲线恢复（别让监测页永远冻着）。
+        engine.analysisSuspended = false
         // 未完成的轮次映射不能带到下一次会话。
         turnByItemId.clear()
         turnByResponseId.clear()
@@ -479,6 +493,13 @@ class AiConversationController(
             update(ChatEvent.SetAiSpeaking(true))
             sender?.inputGain = uplinkGainWhileAiSpeaks()
             engine.monitorMuted = true
+            // AI 说话时**暂停 F0 曲线**。
+            //
+            // 外放时 AI 的声音会被麦克风收回去，那段回声会画到曲线上，
+            // 跟用户自己的声音混在一起。暂停分析 → 曲线冻结在 AI 开口的
+            // 那一刻（曲线的时间基准是 history.latestTimeNs，
+            // 不写数据它就不动），AI 说完恢复，中间那段是干净的空档。
+            engine.analysisSuspended = true
             // **每条字幕都要重置回合计时器**（不只是 aiSpeaking 翻转时）。
             lastAiOutputAtMs = android.os.SystemClock.elapsedRealtime()
             scheduleTurnEnd()
@@ -498,6 +519,7 @@ class AiConversationController(
                 // 「自己的返听 + AI 的声音」叠在一起，麦克风里也就混进了
                 // 返听声，本地 VAD 更容易误判成「用户开口」。
                 engine.monitorMuted = true
+                engine.analysisSuspended = true
                 scheduleTurnEnd()
             }
             // **每块音频都要重置回合计时器**。只靠字幕重置是不够的 ——
@@ -659,6 +681,8 @@ class AiConversationController(
             update(ChatEvent.SetAiSpeaking(false))
             sender?.inputGain = 1.0f
             engine.monitorMuted = false
+            // AI 说完 → 曲线恢复。
+            engine.analysisSuspended = false
             aiSpeechStartNs = 0L
             // 释放播放器。
             //

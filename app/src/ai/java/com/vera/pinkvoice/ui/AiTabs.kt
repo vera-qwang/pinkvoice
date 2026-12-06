@@ -11,13 +11,14 @@ import com.vera.pinkvoice.ai.AiConversationController
 import com.vera.pinkvoice.audio.VoiceEngine
 
 /**
- * AI 版：返回第三个「对话」页。
+ * AI 版：返回 AI 对话入口。
  *
- * controller 在这里创建并 remember 住 —— 切到 F0 / F1/F2 再切回来，
- * 对话记录不会丢；离开页面时只停音频，请求本身可以继续。
+ * controller 在这里创建并 remember 住 —— 监测页的「AI 对话」按钮和
+ * 「对话」标签页共用同一个实例：切到 F0 / F1/F2 再切回来，
+ * 对话记录不会丢，也不会造出两个连接。
  */
 @Composable
-fun rememberAiTabs(engine: VoiceEngine): List<AppTabSpec> {
+fun rememberAiEntry(engine: VoiceEngine): AiEntry? {
     val context = LocalContext.current
     val lifecycleOwner = remember(context) { context.findActivity() as? LifecycleOwner }
     val controller = remember(engine, context) {
@@ -39,11 +40,13 @@ fun rememberAiTabs(engine: VoiceEngine): List<AppTabSpec> {
         }
     }
 
+    // 状态走 [AiConversationController.uiState] —— 那是已经转成
+    // flavor 无关的 [AiUiState] 的流，主版的控件栏只需要它。
     return remember(controller) {
-        listOf(
-            AppTabSpec(AppTab.AI) {
-                AiTabRoot(controller)
-            },
+        AiEntry(
+            uiState = controller.uiState,
+            onToggle = { controller.toggleSession() },
+            tabContent = { AiTabRoot(controller) },
         )
     }
 }

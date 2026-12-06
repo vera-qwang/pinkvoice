@@ -117,6 +117,28 @@ class VoiceEngine(
     @Volatile
     var analysisTap: AnalysisTap? = null
 
+    /**
+     * 暂停音高分析（AI 版用）。
+     *
+     * ## 为什么需要
+     *
+     * 外放时 AI 说话的声音会被麦克风收回去。开着「继续上传」的话，
+     * 那段回声会同时污染两样东西：
+     * - 服务端听到自己的声音 → 模型不停打断自己；
+     * - **本地的 F0 曲线** → 曲线上出现 AI 的音高轨迹，
+     *   跟用户自己的声音混在一起，看不出哪段是自己的。
+     *
+     * AI 说话期间把分析停掉，曲线就**冻结**在 AI 开口的那一刻：
+     * - 画面不会滚（曲线的时间基准是 `history.latestTimeNs`，
+     *   不写数据它就不动）；
+     * - AI 说完恢复分析，曲线继续，中间那段是干净的空档。
+     *
+     * **只停分析，不停采集** —— 麦克风还得开着给 AI 上传音频
+     * （[analysisTap] 照常回调）。
+     */
+    @Volatile
+    var analysisSuspended: Boolean = false
+
     companion object {
         private const val TAG = "VoiceEngine"
         private const val IN_CHANNEL = AudioFormat.CHANNEL_IN_MONO
@@ -1528,6 +1550,11 @@ class VoiceEngine(
                     //
                     // 阈值 0.5：实测语音段 clarity 中位 0.73–0.85（p10 ≥ 0.58），
                     // 环境噪音段是 0.00。中间余量很大。
+                    // AI 说话期间暂停分析（见 [analysisSuspended]）。
+                    //
+                    // 不写 history → 曲线的「最新时刻」不动 → 画面冻结。
+                    // 检测器本身照跑，所以恢复时不会有滞后。
+                    if (analysisSuspended) return@process
                     quality?.voiced = hz > 0f && clarity >= 0.5f
                     history.add(captureNs, hz, clarity, rms)
                     if (++frameCount % 32 == 0) {
