@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vera.pinkvoice.R
 import com.vera.pinkvoice.audio.AnalysisTiming
 import com.vera.pinkvoice.audio.AudioOutputInfo
 import com.vera.pinkvoice.audio.VoiceEngine
@@ -306,7 +307,7 @@ internal fun SettingsSheet(
 
                 // ---------------- 隐私承诺 ----------------
                 Text(
-                    text = "麦克风音频只在设备内存中流转，不落盘、不上传。",
+                    text = androidx.compose.ui.res.stringResource(R.string.privacy_footnote),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

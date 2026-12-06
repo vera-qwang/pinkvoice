@@ -26,13 +26,27 @@ sdk.dir=/path/to/android/sdk
 ## 构建与测试
 
 ```bash
-./gradlew :app:assembleDebug          # 出 APK
-./gradlew :app:testDebugUnitTest      # 跑单测（不需要设备）
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+# 主版（无网络，Android 8+）
+./gradlew :app:assembleOfflineDebug
+adb install -r app/build/outputs/apk/offline/debug/app-offline-debug.apk
+
+# AI 版（Android 13+，有 INTERNET）
+./gradlew :app:assembleAiDebug
+adb install -r app/build/outputs/apk/ai/debug/app-ai-debug.apk
+
+# 单测（不需要设备；两套 flavor 各跑一次）
+./gradlew :app:testOfflineDebugUnitTest :app:testAiDebugUnitTest
+
+# 权限/包名/label/minSdk 门禁
+./scripts/verify-apk-permissions.sh
 ```
 
-单测有 280 多个用例，横跨采集、分析、播放、并发和 UI 逻辑。
-**用例数还在长，别在文档里写死数字** —— 以 `:app:testDebugUnitTest` 的实际输出为准。
+`src/main` 是共用代码；`src/offline` 只有「没有 AI 页」的 stub；`src/ai` 才是
+AI 版的网络/识别/TTS/UI。`src/test` 是共享单测，`src/testAi` 只属于 AI 版。
+
+单测有几百个用例，横跨采集、分析、播放、并发、UI 逻辑和 AI 的纯逻辑
+（JSON/SSE/提示词/历史裁剪/错误映射）。**用例数还在长，别在文档里写死数字** ——
+以 `:app:testOfflineDebugUnitTest` / `:app:testAiDebugUnitTest` 的实际输出为准。
 
 改动下面这些模块时**请务必跑测试**：
 
@@ -44,6 +58,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | `Resampler16kTo11k` / `FirDecimator` | 重采样与抽取：降采样后的频谱与相位 |
 | `PcmRingBuffer` / `AudioMemoryRecorder` / `ReplayBuffer` | 并发：环形缓冲读写、快照、回放状态机 |
 | `VoiceQualityAnalyzer` / `Spectrogram` | 频谱列与 F1/F2 轨迹的逐帧对齐 |
+| `src/ai/net`（`MiniJson` / `Base64Stream`） | 手写的 JSON 解析和 base64 编解码 |
+| `src/ai/realtime`（`QwenRealtimeClient` / `QwenEvents`） | 百炼实时语音的 WebSocket 客户端和事件协议 |
+| `src/ai/prompt`（`SystemPrompt` / `PitchSummary`） | 提示词安全边界、音高摘要 |
+| `src/ai/speech`（`RealtimeAudioSender` / `RealtimeAudioPlayer` / `AudioSinks`） | 音频上行/下行 |
+| `src/ai/chat`（`ChatReducer`） | 消息与状态机 |
 
 其中有几条是专门守住真机踩过的坑的（八度误判、梳状滤波毛刺、起音瞬态、
 回放结束清半帧的竞态）。
@@ -72,7 +91,17 @@ CI 会在每个 push 和 PR 上自动跑一遍单测和编译，绿了再合。
   只是要挪到 §B 并标注"可能已过时"
 - 公共 API 的改动在 PR 描述里单独说明
 - 不要引入新的运行时依赖，除非确实必要；这个 App 的一个卖点是**没有音频框架依赖**，
-  纯 `AudioRecord`/`AudioTrack` PCM 链路
+  纯 `AudioRecord`/`AudioTrack` PCM 链路。AI 版的 JSON 是手写的小实现
+  （`src/ai/net/MiniJson.kt`），不要为了省事引入 Gson/Retrofit
+- **唯一的运行时依赖例外**：`org.java-websocket:Java-WebSocket`（Apache-2.0），
+  只在 AI 版（`add("aiImplementation", ...)`）。原因：Android 没有向应用层开放
+  WebSocket API（`java.net.http.WebSocket` 不在 `android.jar` 里），
+  而百炼实时语音只有 WebSocket 入口。它也是阿里云自家 Android Demo 用的同一个库。
+  **必须用 flavor 级依赖**，别改成 `implementation` —— 主版 APK 里不能有它。
+- **网络代码只能放 `src/ai`**；主版不能编译到任何网络类，`INTERNET` 权限只能出现在
+  `src/ai/AndroidManifest.xml`。`scripts/verify-apk-permissions.sh` 会检查这一点
+- AI 版密码学/隐私相关的改动（API Key、提示词、对话内容）要特别注意：
+  **不要把 Key、对话正文、音频写进日志**；不要把 Key 放进 `savedInstanceState`
 
 ## 关于签名
 
@@ -96,7 +125,9 @@ export PINKVOICE_KEYSTORE_PATH=/path/to/release.keystore
 export PINKVOICE_KEYSTORE_PASSWORD=...
 export PINKVOICE_KEY_ALIAS=pinkvoice
 export PINKVOICE_KEY_PASSWORD=...
-./gradlew :app:assembleRelease -PversionName=0.1.0 -PversionCode=26111512
+# 两个 flavor 一起出，或只出其中一个
+./gradlew :app:assembleOfflineRelease :app:assembleAiRelease \
+  -PversionName=0.1.0 -PversionCode=26111512
 ```
 
 > keystore 一旦丢失，**已发布的 APK 就再也装不上了**（系统认签名，
@@ -112,20 +143,127 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-会构建 release APK 并发布到 [Releases](https://github.com/vera-qwang/pinkvoice/releases)。
+会同时构建并发布两个 APK：
+
+- `pinkvoice-<版本>.apk`（主版，无网络）
+- `pinkvoice-ai-<版本>.apk`（AI 版，实时语音对话，有网络）
+
+Release workflow 会跑 `scripts/verify-apk-permissions.sh` 检查两个包。
 普通提交不触发——每次提交都构建一遍 Release 纯属浪费额度。
 
 ## 关于隐私
 
-麦克风音频只在设备内存里流转，**不落盘、不上传**。如果你的改动引入了录音保存、
-网络请求或任何形式的遥测，请在 PR 里明确说明——这个承诺对使用者很重要。
+**主版**的麦克风音频只在设备内存里流转，**不落盘、不上传**；主版没有 `INTERNET`。
+如果你的改动在主版里引入了录音保存、网络请求或任何形式的遥测，PR 会被拒绝——
+这个承诺对使用者很重要。
+
+**AI 版**是单独的包名/构建，有 `INTERNET`，但边界是明确的：
+
+- 语音识别和朗读都由**百炼实时语音模型**完成：麦克风音频**持续**发给你
+  自己填的那个百炼服务（模型要真的听到你），不写入磁盘，也不发给别的服务；
+- 断开会话（切页 / 退后台 / 再点一次麦克风）就停止发送；
+- 发给百炼的还有本轮的音高摘要（写在系统提示词里）；
+- 会话上下文在百炼服务端，本机不落盘，退出即清空；不接遥测/广告；
+- API Key 存应用私有 prefs，AI 版 `allowBackup=false`；不写日志。
+
+改 AI 版时请同时更新 `docs/ai-conversation.md` 和 README 的「两个版本 / 隐私」两节。
 
 > **唯一的例外是 debug 版的诊断导出**：debug 构建会注册一个
-> `com.vera.pinkvoice.DUMP_AUDIO` 广播，把最近 20 秒的分析域音频（11 kHz）
-> 写进**应用私有目录** `filesDir/diagnostics`，用来离线对照 Praat。
+> `BuildConfig.APPLICATION_ID + ".DUMP_AUDIO"` 广播（主版
+> `com.vera.pinkvoice.DUMP_AUDIO`，AI 版 `com.vera.pinkvoice.ai.DUMP_AUDIO`），
+> 把最近 20 秒的分析域音频（11 kHz）写进**应用私有目录** `filesDir/diagnostics`，
+> 用来离线对照 Praat。
 > 文件别的 App 读不到，但接收器是 exported 的，**同设备任意 App 都能触发导出**
 > （已知并接受的残余风险，正式版没有这个接收器）。
 > 改动这段逻辑时请守住两条：**只在 debug 版注册**、**只写应用私有目录**。
+
+## 百炼实时语音的几个坑（改这块之前先看这里）
+
+这几条都是**真机实测**出来的，文档上查不到 —— 每条都花过一轮调试。
+
+### 1. live 端点只认 `{"type":"duplex"}`
+
+`session.turn_detection` 在 live 端点上极其严格：
+
+| 配置 | live 的回应 |
+|---|---|
+| `{"type":"server_vad","threshold":0.5,"prefix_padding_ms":300,"silence_duration_ms":1200}` | `invalid_value` |
+| `{"type":"server_vad","silence_duration_ms":1200}` | `invalid_value` |
+| `{"type":"server_vad"}` | `invalid_value` |
+| `{"type":"duplex"}` | ✅ |
+
+**duplex 会抢用户的话** —— 它把句中换气当成「说完了」。
+所以默认走 realtime 家族 + `smart_turn_v2`。
+
+想自己验证：`scripts/probe-bailian-turn-detection.py`
+（Key 从环境变量读，别写在命令行上）。
+
+### 2. `turn_detection` 只能在发第一个音频之前改
+
+会话建立之后再发 `session.update`：
+
+- live：`The request parameter is invalid`；
+- realtime：`Cannot update 'turn_detection' after session has started processing audio`。
+
+所以 `session.update` **只在 `onOpen` 时发一次**。会话中途要补充上下文
+（比如音高摘要），走旁注通道：live 用 `session.commentary.append`，
+realtime 用 `conversation.item.create`（`role: system`）。
+
+### 3. 音色名两族不通用
+
+服务端会**拒掉整个 `session.update`**：
+
+```
+Unsupported voice: 'yunshu'. Supported voices: longanqian, longanlingxin, …
+```
+
+live 用短名（`yunshu`），realtime 用带版本号的（`longanqian_v3.1`）。
+见 `ai/settings/Voices.kt`。
+
+### 4. realtime 的用户转写有三个字段
+
+```json
+{"type":"conversation.item.input_audio_transcription.delta",
+ "text":"那就好，",      // 累计文本，但经常是空的
+ "stash":"う你还一",     // 混淆过的，不能显示
+ "obfuscation":"…"}
+```
+
+唯一可靠的完整文本在 `...transcription.completed` 的 `transcript` 里。
+解析层把两族统一成「完整 vs 增量」（`QwenEvent.InputTranscript(text, replace)`）。
+
+### 5. 回声会让服务端把 AI 的话当成用户说的
+
+外放时 AI 的声音被麦克风收回去。**光靠 AEC 和压低增益不够** ——
+服务端照样会把它转写出来，模型会顺着回声自己接话。
+
+真正的防线：**AI 说话时完全不上传麦克风**（`inputGain = 0`）。
+设置页有「AI 说话时麦克风」开关可关掉这个保护（换插话能力）。
+
+### 6. `session.update` 不能等 `session.updated` 才发
+
+反过来也一样会死锁：**必须先发 `session.update`**，服务端才会回
+`session.updated`。等 `session.updated` 再发 = 永远等不到。
+
+### 7. 想让 AI 先开口，两个端点各有一套
+
+「接通后 AI 先打个招呼」不能靠 `session.update`（会话建立后改不了），
+只能会话建立后**再补一条上下文 + 触发一次生成**：
+
+| 端点 | 发什么 |
+|---|---|
+| realtime | `conversation.item.create`（`role=system`）**+** `response.create` |
+| live | `session.commentary.append` |
+
+- `role=system` 是关键：发 `role=user` 等于伪造用户说话，模型会以为用户
+  已经开口，界面上也会多出一个用户气泡；
+- realtime 必须补 `response.create`：`smart_turn_v2` 是「用户说完才回」，
+  不显式触发生成，模型会一直等；
+- live 的 `session.item.create` 只有 user / assistant 两个角色，
+  塞东西进去就等于伪造用户说话，所以只能用旁注通道。
+
+事件名两族不通用，改这块先看 `ai/realtime/QwenClientEvents.kt`
+（纯函数，单测守着「realtime 别用 live 的事件名」）。
 
 ## 交流
 

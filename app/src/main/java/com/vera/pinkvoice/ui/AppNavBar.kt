@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -39,7 +40,8 @@ import androidx.compose.ui.unit.sp
  * 标签用**技术名**（F0 / F1/F2）而不是功能名 ——
  * 用户来这里就是为了看这些量，写「监测」「训练」反而不知道是什么。
  *
- * 新增标签只要往这个枚举里加一项，导航栏自己会排版。
+ * [AI] 只在 AI 版里由 `rememberAiTabs()` 返回；主版不会把它放进导航栏，
+ * 主版也完全不编译 AI 的代码。
  */
 enum class AppTab(
     /** 导航栏上的短标签。 */
@@ -52,10 +54,13 @@ enum class AppTab(
 
     /** 第一、第二共振峰（频谱图 + F1/F2 轨迹）。 */
     FORMANTS("F1/F2", NavIcon.VOWEL),
+
+    /** 语音 AI 对话（仅 AI 版）。 */
+    AI("对话", NavIcon.CHAT),
 }
 
 /** 导航栏图标。 */
-enum class NavIcon { PITCH, VOWEL }
+enum class NavIcon { PITCH, VOWEL, CHAT }
 
 /**
  * 底部导航栏。
@@ -71,6 +76,7 @@ enum class NavIcon { PITCH, VOWEL }
 @Composable
 fun AppNavBar(
     current: AppTab,
+    tabs: List<AppTab>,
     onSelect: (AppTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -82,7 +88,7 @@ fun AppNavBar(
             .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        for (tab in AppTab.entries) {
+        for (tab in tabs) {
             NavItem(
                 tab = tab,
                 selected = tab == current,
@@ -185,6 +191,45 @@ private fun NavIconCanvas(icon: NavIcon, tint: Color) {
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 drawPath(path = path, color = tint, style = Stroke(width = 1.8.dp.toPx()))
+            }
+
+            // 对话：一个对话气泡 + 里面一段声波
+            //
+            // 不用 material-icons-extended（为了一个图标加一整个依赖不值得），
+            // 和 PITCH / VOWEL 一样用 Canvas 画，线条语言保持一致。
+            NavIcon.CHAT -> {
+                val left = w * 0.10f
+                val top = h * 0.14f
+                val right = w * 0.90f
+                val bottom = h * 0.68f
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(left, top),
+                    size = Size(right - left, bottom - top),
+                    cornerRadius = CornerRadius(4.5.dp.toPx()),
+                    style = Stroke(width = 1.8.dp.toPx()),
+                )
+                // 气泡尾巴
+                val tail = Path().apply {
+                    moveTo(w * 0.26f, bottom - 0.5f)
+                    lineTo(w * 0.22f, h * 0.86f)
+                    lineTo(w * 0.42f, bottom - 0.5f)
+                }
+                drawPath(tail, tint, style = Stroke(width = 1.8.dp.toPx()))
+                // 里面三根高低不同的声波竖线
+                val barTop = top + (bottom - top) * 0.36f
+                val barBottom = top + (bottom - top) * 0.64f
+                val heights = floatArrayOf(0.28f, 0.52f, 0.28f)
+                for (i in 0..2) {
+                    val cx = w * (0.36f + i * 0.14f)
+                    val half = (barBottom - barTop) * heights[i] * 0.5f
+                    drawLine(
+                        color = tint,
+                        start = Offset(cx, (barTop + barBottom) / 2f - half),
+                        end = Offset(cx, (barTop + barBottom) / 2f + half),
+                        strokeWidth = 1.7.dp.toPx(),
+                    )
+                }
             }
         }
     }

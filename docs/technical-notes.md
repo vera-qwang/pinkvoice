@@ -33,8 +33,13 @@ PinkVoice 的实现说明与问题记录。README 只讲这个 App 是什么、�
                     ├─ C. 共振峰支路 ─→ 16k→11k 重采样 ─→ LPC(自相关/Yule-Walker) + FFT(256)
                     │                                 └→ 频谱图 / F1·F2 轨迹
                     │
-                    └─ D. 内存录音 ─→ 最近 30 秒（不回放时）─→ 回放快照
-                                                        └→ 同一个 AudioTrack
+                    ├─ D. 内存录音 ─→ 最近 30 秒（不回放时）─→ 回放快照
+                    │                                   └→ 同一个 AudioTrack
+                    │
+                    └─ E. AI 版旁路（可选）─→ AnalysisTap（16 kHz PCM）
+                                          └→ WebSocket 上行 → 百炼实时语音
+                                             ← WebSocket 下行 24 kHz PCM → AudioTrack
+                                             （独立 flavor 才有；默认 null）
 ```
 
 **两条路径完全独立**是整个设计的关键：
@@ -51,6 +56,46 @@ PinkVoice 的实现说明与问题记录。README 只讲这个 App 是什么、�
 （`ReplayAnalysisFeed`），所以频谱图、F1/F2 轨迹、读数、F0 曲线全都跟着回放走；
 时间戳按回放自己的样本进度算（回放的内容是几秒前录的，
 用麦克风的采集时刻会整体错位）。
+
+## 1.1 AI 版（独立 flavor）
+
+AI 版和主版共用 `src/main`，但网络/实时语音/UI 全部在 `src/ai`：
+
+| | 主版 | AI 版 |
+|---|---|---|
+| flavor | `offline` | `ai` |
+| 包名 | `com.vera.pinkvoice` | `com.vera.pinkvoice.ai` |
+| 源码 | `src/main` + `src/offline` | `src/main` + `src/ai` |
+| `src/offline` | `rememberAiTabs()` 返回空列表 | — |
+| `INTERNET` | 没有 | 只在 `src/ai/AndroidManifest.xml` |
+| minSdk | 26 | 26 |
+| 运行时依赖 | 零 | 一个：Java-WebSocket（Apache-2.0，flavor 级依赖） |
+
+引擎侧为 AI 版新增三个**通用**能力（主版不使用，行为不变）：
+
+- `VoiceEngine.analysisTap`：16 kHz 分析流的旁路。回调在采集线程上执行，
+  只允许入队/立即复制，不能阻塞。AI 版把它转成 PCM16 经 WebSocket 发给百炼，
+  因此**只占用一次麦克风**，实时音高和模型听到的是同一份数据。
+- `VoiceEngine.echoCancellationEnabled`：打开系统的 `AcousticEchoCanceler`，
+  去掉「AI 的声音被麦克风录回去」这个回声。
+  普通音高测量时必须关着 —— AEC 会改动信号，而 F0 / 共振峰测量要的是原始信号。
+  AI 版只在选了「继续上传」（需要靠 AEC 压回声）时才开；
+  默认的「暂停上传」根本不需要它，真正的防线是
+  **AI 说话时不上行**（见 `docs/ai-conversation.md` §4.3）。
+- `VoiceEngine.monitorMuted`：朗读期间把返听通道音量压到 0。
+  否则耳机里会听到「朗读被麦克风拾取后又延迟播回来」的回声。
+  只有 monitor 线程改音量，避免和飞行中的 `write()` 撞上。
+
+为什么不用系统 `SpeechRecognizer`：实测有些国行 ROM 根本没注册标准的
+`RecognitionService`（`pm query-services -a android.speech.RecognitionService`
+返回「No services found」），而且系统 ASR/TTS 的联网行为和音色不可控。
+改成自备的百炼实时语音后，所有设备行为一致。
+
+为什么 AI 版不再要求 API 33：早先要把采集流通过 `EXTRA_AUDIO_SOURCE`
+注入系统识别器才需要 33；现在语音直接送给百炼，麦克风由我们自己持有，
+`minSdk` 调回了 26。
+
+协议、提示词、隐私边界、失败模式见 `docs/ai-conversation.md`。
 
 ## 2. 视觉对齐：曲线怎么和耳朵里的声音对上
 
@@ -289,15 +334,17 @@ adb logcat -s VoiceEngine
 
 ## 11. 诊断导出（**只有 debug 版有**）
 
-debug 构建会注册一个广播接收器 `com.vera.pinkvoice.DUMP_AUDIO`
-（`MainActivity.registerDumpReceiver()`），把最近 **20 秒**的分析域
+debug 构建会注册一个广播接收器
+（action = `BuildConfig.APPLICATION_ID + ".DUMP_AUDIO"`：
+主版 `com.vera.pinkvoice.DUMP_AUDIO`，AI 版 `com.vera.pinkvoice.ai.DUMP_AUDIO`；
+见 `MainActivity.registerDumpReceiver()`），把最近 **20 秒**的分析域
 （11 kHz，和共振峰分析看到的是同一份信号）导成 WAV，
-再打一行 `DUMP <绝对路径> <秒数>` 到 logcat。
+再打一行 `DUMP <绝对路径> <秒数>` 到 logcat。两个版本的 debug 包都有。
 
 | | |
 |---|---|
 | 输出目录 | `filesDir/diagnostics` —— **应用私有目录**（`/data/data/<包名>/files/diagnostics`） |
-| 取文件 | `adb exec-out run-as com.vera.pinkvoice cat <路径> > 本地文件`（私有目录 `adb pull` 不了） |
+| 取文件 | 主版 `adb exec-out run-as com.vera.pinkvoice cat <路径> > 本地文件`；AI 版把包名换成 `com.vera.pinkvoice.ai`（私有目录 `adb pull` 不了） |
 | 正式版 | 没有这个接收器（`if (debuggable)`），`Diagnostics.enabled` 同理 |
 
 写内部目录而不是 `getExternalFilesDir(null)` 的原因：后者是

@@ -19,6 +19,29 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // 两个版本，共用同一套代码：
+    //
+    // - offline：现在这个「没有 INTERNET 权限」的版本。
+    // - ai：独立包名、单独安装，额外带语音 AI 对话；它需要 INTERNET。
+    //
+    // 两边的 minSdk 一样（26）：早期版本曾经把 ai 提到 33，因为要把
+    // 采集流注入系统语音识别器（EXTRA_AUDIO_SOURCE）。现在语音识别改成
+    // 第三方多模态模型、不再依赖系统识别器，这个限制自然没有了。
+    //
+    // AI 的代码、权限和字符串全部在 src/ai/ 里；主版不编译它们。
+    flavorDimensions += "edition"
+
+    productFlavors {
+        create("offline") {
+            dimension = "edition"
+            applicationId = "com.vera.pinkvoice"
+        }
+        create("ai") {
+            dimension = "edition"
+            applicationId = "com.vera.pinkvoice.ai"
+        }
+    }
+
     signingConfigs {
         // 工程内自带 debug keystore，避免依赖 ~/.android（沙箱/CI 环境常不可写）
         create("localDebug") {
@@ -88,6 +111,9 @@ android {
 
     buildFeatures {
         compose = true
+        // MainActivity 用 BuildConfig.APPLICATION_ID 拼诊断广播的 action
+        // （主版/AI 版两个包并存时不会互相触发）。
+        buildConfig = true
     }
 
     // debug 版给一个比任何 release 都大的 versionCode。
@@ -137,4 +163,17 @@ dependencies {
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)
+
+    // AI 版专属依赖：WebSocket 客户端（连百炼实时语音端点）。
+    //
+    // 用 flavor 级依赖（aiImplementation）而不是 implementation ——
+    // 主版 APK 里不会打进这个库，「零第三方依赖」的卖点不受影响。
+    //
+    // 为什么需要它：Android 没有向应用层开放 WebSocket API
+    // （java.net.http.WebSocket 在 android.jar 里不存在），
+    // 而百炼的实时语音只有 WebSocket 入口。
+    // Java-WebSocket 是阿里云自家 Android Demo 用的同一个库（Apache-2.0，纯 Java）。
+    add("aiImplementation", libs.java.websocket)
+    // 它的日志走 slf4j，没有实现时会在 logcat 刷一行警告；用 nop 实现让它闭嘴。
+    add("aiImplementation", libs.slf4j.nop)
 }

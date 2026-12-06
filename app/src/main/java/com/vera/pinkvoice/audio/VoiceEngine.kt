@@ -7,6 +7,7 @@ import android.media.AudioRecord
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
@@ -55,6 +56,20 @@ data class LatencyInfo(
 /** 原始逐帧读数导出的最大帧数。 */
 private const val RAW_FRAME_DUMP_CAPACITY = 2048
 
+/**
+ * 分析域（16 kHz）PCM 的旁路回调。
+ *
+ * AI 版把这份数据转成 PCM16 喂给系统语音识别器，同时继续做音高分析 ——
+ * 这样只占用一次麦克风，实时音高不会因为「识别器也要开麦克风」被掐掉。
+ *
+ * **回调在采集线程上执行**，必须立即返回：
+ * - `samples` 是复用的缓冲区，只在本次调用期间有效，需要就自己复制；
+ * - 不能阻塞、不能做重活；入队/丢帧是调用方的事。
+ */
+fun interface AnalysisTap {
+    fun onSamples(samples: FloatArray, count: Int)
+}
+
 class VoiceEngine(
     private val preferredRate: Int = 48000,
     private val preferredAnalysisRate: Int = 16000,
@@ -71,6 +86,37 @@ class VoiceEngine(
      */
     @Volatile
     var monitoringEnabled: Boolean = true
+
+    /**
+     * 临时静音返听。
+     *
+     * AI 朗读回复时打开：否则耳机里会听到「自己的声音 + 被麦克风拾取后
+     * 又延迟播回来的 TTS」，形成明显的回声。只有 monitor 线程会改
+     * AudioTrack 的音量，避免和正在进行的 write() 撞上。
+     */
+    @Volatile
+    var monitorMuted: Boolean = false
+
+    /**
+     * 是否开启系统回声消除（AcousticEchoCanceler）。
+     *
+     * 只有实时语音对话（模型会实时回话）需要：否则模型会听见自己。
+     * 普通音高监测必须保持关闭 —— AEC 会改动信号，测 F0 会失真。
+     */
+    @Volatile
+    var echoCancellationEnabled: Boolean = false
+
+    private var echoCanceler: AcousticEchoCanceler? = null
+
+    /**
+     * 分析域 PCM 的旁路（见 [AnalysisTap]）。
+     *
+     * 默认 null —— 主版和普通使用完全不受影响。AI 版只在「正在听用户说话」
+     * 期间设置它，说完就清空。
+     */
+    @Volatile
+    var analysisTap: AnalysisTap? = null
+
     companion object {
         private const val TAG = "VoiceEngine"
         private const val IN_CHANNEL = AudioFormat.CHANNEL_IN_MONO
@@ -455,6 +501,14 @@ class VoiceEngine(
     /** 当前实际使用的采样率（回退后可能不是首选值）。 */
     val sampleRate: Int get() = activeRate
 
+    /**
+     * 分析支路的采样率（AI 版把它当 ASR 管道的采样率）。
+     *
+     * 目前固定 16000；AI 侧用之前会再断言一次 —— 万一以后改了，
+     * 宁可回退文字，也不能把错误采样率的 PCM 当成 16 kHz 喂给识别器。
+     */
+    val analysisSampleRate: Int get() = activeAnalysisRate
+
     val analysisLatencyMs: Float
         get() = analysisDelayInputSamples * 1000f / activeRate
 
@@ -533,6 +587,25 @@ class VoiceEngine(
         runCatching { AutomaticGainControl.create(sessionId)?.setEnabled(false) }
         runCatching { NoiseSuppressor.create(sessionId)?.setEnabled(false) }
 
+        // 回声消除（AEC）只在实时语音对话时开。
+        //
+        // 场景：AI 说话的声音被麦克风收回去，模型会以为是你在说（自听），
+        // 于是它不停打断自己。AEC 专门去掉这个「扬声器→麦克风」的回声。
+        //
+        // 为什么默认关：AEC 会轻微改动信号，而本 App 的主业是量 F0 和共振峰，
+        // 测量时必须用原始信号。只有「要跟模型对话」的时候才需要它。
+        echoCanceler?.release()
+        echoCanceler = null
+        if (echoCancellationEnabled) {
+            runCatching {
+                val canceler = AcousticEchoCanceler.create(sessionId)
+                // setEnabled 返回错误码，0 表示成功。
+                if (canceler != null && canceler.setEnabled(true) == 0) {
+                    echoCanceler = canceler
+                }
+            }
+        }
+
         // 返听通道：只在允许返听时才创建。
         // 没有外接设备时完全不创建 AudioTrack——省内存、省 CPU，
         // 也从根本上杜绝了"内置扬声器拾取自己"的正反馈。
@@ -565,6 +638,8 @@ class VoiceEngine(
         yin!!.reset()
         history.clear()
         framesWritten.set(0)
+        // 新会话从「不静音」开始；AI 朗读时会自己再置 true。
+        monitorMuted = false
         track?.setVolume(min(monitorGain, 1f))
         track?.play()
         rec.startRecording()
@@ -886,7 +961,7 @@ class VoiceEngine(
                 Log.w(TAG, "运行时开启返听失败，保持关闭")
                 return
             }
-            track.setVolume(min(monitorGain, 1f))
+            track.setVolume(if (monitorMuted) 0f else min(monitorGain, 1f))
             liveMonitorOn = true
             if (!syncMonitorThread()) {
                 // 线程没开起来（比如上一个返听线程还没退出）——
@@ -1148,6 +1223,12 @@ class VoiceEngine(
     fun stop() {
         if (!running && recorder == null) return
         running = false
+        // 旁路回调可能还持有 AI 侧的对象；会话结束后不再回调。
+        analysisTap = null
+        monitorMuted = false
+        echoCanceler?.release()
+        echoCanceler = null
+        echoCancellationEnabled = false
         // 正在准备的回放也要作废 —— 不然后台准备完了会自己开起来。
         cancelReplayPreparation()
         replay.finish()
@@ -1405,6 +1486,18 @@ class VoiceEngine(
             // --- B. 分析支路 ---
             val m = decim.process(floatsFull, n, floatsAnalysis)
             if (m > 0) {
+                // AI 版的 ASR 旁路。
+                //
+                // 放在采集线程上是为了让识别器拿到和音高分析**同一份**
+                // 16 kHz 数据；代价是这里必须极快（只入队，不写管道）。
+                // 回调异常绝不能冒到采集线程外面 —— 否则整条音频链路就断了。
+                analysisTap?.let { tap ->
+                    try {
+                        tap.onSamples(floatsAnalysis, m)
+                    } catch (_: Exception) {
+                        // 丢一块音频比杀掉采集线程好；识别侧会自己超时/回退。
+                    }
+                }
                 if (++sinceAnchor >= 8) {
                     sinceAnchor = 0
                     val ts = AudioTimestamp()
@@ -1795,6 +1888,10 @@ class VoiceEngine(
         // 别的线程在 write() 飞行中改状态会触发 AudioTrack 的 native 断言。
         var trackPlaying = false
 
+        // 上一次应用的静音状态。TTS 朗读期间要把返听音量压到 0，
+        // 避免耳机里听到 TTS 被麦克风拾取后又延迟播回来的回声。
+        var appliedMuted = false
+
         // 回放用的降噪：录音存的是原始信号（分析要用原始信号），
         // 播放时再降噪 —— 回放听到的仍然是干净的音频，
         // 和当时实时返听里听到的一致。
@@ -1832,9 +1929,20 @@ class VoiceEngine(
             // 要写了 → 恢复通道。
             // 暂停过的通道不 play() 的话，write() 会一直阻塞（暂停的通道不消费缓冲）。
             if (!trackPlaying) {
-                runCatching { track.setVolume(min(monitorGain, 1f)) }
+                appliedMuted = monitorMuted
+                runCatching {
+                    track.setVolume(if (appliedMuted) 0f else min(monitorGain, 1f))
+                }
                 runCatching { track.play() }
                 trackPlaying = true
+            }
+            // 朗读开始/结束时音量跟着变。只在本线程改 —— 和 write() 同一个线程。
+            val muted = monitorMuted
+            if (muted != appliedMuted) {
+                appliedMuted = muted
+                runCatching {
+                    track.setVolume(if (muted) 0f else min(monitorGain, 1f))
+                }
             }
             val n = if (replay.active) {
                 // 回放中：喂快照，不再喂实时环形缓冲——实时返听自然就停了。

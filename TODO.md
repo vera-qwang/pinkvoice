@@ -477,6 +477,78 @@ YIN 的八度误判（f0 报成 f0/2 或 2×f0）会连续好几帧，
 
 ---
 
+## AI 实时语音对话（AI 版）
+
+### [x] 独立构建与权限分离
+
+- [x] flavor `offline` / `ai`；主版 `com.vera.pinkvoice`，AI 版 `com.vera.pinkvoice.ai`
+- [x] `INTERNET` 只在 `src/ai/AndroidManifest.xml`；主版没有
+- [x] AI 代码全部在 `src/ai` + `src/testAi`，主版不编译
+- [x] AI 版 `minSdk 26`（和主版一样）、`allowBackup=false`
+- [x] `scripts/verify-apk-permissions.sh` 在 CI/release 里守住主版无 `INTERNET`
+- [x] 两个 release APK 同时发布
+
+### [x] 百炼实时语音链路
+
+- [x] WebSocket 客户端（Java-WebSocket，**flavor 级依赖**，主版 APK 里没有）
+- [x] `session.update` 配置会话（前台模型 / 音色 / 提示词 / `turn_detection`）
+- [x] **默认用 realtime 家族 + `smart_turn_v2`**：live 端点实测只认 `duplex`，
+      duplex 会把句中换气当成「说完了」→ 抢用户的话
+- [x] 音色按端点自动切换（live 用 `yunshu` 短名，realtime 用 `longanqian_v3.1`）
+- [x] realtime 的输入转写有三个字段（`text` / `stash` / `transcript`），
+      解析层统一成「完整 vs 增量」
+- [x] AI 说话时**暂停上行**（防回声被服务端转写成用户的话）
+- [x] 音高测量窗口在 AI 开口处截断（回声不污染音高摘要）
+- [x] 上行：16 kHz PCM16 → `session.input_audio.append`（有界队列 + 发送线程）
+- [x] 下行：24 kHz PCM16 → `AudioTrack` 流式播放
+- [x] 字幕：`session.input_transcript.delta` / `session.output_transcript.delta`
+- [x] `realtime` 家族的事件名也支持（按入口模型名自动判断）
+- [x] `VoiceEngine.echoCancellationEnabled`：双工时开系统 AEC
+- [x] 手写 JSON 解析（`MiniJson`），没有新增 JSON 依赖
+- [x] 提示词安全边界 + 音高摘要 + 关闭/无数据时的明确说明
+- [x] **AI 先开口**：接通后 AI 主动打招呼（设置页可关，默认开）；
+      realtime 用 `conversation.item.create`(**role=user**，端点要求有 user 消息才肯生成)
+      + `response.create`，live 用 `session.commentary.append`
+- [x] **气泡顺序**：改成**轮次模型**（顺序由轮次决定，迟到的完整转写只改内容、不动位置）；
+      realtime 按 `item_id` 分桶，服务端的 `response_id` 用来把 AI 的回复配对回轮次
+- [x] **播放链路**：接收线程只入队，独立线程播放；`play()` 先开播再写；
+      写入用 `writeLock` 保护，停止时不会打断正在进行的写入
+- [x] **上行 100 ms 一帧**（原来 21 ms 一帧 = 每秒 47 条，和官方示例不一致）
+- [x] 连续会话 UI（接通/断开、实时转写气泡、AI 说话提示、计费秒数、键盘兜底）
+- [x] 设置页：业务空间 ID / 地域 / Key / 模型 / 音色 / 交互模式 / 测试连接
+- [x] AI 纯逻辑单测（事件解析、端点拼接、提示词、状态机、base64、Pcm16）
+
+### [ ] 真机验证（必须）
+
+- [x] 主版与 AI 版并存安装；主版 `aapt dump permissions` 无 `INTERNET`
+- [x] 首次配置：错的 Key → 401 中文提示；错的音色 → `Unsupported voice` 有提示
+- [x] 真实会话：说话 → 实时转写 → AI 用声音回 → 顶部音高与 F0 页一致
+- [ ] **外放时用户气泡不再混进 AI 的话**（暂停上传已改完，待复测）
+- [ ] **长句 + 中间停顿，AI 不抢话**（`smart_turn_v2` 已接上，待复测）
+- [ ] 「继续上传」模式下外放 vs 耳机的回声差异
+- [ ] 切页/退后台自动断开，会话真的断开了
+- [ ] 断网、401、429、会话超时
+- [x] **接通后 AI 先开口**（realtime 已验证：模型说「嗨，今天想聊点什么呀？」，
+      没把元指令念出来，界面上也没有多余的用户气泡）
+- [ ] **live 端点的开场问候**（旁注会不会被照念一遍）
+- [ ] **气泡顺序**：用户的话一定排在它对应的那条 AI 回复**前面**
+      （轮次模型已就位，待真机复测多轮）
+- [ ] **AI 说话不再断断续续**（链路侧已验证：丢块 0、播放头匀速、无欠载；
+      待用户听感确认）
+- [ ] `adb logcat` 无 Key/对话正文；AI 版关闭备份
+
+### [ ] AI 版后续
+
+- [ ] **临时 API Key**：百炼建议移动端不要硬编码长期 Key，改由服务端签发临时 Key
+- [ ] 对话历史持久化（默认关闭，可清空）
+- [ ] 更完整的音高/语调/嗓音质量反馈
+- [ ] API Key 的 Keystore 加密（首版是应用私有 prefs + 关闭备份）
+- [ ] 音色复刻 / 声音参考（百炼已有音色复刻接口）
+- [ ] 声音反馈再细分：让模型分别评价「音高 / 音色 / 共鸣 / 咬字 / 气息」，
+      给出**每项**的听感，而不是混在一句话里
+- [ ] 「整体听感」的频率做成用户可调（现在是固定 6 轮）
+- [ ] 系统提示词找懂跨性别声音训练的人 review 一轮
+
 ## 已完成
 
 - 实时 F0 曲线、音名 / cents 读数、音分指针表、电平表
@@ -490,7 +562,8 @@ YIN 的八度误判（f0 报成 f0/2 或 2×f0）会连续好几帧，
 - 三档外观（跟随系统 / 浅色 / 深色）
 - 真机性能修复（空闲 90% → 0%）
 - **内存回放**（10 / 20 / 30 秒）+ 回放时图形跟着回放走
-- 280+ 个单元测试、CI 自动构建
+- **AI 实时语音对话（独立 AI 版）**：百炼实时双工语音 + 音高摘要；主版仍无网络
+- 几百个单元测试（含 AI 版纯逻辑）、CI 自动构建
 - 开源配套（LICENSE / CONTRIBUTING / CI / 设计规范 / 技术文档）
 
 ---

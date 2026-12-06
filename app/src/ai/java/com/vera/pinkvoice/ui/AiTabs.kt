@@ -1,0 +1,49 @@
+package com.vera.pinkvoice.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import com.vera.pinkvoice.ai.AiConversationController
+import com.vera.pinkvoice.audio.VoiceEngine
+
+/**
+ * AI 版：返回第三个「对话」页。
+ *
+ * controller 在这里创建并 remember 住 —— 切到 F0 / F1/F2 再切回来，
+ * 对话记录不会丢；离开页面时只停音频，请求本身可以继续。
+ */
+@Composable
+fun rememberAiTabs(engine: VoiceEngine): List<AppTabSpec> {
+    val context = LocalContext.current
+    val lifecycleOwner = remember(context) { context.findActivity() as? LifecycleOwner }
+    val controller = remember(engine, context) {
+        AiConversationController(context, engine)
+    }
+
+    // App 退到后台：停识别/TTS、取消在途请求。
+    // 放在根页面这一层（不是对话页），这样从别的 tab 切后台也能收到。
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                controller.onAppStopped()
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+            controller.close()
+        }
+    }
+
+    return remember(controller) {
+        listOf(
+            AppTabSpec(AppTab.AI) {
+                AiTabRoot(controller)
+            },
+        )
+    }
+}

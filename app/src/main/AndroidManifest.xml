@@ -2,7 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-      只有 RECORD_AUDIO 一个权限。
+      **主版**只有 RECORD_AUDIO 一个权限；主版没有 INTERNET。
+
+      AI 版（flavor `ai`）在 `src/ai/AndroidManifest.xml` 里额外声明 INTERNET，
+      并关闭 allowBackup（API Key 不进云备份）。那个清单只在 AI 变体里
+      参与合并，主版打包后的权限列表仍然只有 RECORD_AUDIO。
+      可以用 `aapt dump permissions app-offline-debug.apk` 核实。
 
       早先还声明过 MODIFY_AUDIO_SETTINGS，但它从来没用上：
       AudioManager 只用来 getDevices() 和 registerAudioDeviceCallback()，

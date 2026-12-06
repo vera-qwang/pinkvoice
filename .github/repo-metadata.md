@@ -7,13 +7,13 @@
 ## 描述（Description，≤ 100 字符）
 
 ```
-跨性别声音训练用的实时音高(F0)监测 + 同步返听 App · 开源 · 无网络权限
+跨性别声音训练用的实时音高(F0)监测 + 同步返听 App · 主版开源无网络 · 另有 AI 实时语音对话版
 ```
 
 英文版：
 
 ```
-Real-time F0 pitch monitor + simultaneous voice monitoring for trans voice training. Open source, no network permission.
+Real-time F0 pitch monitor + simultaneous voice monitoring for trans voice training. Open source; the main build has no network permission. A separate AI realtime-voice build (Alibaba Bailian) is available.
 ```
 
 ## Topics（最多 20 个，建议 10 个以内便于被发现）
@@ -40,7 +40,7 @@ PinkVoice 是一个 Android 实时音高(F0)监测 + 同步返听 App，为跨�
 核心特性：边唱边看音高曲线，同时在耳机里听到自己的声音——这两件事以前很难同时做到。
 采集与输出两条路径彻底解耦，蓝牙大缓冲不会反压采集线程。
 
-隐私：麦克风音频只在设备内存里流转，不落盘、不上传，没有 INTERNET 权限。
+隐私：主版麦克风音频只在设备内存里流转，不落盘、不上传，没有 INTERNET 权限。另有单独的 AI 版：连百炼实时语音，麦克风音频会发给你自己填的百炼服务（模型要直接听到你），不写入磁盘也不外传。
 
 许可：Apache-2.0
 ```

@@ -57,17 +57,34 @@ jobs:
           ls "$ANDROID_HOME/build-tools" 2>/dev/null || true
           [ "$ok" = 1 ]
 
-      - name: 单元测试
-        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
+      - name: 单元测试（主版 + AI 版）
+        # 两个 flavor 各有一套单测：src/test 是共享的，src/testAi 只属于 AI 版。
+        # 主版跑不到 AI 的测试，所以两个任务都要跑。
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            :app:testOfflineDebugUnitTest \
+            :app:testAiDebugUnitTest
 
-      - name: 构建 Debug APK
-        run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
+      - name: 构建 Debug APK（主版 + AI 版）
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            :app:assembleOfflineDebug \
+            :app:assembleAiDebug
+
+      - name: 校验主版无 INTERNET / AI 版权限与元数据
+        # 这是「主版没有网络权限」承诺的自动化门禁，不能只靠 review。
+        run: |
+          ./scripts/verify-apk-permissions.sh \
+            app/build/outputs/apk/offline/debug/app-offline-debug.apk \
+            app/build/outputs/apk/ai/debug/app-ai-debug.apk
 
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
-          name: pinkvoice-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: pinkvoice-debug-apks
+          path: |
+            app/build/outputs/apk/offline/debug/app-offline-debug.apk
+            app/build/outputs/apk/ai/debug/app-ai-debug.apk
           retention-days: 14
 
       - name: 上传测试报告

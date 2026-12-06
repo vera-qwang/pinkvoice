@@ -115,12 +115,13 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
-      - name: 构建 Release APK
+      - name: 构建 Release APK（主版 + AI 版）
         run: |
           # 关掉配置缓存：签名配置依赖环境变量，配置缓存会让
           # "这次用的是哪个 keystore" 被上一次的结果固化住。
           ./gradlew --no-daemon --stacktrace --no-configuration-cache \
-            :app:assembleRelease \
+            :app:assembleOfflineRelease \
+            :app:assembleAiRelease \
             -PversionName="${{ steps.ver.outputs.version }}" \
             -PversionCode="${{ steps.ver.outputs.code }}"
 
@@ -128,17 +129,27 @@ jobs:
         id: apk
         run: |
           mkdir -p dist
-          NAME="pinkvoice-${{ steps.ver.outputs.version }}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "dist/$NAME"
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          OFFLINE="pinkvoice-${{ steps.ver.outputs.version }}.apk"
+          AI="pinkvoice-ai-${{ steps.ver.outputs.version }}.apk"
+          cp app/build/outputs/apk/offline/release/app-offline-release.apk "dist/$OFFLINE"
+          cp app/build/outputs/apk/ai/release/app-ai-release.apk "dist/$AI"
+          echo "offline=$OFFLINE" >> "$GITHUB_OUTPUT"
+          echo "ai=$AI" >> "$GITHUB_OUTPUT"
           ls -lh dist/
+
+      - name: 校验权限/包名/label/minSdk
+        run: |
+          ./scripts/verify-apk-permissions.sh \
+            "dist/${{ steps.apk.outputs.offline }}" \
+            "dist/${{ steps.apk.outputs.ai }}"
 
       - name: 发布 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}
           VERSION: ${{ steps.ver.outputs.version }}
-          APK: dist/${{ steps.apk.outputs.name }}
+          OFFLINE_APK: dist/${{ steps.apk.outputs.offline }}
+          AI_APK: dist/${{ steps.apk.outputs.ai }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -163,13 +174,13 @@ jobs:
           NOTES_FILE="$GITHUB_WORKSPACE/docs/releases/$TAG.md"
           if [ -f "$NOTES_FILE" ]; then
             echo "使用仓库里的发布说明: $NOTES_FILE"
-            gh release create "$TAG" "$APK" \
+            gh release create "$TAG" "$OFFLINE_APK" "$AI_APK" \
               --repo "$REPO" \
               --title "PinkVoice $VERSION" \
               --notes-file "$NOTES_FILE"
           else
             echo "仓库里没有 $NOTES_FILE，改用自动生成的说明"
-            gh release create "$TAG" "$APK" \
+            gh release create "$TAG" "$OFFLINE_APK" "$AI_APK" \
               --repo "$REPO" \
               --title "PinkVoice $VERSION" \
               --generate-notes
@@ -183,8 +194,8 @@ jobs:
             echo "::error::Release 处于草稿状态，匿名用户看不到"
             exit 1
           fi
-          if [ "$COUNT" = "0" ]; then
-            echo "::error::Release 没有附件"
+          if [ "$COUNT" -lt 2 ]; then
+            echo "::error::Release 应该同时有主版和 AI 版两个 APK，实际附件数 $COUNT"
             exit 1
           fi
           echo "::notice::Release 发布成功：$TAG（附件 $COUNT 个）"

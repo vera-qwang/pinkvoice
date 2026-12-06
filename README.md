@@ -4,6 +4,7 @@
   <h1>PinkVoice</h1>
   <p><b>边唱边看自己的音高曲线，同时在耳机里听到自己的声音。</b></p>
   <p>跨性别声音训练用的实时音高（F0）监测 + 同步返听 App</p>
+  <p><sub>主版 Android 8.0+ · AI 实时语音对话版 Android 8.0+（单独 APK）</sub></p>
 
   <p>
     <a href="https://github.com/vera-qwang/pinkvoice/actions/workflows/build.yml"><img alt="CI" src="https://github.com/vera-qwang/pinkvoice/actions/workflows/build.yml/badge.svg"></a>
@@ -31,7 +32,7 @@
 |---|---|
 | 实时 F0 曲线 | 对数频率轴，半音辅助线，标注男声区 / 女声区参考音域带 |
 | 频谱 + 共振峰 | 实时频谱图上叠 F1 / F2 / F3 轨迹 —— 点落在谱的**峰**上，这个读数才可信 |
-| 底部导航 | F0 / F1/F2 两个页面，随时切换 |
+| 底部导航 | 主版 F0 / F1/F2 两个页面；AI 版多一个「对话」页 |
 | 音分指针表 | ±50 cent 偏差一眼可见，绿色为唱准区 |
 | 窗口统计 | 平均音高（音名 + 频率，曲线上有参考线）、平均响度与峰值 |
 | 同步返听 | 与分析并行，延迟 30–80 ms |
@@ -41,7 +42,8 @@
 | 返听降噪 | 噪声门 + 高通，压掉返听里的环境底噪，不影响音高分析 |
 | 无耳机自动降级 | 没接耳机时自动关闭返听，只做音高监测 |
 | 外观 | 浅色 / 深色 / 跟随系统，随时切换 |
-| 无网络权限 | 音频只在设备内存里流转（正式版），不落盘、不上传 |
+| 主版无网络权限 | 音频只在设备内存里流转（正式版），不落盘、不上传 |
+| AI 实时语音对话（AI 版） | 独立 APK：说话 → 百炼实时语音模型直接用声音回你，可随时插话打断；模型直接听到你的音色，也会参考本轮音高。需要自备百炼业务空间和 API Key |
 | 无广告 | 不接广告 SDK，无横幅 / 插屏 / 开屏，不做任何行为定向 |
 | 无账号无内购 | 装了直接用，不需要注册，也没有付费墙 |
 
@@ -59,17 +61,36 @@
 
 <p align="center"><sub>延迟测量与自动对齐 · 蓝牙设备自动识别 · 回放窗口档位 · 实时插拔耳机</sub></p>
 
+## 两个版本
+
+| | 主版 | AI 版 |
+|---|---|---|
+| 文件名 | `pinkvoice-<版本>.apk` | `pinkvoice-ai-<版本>.apk` |
+| 包名 | `com.vera.pinkvoice` | `com.vera.pinkvoice.ai` |
+| 系统要求 | Android 8.0+（API 26） | Android 8.0+（API 26） |
+| 网络 | **没有 `INTERNET` 权限** | 有 `INTERNET`；只在你接通会话时联网 |
+| AI 语音对话 | 无 | 有：实时双工语音——模型直接听到你的声音并用声音回答，可随时插话；回复会参考本轮音高 |
+| 数据边界 | 音频只在内存 | 麦克风音频**持续**发给你配置的百炼服务（模型要听到你）；不写入磁盘；对话只在本次会话内保留 |
+
+两个 APK **可以同时安装**，数据互不相通。只想做音高/共振峰训练、或者希望设备根本不联网的人，用主版；想练日常对话的人，用 AI 版。
+
 ## 下载
 
 **[⬇ 下载 APK](https://github.com/vera-qwang/pinkvoice/releases/latest)**
 
 去 [Releases](https://github.com/vera-qwang/pinkvoice/releases) 页面下载最新的
-`pinkvoice-<版本>.apk` 就行。也可以直接点上面的按钮。
+`pinkvoice-<版本>.apk`（主版）或 `pinkvoice-ai-<版本>.apk`（AI 版）。
+也可以直接点上面的按钮。
 
-- 需要 Android 8.0（API 26）及以上（`app/build.gradle.kts` 里的 `minSdk = 26`）
+- 两个版本都需要 Android 8.0（API 26）及以上（`app/build.gradle.kts` 里两个 flavor 的 `minSdk`）
 - 首次安装要在系统里允许「安装未知来源应用」
 - 正式版用项目自己的密钥签名（`CN=PinkVoice`），**升级时请用同一个来源的 APK**——
   换了签名系统就不让覆盖安装，只能卸载重装（App 数据会丢）
+- AI 版需要你自备**阿里云百炼**的实时语音服务：业务空间 ID + API Key
+  （[百炼控制台](https://bailian.console.aliyun.com/)申请）；
+  默认用 `qwen-audio-3.1-realtime-flash`（按 token 计费，更便宜，
+  而且能正确判断「你说完了」）；`qwen-audio-3.1-live` 按**接通秒数**计费
+  （0.00333 元/秒）但只支持双工模式，容易抢话
 
 自己构建的话，[Actions](https://github.com/vera-qwang/pinkvoice/actions) 里
 每次提交的 APK 也作为 artifact 保留着。
@@ -79,8 +100,17 @@
 ```bash
 git clone https://github.com/vera-qwang/pinkvoice.git
 cd pinkvoice
-./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+
+# 主版（无网络）
+./gradlew :app:assembleOfflineDebug
+adb install -r app/build/outputs/apk/offline/debug/app-offline-debug.apk
+
+# AI 版（Android 13+）
+./gradlew :app:assembleAiDebug
+adb install -r app/build/outputs/apk/ai/debug/app-ai-debug.apk
+
+# 两套单测
+./gradlew :app:testOfflineDebugUnitTest :app:testAiDebugUnitTest
 ```
 
 需要 JDK 17+ 与 Android SDK（compileSdk 36）。`local.properties` 已被 gitignore
@@ -88,6 +118,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 命令行环境请自行写入 `sdk.dir=/path/to/android/sdk` 或设置 `ANDROID_HOME`。
 
 装好后授予麦克风权限，点「开始监听」即可（接了耳机就同时返听）。
+AI 版第一次进「对话」页会先显示设置页：填 API 地址、模型和 Key，点「保存并开始」。
 
 ## 使用指南
 
@@ -125,10 +156,42 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 **8. 换外观。** 设置面板顶部可切「跟随系统 / 浅色 / 深色」，立即生效。
 
+**9. 用 AI 练日常对话（仅 AI 版）。** 打开底部「对话」页，第一次先填百炼配置：
+
+- 需要**业务空间 ID**和**API Key**（在[百炼控制台](https://bailian.console.aliyun.com/)
+  申请；实时语音走业务空间专属域名，所以 ID 必填）；
+- 服务入口模型默认 `qwen-audio-3.1-realtime-flash`（按 token 计费，
+  交互模式默认「智能轮次」——模型靠语义判断你说完没有，**不会抢你话**）；
+  也能换成 `qwen-audio-3.1-live`（按接通秒数 0.00333 元/秒计费，
+  但它只支持双工模式，会抢话）；
+  音色是下拉选择，跟着入口模型自动换（两族的音色名不通用）；
+- 点大麦克风**接通会话**，然后像平常一样说话就行 —— **不用再点一次结束**：
+  模型直接听到你的声音，也直接用声音回答你；
+- 接通后 **AI 会先打个招呼**（问你想聊点什么），不用等你先开口；
+  不想它先说话可以在「AI 设置 → 对话 → AI 先开口」里关掉；
+- 「AI 说话时麦克风」默认**暂停上传**：外放时 AI 的声音会被麦克风收回去，
+  服务端会把它当成你说的话（模型会顺着回声自己接话，界面上也会串台）。
+  戴耳机时可以在设置里改成「继续上传」，那样它说话时你也能插话；
+- 顶部会显示实时音高和本轮的音高摘要（音名 / Hz / cents / 范围 / 参考区）；
+- AI 会**主动找话题**（电影、音乐、今天遇到的事……），不会等你开口；
+- 它也会**描述你听到的声音**：音色明暗、气息感、咬字、尾音怎么收，
+  偶尔给一句整体听感（偏女性 / 偏中性 / 偏男性）——
+  那是**听感描述，不是评分**，不会说「你还不够女性化」或给你一个目标音高；
+  频率由 App 控制（不是每轮都说），设置里可以完全关掉「音高参考」；
+- 不想说话时可以用「键盘」按钮打字；
+- **麦克风音频会持续发给你填的百炼服务**（模型要真的听到你），不写入磁盘、
+  不发到别处；断开会话就停止发送；
+- 对话只在本次会话内保留，退出即清空；
+- AI 可能出错，不构成医疗、心理或语音治疗建议。
+
 ## 隐私
 
+分两个版本说。**主版**保持原来的强承诺；**AI 版**是单独构建的 APK，边界不同，但同样可审计。
+
+### 主版（`com.vera.pinkvoice`）
+
 麦克风音频**只在设备内存里流转**（正式版）：返听走环形缓冲，分析走 16 kHz 降采样缓冲，
-**不落盘、不上传**。debug 版的唯一例外见本节末尾。
+**不落盘、不上传**。debug 版的诊断例外见本节末尾。
 
 - 除 `RECORD_AUDIO` 外不申请任何**运行时**权限
   （清单里只有它；`androidx.core` 会自动注入一条签名级的
@@ -139,15 +202,36 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - **没有广告**：不接广告 SDK，不展示横幅/插屏/开屏，不做任何行为定向
 - **没有内购、没有订阅、没有账号**——装了就是装了，不需要注册，也不会有付费墙
 
-这些不是承诺，你可以直接打开 `app/src/main/AndroidManifest.xml` 核实每一条。
+这些是主版的承诺，你可以直接打开 `app/src/main/AndroidManifest.xml` 核实每一条。
 把源码摊开，是让"不收集数据"这件事可被验证，而不只是可被相信。
 
-> **debug 版的唯一例外**：debug 构建会注册一个诊断广播接收器
-> （`com.vera.pinkvoice.DUMP_AUDIO`，见 `MainActivity.kt`），
+### AI 版（`com.vera.pinkvoice.ai`）
+
+AI 版是**另一个包名的独立 APK**，可以和主版并存；它需要联网才能和 AI 对话。
+它**不改变主版的「没有 INTERNET」**。
+
+- 有 `INTERNET` 权限；只有在你接通会话时才联网
+- 语音识别和朗读都由**百炼实时语音模型**完成：麦克风音频**持续**发给你填的
+  那个百炼服务，模型回的语音再直接播放
+- 本 App **不把练习音频写入磁盘**，也不发给除你配置的服务以外的任何地方
+- 发给百炼的还有：**本轮的音高摘要**（音名/Hz/cents/范围/参考区，写在系统提示里）
+  和**固定的问候提示**（「用户还没说话，先打个招呼」——不含任何用户内容）
+- 会话上下文由**百炼服务端**维护，本机不保存历史
+- API Key 存在**应用私有目录**；AI 版 `allowBackup=false`，不会被云备份带走；
+  Key 和对话内容不写日志
+- 对话**不落盘**，退出 App 即清空；没有遥测、没有广告
+- 费用由百炼按用量收取（`live` 按秒、双工更流畅；`realtime-flash` 按 token 更便宜）；
+  AI 可能出错，不构成医疗、心理或语音治疗建议
+- 网络/权限边界在 `app/src/ai/AndroidManifest.xml` 与 `app/src/ai/` 里，可以逐行核对；
+  也可以直接对 APK 跑 `aapt dump permissions` 看主版没有 `INTERNET`、AI 版有
+
+> **debug 版的诊断例外**：debug 构建会注册一个诊断广播接收器
+> （action 是 `BuildConfig.APPLICATION_ID + ".DUMP_AUDIO"`，见 `MainActivity.kt`；
+> 主版是 `com.vera.pinkvoice.DUMP_AUDIO`，AI 版是 `com.vera.pinkvoice.ai.DUMP_AUDIO`），
 > 用来把最近 20 秒的音频导出成 WAV，方便离线对照分析
 > （导出的是分析域的 11 kHz 信号，和共振峰分析看到的是同一份数据）。
 > **正式版没有这个接收器**（`Diagnostics.enabled` 同理，只在 debug 版打开），
-> 所以"不落盘"对正式版成立。
+> 所以"不落盘"对正式版成立。两个版本的 debug 包都有这个接收器。
 >
 > debug 包有两个**已知并接受的残余风险**，写在这里免得误以为 debug 包也绝对安全：
 >
@@ -162,8 +246,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 >    最坏情况也只是「让本 App 把音频写进自己的私有目录」，文件本身别人读不到。
 >
 > debug 包取文件（私有目录 `adb pull` 不了）：
-> `adb exec-out run-as com.vera.pinkvoice cat <路径> > 本地文件`
-> （绝对路径在 logcat 的 `DUMP` 那行里）。
+> `adb exec-out run-as com.vera.pinkvoice cat <路径> > 本地文件`（主版）
+> 或 `adb exec-out run-as com.vera.pinkvoice.ai cat <路径> > 本地文件`（AI 版）；
+> 绝对路径在 logcat 的 `DUMP` 那行里。
 
 ## 已知限制
 
@@ -174,6 +259,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | 元音身份判定不给 | /啊/ 和 /哦/ 的区别主要在圆唇（影响 F3 和频谱倾斜），不在 F1/F2 上。只靠 F1/F2 分不出这两个 —— 这是共振峰的天花板。频谱图能看到圆唇造成的差异，但要靠看 F3，不是自动判定 |
 | 息屏会停止 | 需要前台服务才能后台继续（计划中） |
 | 回放只保留最近 30 秒 | 内存录音缓冲上限 30 秒（48 kHz 单声道 PCM16 ≈ 2.9 MB），且只回放设置里选的那一段 |
+| AI 版需要自备百炼账号 | 需要业务空间 ID + API Key，没有内置账号/额度；默认 `realtime-flash` 按 token 计费，`live` 按秒计费（0.00333 元/秒）。Key 存在应用私有目录，root 设备仍可能读到 |
+| AI 版会把麦克风音频发给百炼 | 这是「模型直接听到你」的前提，无法两全。不写入磁盘，也不发给别的服务；断开会话就停 |
+| AI 版对话不保存 | 会话上下文在百炼服务端；本机只留当前屏幕上的气泡，退出即清空 |
+| 双工时可能听不清自己 | 全双工要靠回声消除：App 会开系统的 `AcousticEchoCanceler`，但外放时效果有限，**戴耳机最稳** |
+| AI 只拿到音高摘要和你的声音 | AI 不评「像不像女生」、不给医疗/语音治疗建议，回复可能出错 |
 
 ## 参与贡献
 
@@ -181,6 +271,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - [技术细节与真机踩坑](docs/technical-notes.md) —— 实现说明、问题记录、算法参数
 - [设计规范](docs/design-spec.md) —— 配色、排版、布局、组件、图标
 - [共振峰分析](docs/vowel-training.md) —— LPC / 频谱图的技术依据
+- [AI 实时语音对话](docs/ai-conversation.md) —— AI 版的架构、百炼实时协议、提示词与隐私边界
 
 功能想法、bug 报告、真机数据都欢迎提。
 
@@ -189,9 +280,18 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 已完成：实时 F0 曲线、音名/cents 读数、音分指针表、电平表、男/女声音域色带、
 同步返听、延迟测量与**自动**对齐补偿、蓝牙设备识别、无耳机时自动关闭返听、
 频率范围滑动缩放、返听降噪、AGC/NS 关闭以保证分析精度、八度误判修正、
-**内存回放（10 / 20 / 30 秒）+ 回放时图形跟着回放走**。
+**内存回放（10 / 20 / 30 秒）+ 回放时图形跟着回放走**、
+**AI 实时语音对话（独立 AI 版）**。
 
-按价值排序的下一步：
+AI 版的下一步：
+
+1. **更完整的音高/语调/嗓音质量反馈**（和主版的 F0 目标、语调、嗓音质量一起做）；
+2. **对话历史持久化**（默认关闭，可手动清空）；
+3. **临时 API Key**（百炼建议移动端不要硬编码长期 Key，改由服务端签发临时 Key）；
+4. **API Key 的 Keystore 加密**（首版是应用私有 prefs + 关闭备份）；
+5. **会话内的音色复刻 / 声音参考**（百炼已有音色复刻接口）。
+
+主版按价值排序的下一步：
 
 1. **F0 目标区间 + 语调 + 嗓音质量** —— 共振峰这块已经准了
    （和参照工具逐帧对齐，中位误差 F1 1.4 Hz / F2 2.3 Hz），
@@ -209,10 +309,14 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 社区可以自己加功能（FTM 方向的音域训练、颤音检测、共振峰分析……）；
 - 不用担心某家公司把它买走，或者停止维护。
 
-开源也让"没有广告"这件事**永久成立**：只要 App 里不接广告 SDK、
+开源也让"没有广告"这件事**永久成立**：只要主版里不接广告 SDK、
 不申请 `INTERNET` 权限，就永远不会有第三方代码把你的音频
 （或者任何别的数据）发出去。装机量再大也不会有人有动机去加它——
 因为一加，它就不再是这个项目了。
+
+AI 版是一个**单独的构建**，它确实需要联网，所以网络边界也被摊开写清楚了：
+`app/src/ai/AndroidManifest.xml` 才有 `INTERNET`，`app/src/ai/` 才有网络代码，
+主版不会编译它们。你可以选择用哪个版本，也可以两个都装。
 
 ## 许可
 
@@ -231,6 +335,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 本项目用的是自己写的实现（自相关法 + Yule-Walker 正规方程），
 用数值对照证明两者输出一致。细节见
 [技术文档](docs/vowel-training.md#4-与参照工具的一致性)。
+
+**Java-WebSocket**（Apache-2.0）只用在 **AI 版**，负责连百炼的实时语音端点
+（Android 没有向应用层开放 WebSocket API，而实时语音只有 WebSocket 入口）。
+它是阿里云自家 Android Demo 用的同一个库，纯 Java、无 native 库。
+关键点：它是 **flavor 级依赖**（`aiImplementation`），**主版 APK 里没有它** ——
+主版「零第三方运行时依赖」的承诺不受影响。
 
 ---
 

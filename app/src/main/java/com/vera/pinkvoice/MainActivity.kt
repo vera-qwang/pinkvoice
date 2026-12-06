@@ -71,10 +71,14 @@ class MainActivity : ComponentActivity() {
      *
      * 现在写 `filesDir`（`/data/data/<包名>/files`）——
      * 这是**应用私有目录**，别的 App 读不到（root 除外）。
-     * debug 包要取文件用：
+     * debug 包要取文件用（包名按实际 flavor 替换）：
      * ```
      * adb shell run-as com.vera.pinkvoice cat <路径> > out.wav
+     * adb shell run-as com.vera.pinkvoice.ai cat <路径> > out.wav   # AI 版
      * ```
+     *
+     * 广播 action 用 `BuildConfig.APPLICATION_ID + ".DUMP_AUDIO"`：
+     * 主版和 AI 版包名不同，两个 debug 包装在同一台机器上时不会互相触发。
      *
      * ## 残余风险（已知，明确接受）
      *
@@ -99,7 +103,7 @@ class MainActivity : ComponentActivity() {
                     android.util.Log.i("PinkVoiceDiag", "DUMP ${f.absolutePath} ${sec}s")
                 }
             },
-            android.content.IntentFilter("com.vera.pinkvoice.DUMP_AUDIO"),
+            android.content.IntentFilter(BuildConfig.APPLICATION_ID + ".DUMP_AUDIO"),
             android.content.Context.RECEIVER_EXPORTED,
         )
     }

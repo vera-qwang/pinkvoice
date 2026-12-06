@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  AI 版专属清单。
+
+  和主版（src/main/AndroidManifest.xml）相比只多了两件事：
+
+  1. INTERNET —— 用户配置的 OpenAI 兼容服务需要联网。
+     主版**绝不能**加这一条：主版承诺「没有 INTERNET 权限」，
+     这是 README 里可被 apk 权限列表直接验证的事实。
+
+  2. usesCleartextTraffic + allowBackup=false
+     - cleartext 是为了连局域网里的 Ollama / LM Studio。
+       应用层还有一层策略：公网 http 一律拒绝，只有 localhost /
+       回环 / 私有 IPv4 才允许明文（见 ai/net/AiEndpoint.kt）。
+     - 关闭备份是为了让 API Key 不被云备份带走。
+       Key 存在应用私有 SharedPreferences 里，root 之外的 App 读不到。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true"
+        tools:replace="android:allowBackup" />
+
+</manifest>

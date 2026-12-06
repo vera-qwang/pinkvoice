@@ -1,3 +1,12 @@
 <resources>
     <string name="app_name">PinkVoice</string>
+
+    <!--
+      设置面板底部的隐私承诺。
+
+      主版保持原来的强承诺：没有 INTERNET 权限，音频只在内存里。
+      AI 版在 src/ai/res/values/strings.xml 里覆盖这句话，把「系统语音
+      识别可能联网」的边界说清楚。
+    -->
+    <string name="privacy_footnote">麦克风音频只在设备内存中流转，不落盘、不上传。</string>
 </resources>

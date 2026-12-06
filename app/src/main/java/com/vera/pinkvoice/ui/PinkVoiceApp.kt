@@ -69,6 +69,18 @@ import com.vera.pinkvoice.audio.VoiceEngine
 import kotlinx.coroutines.delay
 
 /**
+ * 一个导航页的内容。
+ *
+ * 主版只有 F0 / F1/F2；AI 版通过 flavor 源集里的 `rememberAiTabs()`
+ * 额外返回一个「对话」页。主代码只认这个 spec，不引用任何 AI 类 ——
+ * 这样离线 APK 里不会编译进网络/识别代码。
+ */
+class AppTabSpec(
+    val tab: AppTab,
+    val content: @Composable () -> Unit,
+)
+
+/**
  * App 的根页面。
  *
  * ## 结构
@@ -89,6 +101,9 @@ import kotlinx.coroutines.delay
  *
  * 头部和控制条**共享**是关键：之前两个页面各画各的，
  * 切换时一会儿有标题一会儿没有，控件位置也跳来跳去。
+ *
+ * AI 版（flavor `ai`）会在底部导航补一个「对话」页，并在该页隐藏控制条
+ * （对话页自己管麦克风）；主版仍然是上图的两页结构。
  */
 @Composable
 fun PinkVoiceApp(
@@ -176,6 +191,11 @@ fun PinkVoiceApp(
     // 而且放在根上之后，切页（F0 ↔ F1/F2）不会再把用户调好的范围丢掉。
     val freqRange = rememberFrequencyRange()
 
+    // AI 版在这里拿到「对话」页；主版的 flavor 实现返回空列表。
+    // 只调用一次 —— 它内部的 remember 会创建对话 controller，
+    // 调用两次会造出两个 controller（两个 TTS / 两个请求）。
+    val aiTabs = rememberAiTabs(engine)
+
     LaunchedEffect(gain) { engine.monitorGain = gain }
     LaunchedEffect(noiseLevel) { engine.noiseReductionLevel = noiseLevel }
     LaunchedEffect(replayWindow) {
@@ -202,21 +222,40 @@ fun PinkVoiceApp(
         )
 
         Box(Modifier.weight(1f)) {
-            when (tab) {
-                // 两页的图形都按「回放窗口」显示 ——
-                // 图形上看到的，就是回放会播出来的。
-                AppTab.F0 -> MonitorContent(
-                    engine = engine,
-                    windowSeconds = replayWindow,
-                    range = freqRange,
-                )
-                AppTab.FORMANTS -> FormantContent(engine = engine, windowSeconds = replayWindow)
-            }
+            // 两页的图形都按「回放窗口」显示 ——
+            // 图形上看到的，就是回放会播出来的。
+            //
+            // AI 版在列表末尾多一个「对话」页；主版的 rememberAiTabs()
+            // 返回空列表，所以这里的行为和以前完全一样。
+            val tabs = listOf(
+                AppTabSpec(AppTab.F0) {
+                    MonitorContent(
+                        engine = engine,
+                        windowSeconds = replayWindow,
+                        range = freqRange,
+                    )
+                },
+                AppTabSpec(AppTab.FORMANTS) {
+                    FormantContent(engine = engine, windowSeconds = replayWindow)
+                },
+            ) + aiTabs
+
+            val current = tabs.firstOrNull { it.tab == tab } ?: tabs.first()
+            current.content()
         }
 
-        ControlBar(engine = engine)
+        // AI 页自己管麦克风开关（说话按钮 + 音高监测），
+        // 不需要再叠一条「监听 / 回放」控制条。
+        // 主版永远不会出现 AppTab.AI，所以这里对主版没有影响。
+        if (tab != AppTab.AI) {
+            ControlBar(engine = engine)
+        }
 
-        AppNavBar(current = tab, onSelect = { tab = it })
+        AppNavBar(
+            current = tab,
+            tabs = (listOf(AppTab.F0, AppTab.FORMANTS) + aiTabs.map { it.tab }).distinct(),
+            onSelect = { tab = it },
+        )
     }
 
     if (showSettings) {

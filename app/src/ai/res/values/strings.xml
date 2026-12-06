@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AI 版与主版并存安装，桌面名字要能区分。 -->
+    <string name="app_name">PinkVoice AI</string>
+
+    <!--
+      设置面板底部的隐私承诺。
+
+      主版这句话是「不落盘、不上传」；AI 版不能原样照搬 ——
+      AI 版是**多模态**的：你说的话会直接发给你配置的 AI 服务
+      （模型要真的听到你的声音）。这里把边界说清楚，
+      详细说明在 AI 设置页和 docs/ai-conversation.md。
+    -->
+    <string name="privacy_footnote">本 App 不把音频写入磁盘，也不上传到自己的服务器；AI 版会把你说的话直接发给你配置的 AI 服务，详见「AI 设置」。</string>
+</resources>
