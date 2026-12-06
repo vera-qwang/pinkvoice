@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import PinkVoiceAI
 import PinkVoiceCore
 
 /// 监听状态。
@@ -108,7 +109,8 @@ final class PinkVoiceModel: ObservableObject {
     /// 显示窗口（秒）。
     @Published var windowSeconds: Int = 10 {
         didSet {
-            analyzer.windowSeconds = windowSeconds
+            // Kotlin 的 Int 在 Swift 侧是 Int32。
+            analyzer.windowSeconds = Int32(windowSeconds)
             UserDefaults.standard.set(windowSeconds, forKey: Keys.windowSeconds)
         }
     }
@@ -145,8 +147,8 @@ final class PinkVoiceModel: ObservableObject {
         windowSeconds = defaults.object(forKey: Keys.windowSeconds) as? Int ?? 10
         rangeMin = defaults.object(forKey: Keys.rangeMin) as? Double ?? 80
         rangeMax = defaults.object(forKey: Keys.rangeMax) as? Double ?? 270
-        analyzer.windowSeconds = windowSeconds
-        analyzer.curvePoints = 240
+        analyzer.windowSeconds = Int32(windowSeconds)
+        analyzer.curvePoints = Int32(240)
 
         engine.onSamples = { [weak self] samples, count, timeNs in
             self?.handleSamples(samples, count: count, timeNs: timeNs)
@@ -157,9 +159,11 @@ final class PinkVoiceModel: ObservableObject {
         //
         // 同一份信号既用来分析，也用来上传 ——
         // 所以「AI 听到的」和「App 分析的」必然是同一段声音。
-        analyzer.setAnalysisSamplesListener { samples, count in
-            self.engine.onAnalysisSamples?(samples, count)
-        }
+        analyzer.setAnalysisSamplesListener(
+            listener: AnalysisSamplesForwarder { samples, count in
+                self.engine.onAnalysisSamples?(samples, count)
+            }
+        )
 
         // AI 设置：从存储里读出来。
         let ai = aiSettingsStore.load()
@@ -385,14 +389,14 @@ final class PinkVoiceModel: ObservableObject {
 
         // 灌给共享核心。
         //
-        // 跨语言的成本：`KotlinFloatArray.set(index:value:)` 传的是普通 C
+        // 跨语言的成本：`KFloatArray.set(index:value:)` 传的是普通 C
         // `float`（不是装箱的 NSNumber），每次约 20 ns —— 48 kHz 下 0.2% CPU。
         // 数组复用，不每次分配。
-        let kotlinArray = analyzerInputBuffer(count: feedCount)
+        let kotlinArray = analyzerInput.buffer(count: feedCount)
         for i in 0..<feedCount {
             kotlinArray.set(index: Int32(i), value: feed[i])
         }
-        analyzerBridge.submit(samples: kotlinArray, count: feedCount, timeNs: timeNs)
+        analyzerBridge.submit(samples: kotlinArray, count: Int32(feedCount), timeNs: timeNs)
 
         // 读数刷新放到主线程（每帧 20–30 次，不算多）。
         Task { @MainActor [weak self] in
@@ -401,17 +405,19 @@ final class PinkVoiceModel: ObservableObject {
     }
 
     /// 分析用的 Kotlin 数组（复用，容量只增不减）。
-    private nonisolated var analyzerInput: KotlinFloatArray?
-
-    /// 拿到（必要时扩容）分析用的 Kotlin 数组。
-    private nonisolated func analyzerInputBuffer(count: Int) -> KotlinFloatArray {
-        if let existing = analyzerInput, Int(existing.size) >= count {
-            return existing
-        }
-        let created = KotlinFloatArray(size: Int32(count))
-        analyzerInput = created
-        return created
-    }
+    ///
+    /// ## 它在哪个线程上用
+    ///
+    /// **音频线程**（采集回调里）。不是 UI 状态，所以不该被 @MainActor 管着。
+    ///
+    /// ## 为什么不用 `nonisolated`
+    ///
+    /// Swift 5.10 不允许给**存储属性**加 `nonisolated`
+    /// （Swift 6 才有 `nonisolated(unsafe)`）。
+    ///
+    /// 所以这两个成员挪到一个**不隔离**的类型里 ——
+    /// 见 `AnalyzerInputBuffer`。
+    private let analyzerInput = AnalyzerInputBuffer()
 
     /// 共享核心的引用（给音频线程用）。
     private nonisolated var analyzerBridge: PitchAnalyzerBridge { analyzer }
@@ -450,14 +456,9 @@ final class PinkVoiceModel: ObservableObject {
         var points: [CurvePoint] = []
         points.reserveCapacity(240)
         let endNs = analyzer.latestTimeNs()
-        analyzer.readCurve { timeNs, hz, _, _ in
-            points.append(
-                CurvePoint(
-                    hz: Double(hz),
-                    secondsAgo: Double(endNs - timeNs) / 1_000_000_000.0
-                )
-            )
-        }
+        analyzer.readCurve(
+            listener: CurvePointCollector(endNs: endNs, into: &points)
+        )
         curvePoints = points
     }
 

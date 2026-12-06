@@ -166,6 +166,14 @@ RE_FUNC_PARAM = re.compile(
 # `x.member`
 RE_MEMBER = re.compile(r'\b([a-z_]\w*)\.([a-zA-Z_]\w*)')
 
+# `extension KotlinType { ... }` —— Swift 侧给 Kotlin 类型加的成员
+#
+# 用括号配对来找扩展体（正则的 `[^}]*` 遇到嵌套的函数体就废了）。
+RE_EXTENSION_START = re.compile(r'\bextension\s+([A-Z]\w*[\w.]*)\s*\{')
+RE_EXT_MEMBER = re.compile(
+    r'\b(?:static\s+)?(?:func|var|let)\s+(\w+)'
+)
+
 # `Foo.member`（静态成员）
 RE_STATIC_MEMBER = re.compile(r'\b([A-Z]\w*)\.([a-zA-Z_]\w*)')
 
@@ -290,6 +298,34 @@ def split_call_args(src: str, open_paren: int) -> tuple[list[str], int]:
 RE_ARG_LABEL = re.compile(r'^\s*([A-Za-z_]\w*)\s*:')
 
 
+def collect_extensions(text: str, kotlin_types: set[str]) -> dict[str, set[str]]:
+    """收集 Swift 里对 Kotlin 类型的扩展成员。
+
+    用括号配对找扩展体 —— 函数体里还有花括号，正则匹配不了。
+    """
+    out: dict[str, set[str]] = {}
+    for m in RE_EXTENSION_START.finditer(text):
+        type_name = m.group(1)
+        if type_name not in kotlin_types:
+            continue
+        # 从 '{' 开始配对
+        depth = 0
+        i = m.end() - 1
+        start = i + 1
+        while i < len(text):
+            if text[i] == '{':
+                depth += 1
+            elif text[i] == '}':
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        body = text[start:i]
+        members = set(RE_EXT_MEMBER.findall(body))
+        out.setdefault(type_name, set()).update(members)
+    return out
+
+
 def call_labels(text: str, open_paren: int) -> list[str] | None:
     """取一次调用的参数标签（`f(a: 1, b: 2)` → ["a", "b"]）。
 
@@ -321,12 +357,23 @@ def check(
     kotlin_type_names = set(kotlin_types)
     kotlin_overloads = kotlin_overloads or {}
 
+    # 先**全局**扫一遍 Swift 里对 Kotlin 类型的扩展 ——
+    # 扩展可能写在另一个文件里（比如 KotlinDataClasses.swift 给
+    # ChatState 加 initial(...)，而调用点在 AiConversationController.swift）。
+    swift_extensions: dict[str, set[str]] = {}
+    for p in swift_sources:
+        for type_name, members in collect_extensions(
+            p.read_text(encoding='utf-8'), kotlin_type_names
+        ).items():
+            swift_extensions.setdefault(type_name, set()).update(members)
+
     for p in swift_sources:
         text = p.read_text(encoding='utf-8')
         shadowed = {
             m.group(1) for m in RE_SWIFT_DECL.finditer(text)
         }
         bindings, excluded = collect_bindings(text, kotlin_type_names)
+
 
         for lineno, line in enumerate(text.split('\n'), 1):
             stripped = line.strip()
@@ -344,6 +391,8 @@ def check(
                 # `Outer.Inner`，头文件里它是**另一个** @interface
                 # （swift_name 是 "Outer.Inner"）。
                 if f'{type_name}.{member}' in kotlin_types:
+                    continue
+                if member in swift_extensions.get(type_name, set()):
                     continue
                 members = kotlin_types[type_name]
                 if member in members or f'{type_name}.{member}' in members:

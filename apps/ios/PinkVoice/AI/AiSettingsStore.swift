@@ -33,7 +33,11 @@ import PinkVoiceAI
 /// 用 `keychainAccount` 常量而不是字面量，是为了跟核心的
 /// `AiSettingsStore.KEY_API_KEY` 对得上。核心那边是 `const val`，
 /// Swift 侧能拿到常量值 —— 但这里用同一个字符串更直白。
-private final class IosPrefs: AiPrefs {
+/// iOS 的 [AiPrefs] 实现。
+///
+/// **不是 private** —— `AiConversationController` 也要用
+/// （它要读同一份设置）。
+final class IosPrefs: AiPrefs {
 
     /// UserDefaults。
     private let defaults = UserDefaults.standard

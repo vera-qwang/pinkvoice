@@ -83,6 +83,10 @@ struct VoicePalette {
     let primaryInk: Color
     /// 正文的主文字色（读数、标题）。
     let primaryText: Color
+    /// 品牌主色（大按钮的底色）。
+    let brandBlue: Color
+    /// 品牌浅色上的文字色。
+    let inkOnBrand: Color
     /// 背景顶部。
     let backgroundTop: Color
     /// 背景底部。
@@ -105,6 +109,8 @@ struct VoicePalette {
         cardBorder: Color(hex: 0x0F1115).opacity(0.06),
         primaryInk: Palette.brandBlueInk,
         primaryText: Palette.primaryTextLight,
+        brandBlue: Palette.brandBlue,
+        inkOnBrand: Palette.inkOnBrand,
         backgroundTop: Palette.backgroundTopLight,
         backgroundBottom: Palette.backgroundBottomLight
     )
@@ -128,6 +134,8 @@ struct VoicePalette {
         cardBorder: .white.opacity(0.10),
         primaryInk: Palette.brandBlueSoft,
         primaryText: Palette.primaryTextDark,
+        brandBlue: Palette.brandBlueSoft,
+        inkOnBrand: Palette.inkOnBrand,
         backgroundTop: Palette.backgroundTopDark,
         backgroundBottom: Palette.backgroundBottomDark
     )

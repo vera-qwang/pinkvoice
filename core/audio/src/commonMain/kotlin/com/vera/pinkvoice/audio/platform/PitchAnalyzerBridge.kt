@@ -35,6 +35,46 @@ class PitchAnalyzerBridge(
     analysisRate: Int = 16000,
 ) {
 
+    /**
+     * 曲线数据的回调。
+     *
+     * ## 为什么是**接口**而不是函数类型
+     *
+     * Kotlin 的函数类型（`(Long, Double) -> Unit`）导出到 ObjC/Swift 时，
+     * 参数会变成**装箱**的 Kotlin 类型（`KotlinLong`、`KotlinDouble`）——
+     * Swift 那边拿到的是 `KotlinLong`，用起来很别扭
+     * （要 `.int64Value` 再转一下）。
+     *
+     * 而 Kotlin 的**接口**导出到 ObjC 是 protocol，方法参数**保持基本类型** ——
+     * Swift 侧直接就是 `Int64` / `Double`。
+     *
+     * 所以凡是跨语言要用的回调，都定义成接口。
+     */
+    fun interface CurveListener {
+        /**
+         * 一个曲线点。
+         *
+         * @param timeNs 时间戳（纳秒）
+         * @param hz 频率（Hz）。0 = 这一帧没检出音高。
+         */
+        fun onPoint(timeNs: Long, hz: Double, clarity: Double, rms: Double)
+    }
+
+    /**
+     * 分析域数据（16 kHz）的回调。
+     *
+     * 见 [CurveListener] 的说明 —— 用接口是为了让 Swift 侧拿到基本类型。
+     */
+    fun interface AnalysisListener {
+        /**
+         * 一块分析域数据。
+         *
+         * @param samples 16 kHz 的样本（**复用同一个缓冲** —— 要用就立刻拷走）
+         * @param count 有效样本数
+         */
+        fun onSamples(samples: FloatArray, count: Int)
+    }
+
     private val pipeline = PitchPipeline(captureRate = captureRate, analysisRate = analysisRate)
 
     /** 输入缓冲（Swift 侧复用，避免每次分配）。 */
@@ -106,8 +146,6 @@ class PitchAnalyzerBridge(
      *     回调里要用就立刻拷走）
      *   - count: 有效样本数
      */
-    var onAnalysisSamples: ((samples: FloatArray, count: Int) -> Unit)? = null
-
     /**
      * 处理一块采集数据。
      *
@@ -127,10 +165,10 @@ class PitchAnalyzerBridge(
      * Kotlin 的函数类型在 Swift 里是 `(KotlinFloatArray, KotlinInt) -> Void`，
      * 用属性赋值反而绕。
      */
-    fun setAnalysisSamplesListener(
-        listener: ((samples: FloatArray, count: Int) -> Unit)?,
-    ) {
-        pipeline.onAnalysisSamples = listener
+    fun setAnalysisSamplesListener(listener: AnalysisListener?) {
+        pipeline.onAnalysisSamples = listener?.let { l ->
+            { samples: FloatArray, count: Int -> l.onSamples(samples, count) }
+        }
     }
 
     /** 清空（停止监听时调用，避免上一段的残留影响下一段）。 */
@@ -216,7 +254,7 @@ class PitchAnalyzerBridge(
      * @param listener (时间戳 ns, 频率 Hz, 清晰度, RMS) → Void
      * @return 实际回调了多少个点
      */
-    fun readCurve(listener: (timeNs: Long, hz: Double, clarity: Double, rms: Double) -> Unit): Int {
+    fun readCurve(listener: CurveListener): Int {
         val n = curvePoints
         val outTime = LongArray(n)
         val outHz = FloatArray(n)
@@ -231,7 +269,7 @@ class PitchAnalyzerBridge(
             outRms,
         )
         for (i in 0 until count) {
-            listener(
+            listener.onPoint(
                 outTime[i],
                 outHz[i].toDouble(),
                 outClarity[i].toDouble(),

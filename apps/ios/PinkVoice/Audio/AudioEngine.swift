@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import PinkVoiceCore
 
 /// 采集引擎：`AVAudioEngine` 的输入节点。
 ///
@@ -59,7 +60,7 @@ final class AudioEngine {
     /// - Parameters:
     ///   - samples: 分析域样本（16 kHz，**复用同一个缓冲**）
     ///   - count: 有效样本数
-    typealias AnalysisHandler = (_ samples: KotlinFloatArray, _ count: Int) -> Void
+    typealias AnalysisHandler = (_ samples: KFloatArray, _ count: Int) -> Void
 
     /// 分析域数据回调。
     var onAnalysisSamples: AnalysisHandler?
@@ -85,8 +86,8 @@ final class AudioEngine {
         guard abs(format.sampleRate - AudioSession.sampleRate) < 1.0 else {
             throw AudioEngineError.unexpectedSampleRate(format.sampleRate)
         }
-        guard format.channelCount == 1 else {
-            throw AudioEngineError.notMono(format.channelCount)
+        guard Int(format.channelCount) == 1 else {
+            throw AudioEngineError.notMono(Int(format.channelCount))
         }
 
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
@@ -99,6 +100,9 @@ final class AudioEngine {
 
         engine.prepare()
         try engine.start()
+        // 采集时间的锚点 —— 见 `captureTimeNs` 的说明。
+        captureAnchorNs = AudioEngine.nowNs()
+        captureSampleIndex = 0
         isRunning = true
     }
 
@@ -137,20 +141,14 @@ final class AudioEngine {
         let frameCount = Int(buffer.frameLength)
         guard frameCount > 0 else { return }
 
-        // 采集时刻。
-        //
-        // 用 `AVAudioTime` 的采样时间换算成**采集设备的时间轴**，
-        // 再对到墙钟 —— 这样曲线上的时间戳就是「声音被麦克风收到的时刻」，
-        // 和 Android 那边 `AudioTimestamp` 的口径一致。
-        //
-        // 拿不到就退回「现在」，差几十毫秒，曲线会整体偏一点。
-        let timeNs = captureTimeNs(buffer: buffer, frameCount: frameCount)
+        // 采集时刻（见 `captureTimeNs` 的说明）。
+        let timeNs = captureTimeNs(frameCount: frameCount)
 
         let handler = onSamples
         guard let handler else { return }
 
         // 拷贝一份 —— 回调里不能持有 buffer（AVAudioEngine 会复用它）。
-        let samples = Array(UnsafeBuffer(start: channelData[0], count: frameCount))
+        let samples = Array(UnsafeBufferPointer(start: channelData[0], count: frameCount))
 
         // 返听走**同一份**原始样本（不加工）。
         //
@@ -178,28 +176,41 @@ final class AudioEngine {
 
         handler(samples, frameCount, timeNs)
     }
-    /// 把采集时刻换算成墙钟纳秒。
-    private func captureTimeNs(buffer: AVAudioPCMBuffer, frameCount: Int) -> Int64 {
-        guard let time = buffer.timestamp else {
-            return nowNs()
-        }
-        // `time.sampleTime` 是「启动以来的采样数」。
-        // 用它减去「这一块的起点」得到块尾在设备时间轴上的位置，
-        // 再用当前挂钟时间对齐过去。
-        let secondsAgo = Double(frameCount) / AudioSession.sampleRate
-        let wallClock = time.mHostTime ?? 0
-        guard wallClock != 0 else { return nowNs() }
-
-        // mach 时间基准 → 纳秒
-        let machToNs = 1_000_000_000.0 / 1_000_000_000.0
-        let hostTimeNs = UInt64(machToNs * Double(wallClock))
-
-        // 块尾对应的 mach 时刻 = 块首 + 一块的长度
-        let blockEndNs = hostTimeNs + UInt64(secondsAgo * 1_000_000_000.0)
-        let now = nowNs()
-        // 不能返回未来时间（时钟对齐有误差），夹一下。
-        return Int64(min(blockEndNs, UInt64(now)))
+    /**
+     * 采集时刻（墙钟纳秒）。
+     *
+     * ## 为什么用「样本计数」而不是 `AVAudioTime`
+     *
+     * `AVAudioPCMBuffer` **没有** `timestamp` 属性
+     * （只有 `AVAudioTime` 才有，而 buffer 不带）。
+     *
+     * iOS 也没有 Android 那个 `AudioTimestamp` 的等价物 ——
+     * 输入节点的 `AVAudioTime` 拿不到「这块样本是什么时候被麦克风收到的」。
+     *
+     * 所以用**样本计数**推：
+     * 引擎启动时记一个墙钟锚点，之后每收到一块就按采样率累加。
+     *
+     * ```
+     * 时刻 = 锚点 + 已收样本数 ÷ 采样率
+     * ```
+     *
+     * **相对时间是准的**（相邻样本严格连续），
+     * **绝对时间有个固定偏移**（采集管线本身的延迟，iOS 上量不出来）。
+     *
+     * 对这个 App 来说够用：曲线要的是**相对**的时间轴
+     * （「刚才那 3 秒」），绝对值只用来跟 AI 的往返对照。
+     */
+    private func captureTimeNs(frameCount: Int) -> Int64 {
+        let timeNs = captureAnchorNs + captureSampleIndex * 1_000_000_000 / Int64(AudioSession.sampleRate)
+        captureSampleIndex += Int64(frameCount)
+        return timeNs
     }
+
+    /// 采集起点（墙钟纳秒）。
+    private var captureAnchorNs: Int64 = 0
+
+    /// 已经过的采集样本数。
+    private var captureSampleIndex: Int64 = 0
 
     /// 当前墙钟纳秒。
     static func nowNs() -> Int64 {

@@ -129,7 +129,7 @@ final class MonitorPlayer {
             for i in 0..<count {
                 kotlinArray.set(index: Int32(i), value: samples[i])
             }
-            let processed = noiseGate.process(samples: kotlinArray, count: count)
+            let processed = noiseGate.process(samples: kotlinArray, count: Int32(count))
             let n = Int(processed.size)
             var out = [Float](repeating: 0, count: n)
             for i in 0..<n {

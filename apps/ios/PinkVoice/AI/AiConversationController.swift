@@ -57,7 +57,7 @@ final class AiConversationController: ObservableObject {
     /// 构造。
     init(engine: AudioEngine) {
         self.engine = engine
-        self.state = ChatState(settings: AiSettingsStore(prefs: IosPrefs()).load())
+        self.state = ChatState.initial(settings: AiSettingsStore(prefs: IosPrefs()).load())
 
         // 播放器接到采集引擎上（同一个引擎里，输入输出才不会打架）。
         self.player = RealtimeAudioPlayer(engine: engine.playerEngine)
@@ -216,7 +216,8 @@ extension AiConversationController: QwenRealtimeListener {
             break
 
         case let e as QwenSessionEvent.OutputAudio:
-            player.write(e.bytes)
+            // 服务端下发的是 24 kHz PCM16 小端 —— 转成 Swift 数组再喂播放器。
+            player.write(e.bytes.toSwiftBytes())
 
         case is QwenSessionEvent.OutputAudioDone:
             dispatch(ChatEventSetAiSpeaking(speaking: false))

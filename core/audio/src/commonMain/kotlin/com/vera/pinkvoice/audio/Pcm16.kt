@@ -1,4 +1,4 @@
-package com.vera.pinkvoice.ai.audio
+package com.vera.pinkvoice.audio
 
 /** 16 kHz 浮点 PCM -> 小端 PCM16。百炼实时语音上行要的就是这个格式。 */
 object Pcm16 {

@@ -31,9 +31,9 @@ final class BridgeTests: XCTestCase {
     /// 曲线点数可以设置（会被夹到合法范围）。
     func testCurvePointsAreClamped() {
         let bridge = PitchAnalyzerBridge(captureRate: 48000, analysisRate: 16000)
-        bridge.curvePoints = 5
+        bridge.curvePoints = Int32(5)
         XCTAssertEqual(bridge.curvePoints, 16, "太少的点数应该被抬到下限")
-        bridge.curvePoints = 99999
+        bridge.curvePoints = Int32(99999)
         XCTAssertEqual(bridge.curvePoints, 1024, "太多的点数应该被压到上限")
     }
 
@@ -52,7 +52,12 @@ final class BridgeTests: XCTestCase {
             let end = min(start + chunk, samples.count)
             let piece = Array(samples[start..<end])
             timeNs += Int64(piece.count) * 1_000_000_000 / 11_000
-            bridge.submit(samples: piece, count: piece.count, timeNs: timeNs)
+            // 共享核心要的是 Kotlin 的数组 —— Swift 侧逐个拷过去。
+            let kotlin = KotlinFloatArray(size: Int32(piece.count))
+            for i in 0..<piece.count {
+                kotlin.set(index: Int32(i), value: piece[i])
+            }
+            bridge.submit(samples: kotlin, count: Int32(piece.count), timeNs: timeNs)
         }
 
         let hz = bridge.currentHz()
@@ -70,7 +75,12 @@ final class BridgeTests: XCTestCase {
             let end = min(start + chunk, samples.count)
             let piece = Array(samples[start..<end])
             timeNs += Int64(piece.count) * 1_000_000_000 / 11_000
-            bridge.submit(samples: piece, count: piece.count, timeNs: timeNs)
+            // 共享核心要的是 Kotlin 的数组 —— Swift 侧逐个拷过去。
+            let kotlin = KotlinFloatArray(size: Int32(piece.count))
+            for i in 0..<piece.count {
+                kotlin.set(index: Int32(i), value: piece[i])
+            }
+            bridge.submit(samples: kotlin, count: Int32(piece.count), timeNs: timeNs)
         }
 
         let note = bridge.currentNoteName()
@@ -90,15 +100,26 @@ final class BridgeTests: XCTestCase {
             let end = min(start + chunk, samples.count)
             let piece = Array(samples[start..<end])
             timeNs += Int64(piece.count) * 1_000_000_000 / 11_000
-            bridge.submit(samples: piece, count: piece.count, timeNs: timeNs)
+            // 共享核心要的是 Kotlin 的数组 —— Swift 侧逐个拷过去。
+            let kotlin = KotlinFloatArray(size: Int32(piece.count))
+            for i in 0..<piece.count {
+                kotlin.set(index: Int32(i), value: piece[i])
+            }
+            bridge.submit(samples: kotlin, count: Int32(piece.count), timeNs: timeNs)
         }
 
-        var count = 0
-        var lastHz: Double = 0
-        bridge.readCurve { _, hz, _, _ in
-            count += 1
-            lastHz = hz
+        final class Collector: PitchAnalyzerBridgeCurveListener {
+            var count = 0
+            var lastHz: Double = 0
+            func onPoint(timeNs: Int64, hz: Double, clarity: Double, rms: Double) {
+                count += 1
+                lastHz = hz
+            }
         }
+        let collector = Collector()
+        bridge.readCurve(listener: collector)
+        let count = collector.count
+        let lastHz = collector.lastHz
         XCTAssertGreaterThan(count, 0, "曲线回调应该至少拿到一个点")
         XCTAssertGreaterThan(lastHz, 100.0, "最后的点应该是有效音高")
     }

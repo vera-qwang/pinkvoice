@@ -183,7 +183,16 @@ struct ReadoutCard<Content: View>: View {
                 Text(value)
                     .font(.system(size: 34, weight: .semibold, design: .rounded))
                     .foregroundStyle(palette.primaryText)
+                    // 数字滚动动画（iOS 16+）。
+                    //
+                    // 用 `#if os(iOS)` 包起来有两个理由：
+                    // 1. 这个 API macOS 12 没有 —— 而本地类型检查用的是 macOS SDK，
+                    //    不包起来就**整个模块编译不过**，后面的文件都查不到；
+                    // 2. `#if` 的假分支**不做类型检查** —— 所以这段在 iOS 上
+                    //    仍然是会被检查的（CI 的 xcodebuild build 会验）。
+                    #if os(iOS)
                     .contentTransition(.numericText())
+                    #endif
 
                 if let subtitle {
                     Text(subtitle)

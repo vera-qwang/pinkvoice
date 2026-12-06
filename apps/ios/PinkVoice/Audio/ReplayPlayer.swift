@@ -86,7 +86,7 @@ final class ReplayPlayer {
         for i in 0..<n {
             kotlinArray.set(index: Int32(i), value: samples[i])
         }
-        bridge.record(samples: kotlinArray, count: n)
+        bridge.record(samples: kotlinArray, count: Int32(n))
     }
 
     /// 录音用的 Kotlin 数组（复用，容量只增不减）。
@@ -111,7 +111,7 @@ final class ReplayPlayer {
         defer { lock.unlock() }
 
         guard !isPlaying else { return false }
-        let size = bridge.beginReplay(seconds: seconds)
+        let size = bridge.beginReplay(seconds: Int32(seconds))
         guard size > 0 else { return false }
 
         if pcmBuffer == nil {

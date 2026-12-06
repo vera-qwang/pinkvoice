@@ -60,20 +60,30 @@ def main() -> int:
         return 0
 
     if cmd == 'commit':
-        # 支持 `-m "消息"`
+        # 支持 `-m "消息"` 和 `-F <文件>`
+        #
+        # **优先用 -F**：消息里有反引号（Kotlin 的函数名）时，
+        # 走 shell 会被当成命令替换，把消息啃掉一块。
         message = ''
         if args and args[0] == '-m':
             message = args[1]
+        elif args and args[0] == '-F':
+            message = pathlib.Path(args[1]).read_text(encoding='utf-8')
         elif args:
             message = args[0]
         if not message:
-            print('需要提交信息：-m "消息"', file=sys.stderr)
+            print('需要提交信息：-m "消息" 或 -F <文件>', file=sys.stderr)
             return 1
+        author = b'PinkVoice Dev <dev@pinkvoice.local>'
+        kwargs = {}
+        if '--amend' in args:
+            kwargs['amend'] = True
         porcelain.commit(
             repo,
             message=message.encode('utf-8'),
-            author=b'PinkVoice Dev <dev@pinkvoice.local>',
-            committer=b'PinkVoice Dev <dev@pinkvoice.local>',
+            author=author,
+            committer=author,
+            **kwargs,
         )
         print('已提交')
         return 0

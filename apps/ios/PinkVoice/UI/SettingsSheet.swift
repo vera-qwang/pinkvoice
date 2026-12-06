@@ -25,8 +25,25 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        // `NavigationStack` 是 iOS 16+；macOS 12 只有老的 `NavigationView`。
+        //
+        // 分成两个分支是为了让**本地类型检查**能跑通（用的是 macOS SDK）——
+        // 而 `#if` 的假分支不做类型检查，所以 iOS 那边
+        // 由 CI 的 xcodebuild build 照常验。
+        #if os(iOS)
         NavigationStack {
-            Form {
+            formContent
+        }
+        #else
+        NavigationView {
+            formContent
+        }
+        #endif
+    }
+
+    /// 表单本体（两种导航容器里都一样）。
+    private var formContent: some View {
+        Form {
                 // ---- 外观 ----
                 Section("外观") {
                     Picker("主题", selection: $model.themeMode) {
@@ -87,11 +104,15 @@ struct SettingsSheet: View {
                     Toggle("AI 语音对话", isOn: $model.aiEnabled)
                     if model.aiEnabled {
                         TextField("业务空间 ID", text: $model.aiWorkspaceId)
+                            #if os(iOS)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            #endif
                         SecureField("API Key", text: $model.aiApiKey)
+                            #if os(iOS)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            #endif
                         Picker("音色", selection: $model.aiVoice) {
                             ForEach(model.aiVoices, id: \.id) { voice in
                                 Text(voice.label).tag(voice.id)
@@ -123,12 +144,14 @@ struct SettingsSheet: View {
                 }
             }
             .navigationTitle("设置")
+            // `navigationBarTitleDisplayMode` 是 iOS 专有的（macOS 没有）。
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
             }
-        }
     }
 }

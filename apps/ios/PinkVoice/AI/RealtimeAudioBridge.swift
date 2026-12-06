@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import PinkVoiceAI
 import PinkVoiceCore
 
 /// 实时语音的音频发送器（上行）。
@@ -63,15 +62,20 @@ final class RealtimeAudioSender {
      * @param samples 分析域样本（**复用同一个缓冲** —— 这里立刻转走）
      * @param count 有效样本数
      */
-    func feed(samples: KotlinFloatArray, count: Int) {
+    func feed(samples: KFloatArray, count: Int) {
         guard isRunning, count > 0 else { return }
 
         // 转成 PCM16（共享实现，两端参数一致）。
-        let kotlin = KotlinFloatArray(size: Int32(count))
+        let kotlin = KFloatArray(size: Int32(count))
         for i in 0..<count {
             kotlin.set(index: Int32(i), value: samples.get(index: Int32(i)))
         }
-        let pcm = Pcm16.shared.fromFloats(samples: kotlin, count: count, gain: inputGain)
+        // Kotlin 的 Int 在 Swift 侧是 Int32 —— 这里要显式转。
+        let pcm = Pcm16.shared.fromFloats(
+            samples: kotlin,
+            count: Int32(count),
+            gain: inputGain
+        )
 
         // Kotlin 的 ByteArray → Swift 的 [UInt8]。
         var bytes = [UInt8](repeating: 0, count: Int(pcm.size))

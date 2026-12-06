@@ -4,7 +4,7 @@ import PinkVoiceCore
 /// 回放与降噪门面的冒烟测试。
 ///
 /// 和 `BridgeTests` 一样：测的是**互操作层**，不是算法。
-/// 算法的正确性由共享核心里那些用例负责（195 个，JVM + iOS 都跑）。
+/// 算法的正确性由共享核心里那些用例负责（285 个，JVM + iOS 都跑）。
 final class ReplayBridgeTests: XCTestCase {
 
     /// 回放：录进去的东西能读回来。
@@ -22,12 +22,12 @@ final class ReplayBridgeTests: XCTestCase {
         for i in 0..<n {
             kotlin.set(index: Int32(i), value: samples[i])
         }
-        bridge.record(samples: kotlin, count: n)
+        bridge.record(samples: kotlin, count: Int32(n))
 
         XCTAssertGreaterThan(bridge.recordedBytes(), 0, "应该录到东西")
 
         // 开始回放。
-        let size = bridge.beginReplay(seconds: 1)
+        let size = bridge.beginReplay(seconds: Int32(1))
         XCTAssertGreaterThan(size, 0, "应该能取到快照")
 
         // 读回来。
@@ -38,8 +38,8 @@ final class ReplayBridgeTests: XCTestCase {
     /// 没录过东西时不能回放。
     func testReplayWithoutRecordingFails() {
         let bridge = ReplayBridge()
-        XCTAssertEqual(bridge.beginReplay(seconds: 10), 0)
-        XCTAssertTrue(bridge.readReplaySamples().isEmpty)
+        XCTAssertEqual(bridge.beginReplay(seconds: Int32(10)), 0)
+        XCTAssertEqual(Int(bridge.readReplaySamples().size), 0)
     }
 
     /// 降噪强度为 0 时**完全透明**（原样返回）。
@@ -51,7 +51,7 @@ final class ReplayBridgeTests: XCTestCase {
         for i in 0..<100 {
             kotlin.set(index: Int32(i), value: samples[i])
         }
-        let out = gate.process(samples: kotlin, count: 100)
+        let out = gate.process(samples: kotlin, count: Int32(100))
         XCTAssertEqual(Int(out.size), 100)
         for i in 0..<100 {
             XCTAssertEqual(out.get(index: Int32(i)), 0.5, accuracy: 0.0001, "强度 0 时不该改动样本")
@@ -67,7 +67,7 @@ final class ReplayBridgeTests: XCTestCase {
         for i in 0..<100 {
             kotlin.set(index: Int32(i), value: samples[i])
         }
-        let out = gate.process(samples: kotlin, count: 100)
+        let out = gate.process(samples: kotlin, count: Int32(100))
         XCTAssertGreaterThan(Int(out.size), 0)
         for i in 0..<Int(out.size) {
             XCTAssertEqual(out.get(index: Int32(i)), 0.0, accuracy: 0.0001)

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// App 入口。
 @main

@@ -1,0 +1,34 @@
+import Foundation
+import PinkVoiceCore
+
+/// 分析用的 Kotlin 数组缓冲（复用，容量只增不减）。
+///
+/// ## 为什么单独一个类型
+///
+/// 它在**音频线程**上用（采集回调里），不是 UI 状态。
+///
+/// 而 `PinkVoiceModel` 是 `@MainActor` 隔离的 —— 在音频线程上调它的方法
+/// 编译就报「call to main actor-isolated instance method in a nonisolated context」。
+///
+/// Swift 5.10 又不允许给存储属性加 `nonisolated`（Swift 6 才有
+/// `nonisolated(unsafe)`）—— 所以把这个**跟 @MainActor 无关**的
+/// 小状态挪到独立类型里，就不用跟隔离机制较劲了。
+///
+/// ## 线程安全
+///
+/// 只在**采集回调**（音频线程）里用，没有别的线程碰它 —— 所以不需要加锁。
+final class AnalyzerInputBuffer {
+
+    /// 复用的数组。
+    private var array: KFloatArray?
+
+    /// 拿到（必要时扩容）一个够大的数组。
+    func buffer(count: Int) -> KFloatArray {
+        if let existing = array, Int(existing.size) >= count {
+            return existing
+        }
+        let created = KFloatArray(size: Int32(count))
+        array = created
+        return created
+    }
+}

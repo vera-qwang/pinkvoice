@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""对 iOS 的 Swift 代码做**类型检查**（不链接）。
+
+## 为什么要有这个
+
+iOS 端最危险的一类错误是「**Swift 调 Kotlin 的 API 调错了**」：
+
+- 方法名写错；
+- 参数标签写错（Kotlin 的重载在 Swift 侧是不同标签的同名方法）；
+- `Int` 与 `Int32` 搞混（Kotlin 的 `Int` 在 Swift 侧是 `Int32`）；
+- 两个 framework 都导出同名类型（`KotlinFloatArray`）→ 歧义。
+
+这些**只有真正编译一次**才会暴露。而「真正编译一次」需要完整 Xcode
+（链接 framework 要用 `xcodebuild`）。
+
+这个脚本用 `swiftc -typecheck` 做**纯类型检查**：
+不需要链接、不需要完整 Xcode，只需要 Kotlin 生成的头文件。
+
+## 它怎么绕过「没有 iOS SDK」
+
+本机的 SDK 是 **macOS** 的（Command Line Tools 里只有 MacOSX.sdk），
+所以有两处过不去：
+
+1. **`import UIKit`** —— macOS 没有。
+   → 给一个**只声明用到的 API** 的桩模块（`Tools/TypeCheckStubs/UIKit.swift`）。
+   桩不进 Xcode 工程。
+2. **`AVAudioSession` 在 macOS 上标了 unavailable**。
+   → 编译时加 `-Xfrontend -disable-availability-checking`。
+
+还有一类是**真的缺**（macOS 12.1 的 SDK 里没有 iOS 16+ 的 API），
+比如 `NavigationStack`、`contentTransition`。
+这些列在下面的 `IOS_ONLY` 里 —— 命中就当��是「预期的」，
+不算失败，但会**列出来**（让人知道哪些没验到）。
+
+## 用法
+
+    python3 tools/typecheck_ios_swift.py
+
+需要先有 Kotlin 生成的头文件：
+
+    ./gradlew :core:audio:linkDebugFrameworkIosSimulatorArm64 \\
+              :core:ai:linkDebugFrameworkIosSimulatorArm64
+
+（没有完整 Xcode 时这个任务会失败，但**头文件已经生成好了**。）
+
+找不到 swiftc 就直接跳过（退出码 0）——
+CI 的 macos runner 有完整 Xcode，`xcodebuild` 会做真正的检查。
+"""
+
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+# ---------------------------------------------------------------- iOS 专有 API
+#
+# 这些在 iOS 16/17 上有，macOS 12.1 的 SDK 里没有 ——
+# 所以本地类型检查会报「找不到」，但**在 iOS 上是好的**。
+#
+# 列出它们，是为了让人知道「哪些没验到」，而不是默默跳过。
+# 需要用**桩**替换的文件（真文件用到了 macOS 上不可用的 API）。
+#
+# 键是真文件的路径片段，值是要用的桩。
+STUB_SWAPS = {
+    'PinkVoice/Audio/AudioSession.swift': 'AudioSessionStub.swift',
+}
+
+IOS_ONLY = [
+    'NavigationStack',        # iOS 16+
+    'contentTransition',       # iOS 16+
+    'numericText',             # iOS 16+
+    'scrollContentBackground',  # iOS 16+
+    'presentationDetents',     # iOS 16+
+    'symbolEffect',            # iOS 17+
+    'onChange(of:initial:_:)',  # iOS 17+
+]
+
+def declared_names(text: str) -> set[str]:
+    """抽出 Swift 源码里「公开 API」的标识符集合（用来核对桩有没有过期）。"""
+    names: set[str] = set()
+    patterns = [
+        # 静态成员：类型层面的 API
+        r'^\s*static\s+(?:let|var|func)\s+(\w+)',
+        # 方法（顶层或成员方法都行）
+        r'^\s*(?:public\s+|internal\s+|private\s+|fileprivate\s+)?func\s+(\w+)\s*\(',
+        # 枚举项
+        r'^\s*case\s+(\w+)',
+        # **顶层**的 let/var（缩进的���局部变量不算 API）
+        r'^(?:public\s+|internal\s+)?(?:let|var)\s+(\w+)\s*:',
+    ]
+    for pat in patterns:
+        for m in re.finditer(pat, text, re.M):
+            names.add(m.group(1))
+    return names
+
+
+def check_stub_drift(stubs_dir: pathlib.Path, ios_dir: pathlib.Path) -> list[str]:
+    """核对桩和真文件的公开 API 是否一致。
+
+    桩是为了本地类型检查临时顶替真文件的 ——
+    如果真文件加了 API 而桩没跟上，本地检查就会**骗人**
+    （「类型检查通过」但真文件其实用了一个不存在的方法）。
+
+    所以这里比对两边的标识符集合。
+    """
+    problems: list[str] = []
+
+    # XCTest 桩：测试里用到的每个 XCT* 函数，桩里都得有。
+    stub = stubs_dir / 'XCTestStub.swift'
+    tests_dir = ios_dir / 'PinkVoiceTests'
+    if stub.exists() and tests_dir.exists():
+        stub_names = set(re.findall(r'\bfunc\s+(XCT\w+)', stub.read_text(encoding='utf-8')))
+        used: set[str] = set()
+        for t in tests_dir.rglob('*.swift'):
+            # 只看**调用**（XCTAssert… 那种），不看类型名（XCTestCase）
+            used |= set(re.findall(r'\b(XCTAssert\w+|XCTFail|XCTUnwrap)', t.read_text(encoding='utf-8')))
+        missing = sorted(used - stub_names)
+        if missing:
+            problems.append(
+                f'测试里用到但桩里没有的断言：{", ".join(missing)}\n'
+                f'    → 更新 XCTestStub.swift（否则本地类型检查会骗人）'
+            )
+
+    for real_rel, stub_name in STUB_SWAPS.items():
+        real = ios_dir / real_rel
+        stub = stubs_dir / stub_name
+        if not real.exists() or not stub.exists():
+            continue
+        real_names = declared_names(real.read_text(encoding='utf-8'))
+        stub_names = declared_names(stub.read_text(encoding='utf-8'))
+        missing = sorted(real_names - stub_names)
+        if missing:
+            problems.append(
+                f'{real_rel} 的这些 API 桩里没有：{", ".join(missing)}\n'
+                f'    → 更新 {stub.name}（否则本地类型检查会骗人）'
+            )
+    return problems
+
+
+# ---------------------------------------------------------------- 工具链定位
+
+SWIFT_CANDIDATES = [
+    os.environ.get('SWIFTC', ''),
+    '/usr/bin/swiftc',
+    '/tmp/swift-toolchain/usr/bin/swiftc',
+    str(pathlib.Path.home() / 'Library/Developer/Toolchains/swift-latest.xctoolchain/usr/bin/swiftc'),
+]
+
+SDK_CANDIDATES = [
+    '/Library/Developer/CommandLineTools/SDKs/MacOSX12.1.sdk',
+    '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',
+]
+
+
+def swiftc_works(path: str) -> bool:
+    """这个 swiftc 真的能用吗？
+
+    ## 为什么必须验
+
+    macOS 的 `/usr/bin/swiftc` 只是个 **shim** —— 它通过 `xcrun` 找真正的编译器。
+    工具链没了的时候，shim 还在，但它**跑不起来**（报 "No developer tools were found"）。
+
+    如果不验，`subprocess` 会返回非零退出码、stderr 里是 xcrun 的抱怨 ——
+    而我的错误过滤只看 "error:" 那几行，于是**什么错误都没匹配到**，
+    工具就会报「类型检查通过」。
+
+    **这就是假绿。** 本项目已经吃过一次亏（`flushStreamingRaceTest`），
+    所以这里老老实实验一遍。
+    """
+    try:
+        r = subprocess.run(
+            [path, '--version'],
+            capture_output=True, text=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if r.returncode != 0:
+        return False
+    return 'Swift version' in (r.stdout + r.stderr)
+
+
+def find_swiftc() -> str | None:
+    candidates = [c for c in SWIFT_CANDIDATES if c and pathlib.Path(c).exists()]
+    which = shutil.which('swiftc')
+    if which:
+        candidates.append(which)
+    for c in candidates:
+        if swiftc_works(c):
+            return c
+    return None
+
+
+def find_sdk() -> str | None:
+    for c in SDK_CANDIDATES:
+        if pathlib.Path(c).exists():
+            return c
+    # xcrun --show-sdk-path
+    try:
+        out = subprocess.run(
+            ['xcrun', '--show-sdk-path'],
+            capture_output=True, text=True, timeout=30,
+        )
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+# ---------------------------------------------------------------- 主流程
+
+def main() -> int:
+    root = pathlib.Path(__file__).resolve().parent.parent
+    ios_dir = root / 'apps' / 'ios'
+
+    swiftc = find_swiftc()
+    if not swiftc:
+        print('找不到 swiftc —— 跳过类型检查')
+        print('（CI 的 macos runner 有完整 Xcode，xcodebuild 会做真正的检查）')
+        return 0
+
+    sdk = find_sdk()
+    if not sdk:
+        print('找不到 SDK —— 跳过类型检查')
+        return 0
+
+    # Kotlin 生成的头文件
+    fw_dirs = []
+    for module in ('audio', 'ai'):
+        d = (
+            root / 'core' / module / 'build' / 'bin' / 'iosSimulatorArm64'
+            / 'debugFramework'
+        )
+        if not d.exists():
+            print(f'找不到 {d}')
+            print('先跑：')
+            print('  ./gradlew :core:audio:linkDebugFrameworkIosSimulatorArm64 '
+                  ':core:ai:linkDebugFrameworkIosSimulatorArm64')
+            print('（没有完整 Xcode 时这个任务会失败，但**头文件已经生成好了**）')
+            return 2
+        fw_dirs.append(str(d))
+
+    cache = root / '.build-cache' / 'swift'
+    stubs = root / '.build-cache' / 'stubs'
+    cache.mkdir(parents=True, exist_ok=True)
+    stubs.mkdir(parents=True, exist_ok=True)
+
+    # UIKit 桩（只在 SDK 里没有 UIKit 时才需要）
+    stub_module = stubs / 'UIKit.swiftmodule'
+    sdk_has_uikit = any(
+        (pathlib.Path(sdk) / 'System' / 'iOSSupport').exists()
+        or 'iPhone' in sdk
+        or 'iOS' in sdk
+        for _ in [0]
+    )
+    # AVAudioApplication 的桩：它在一个**别的文件**里（PinkVoiceModel），
+    # 不能整文件替换 —— 所以直接把桩的源文件加进编译单元。
+    extra_sources: list[pathlib.Path] = []
+    av_stub = ios_dir / 'Tools' / 'TypeCheckStubs' / 'AVAudioApplicationStub.swift'
+    if av_stub.exists():
+        extra_sources.append(av_stub)
+
+    # 桩模块：UIKit（macOS 没有）、XCTest（不在 SDK 里）
+    for module_name, stub_file in (
+        ('UIKit', 'UIKit.swift'),
+        ('XCTest', 'XCTestStub.swift'),
+    ):
+        mod = stubs / f'{module_name}.swiftmodule'
+        stub_src = ios_dir / 'Tools' / 'TypeCheckStubs' / stub_file
+        if not stub_src.exists():
+            continue
+        # 桩改了要**重建** —— 不然模块缓存里还是旧的，
+        # 工具就会拿旧桩去检查，骗人。
+        if mod.exists() and mod.stat().st_mtime >= stub_src.stat().st_mtime:
+            continue
+        if mod.exists():
+            for f in stubs.glob(f'{module_name}.*'):
+                f.unlink()
+        cmd = [
+            swiftc, '-emit-module', '-module-name', module_name,
+            '-sdk', sdk,
+            '-emit-module-path', str(mod),
+            str(stub_src),
+            '-module-cache-path', str(cache),
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f'{module_name} 桩编译失败：')
+            print(r.stderr[:2000])
+            return 2
+
+    # 桩有没有过期？
+    drift = check_stub_drift(ios_dir / 'Tools' / 'TypeCheckStubs', ios_dir)
+    if drift:
+        print('桩和真文件的 API 对不上：')
+        for d in drift:
+            print('  ', d)
+        return 1
+
+    # 组装要检查的文件：用桩替换掉用不了 macOS API 的真文件。
+    sources: list[pathlib.Path] = []
+    stub_dir = ios_dir / 'Tools' / 'TypeCheckStubs'
+    for src in sorted((ios_dir / 'PinkVoice').rglob('*.swift')):
+        rel = src.relative_to(ios_dir).as_posix()
+        stub_name = STUB_SWAPS.get(rel)
+        if stub_name:
+            stub_src = stub_dir / stub_name
+            if not stub_src.exists():
+                print(f'找不到桩：{stub_src}')
+                return 2
+            sources.append(stub_src)
+            print(f'用桩替换：{rel} → {stub_name}')
+        else:
+            sources.append(src)
+
+    # 测试也要检查 —— 它们直接调 Kotlin 的 API，
+    # 是最容易调错的地方。
+    test_sources = sorted((ios_dir / 'PinkVoiceTests').rglob('*.swift'))
+    sources += test_sources
+    sources += extra_sources
+
+    if not sources:
+        print(f'{ios_dir / "PinkVoice"} 下没有 Swift 源文件')
+        return 2
+
+    cmd = [
+        swiftc, '-typecheck',
+        '-sdk', sdk,
+        # AVAudioSession 在 macOS 上标了 unavailable ——
+        # 本地检查只是要「看见」这个 API，不是要真的跑。
+        '-Xfrontend', '-disable-availability-checking',
+        '-module-cache-path', str(cache),
+    ]
+    if stub_module.exists():
+        cmd += ['-I', str(stubs)]
+    cmd += ['-F', fw_dirs[0]]
+    if len(fw_dirs) > 1:
+        cmd += ['-F', fw_dirs[1]]
+    cmd += [str(s) for s in sources]
+
+    print(f'用 {swiftc}（SDK：{sdk}）')
+    print(f'检查 {len(sources)} 个 Swift 文件\n')
+
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    out = r.stdout + r.stderr
+
+    errors = [
+        line for line in out.split('\n')
+        if ': error:' in line
+    ]
+    # 「error: fatalError」是编译器在前面有错时的收尾，不是真错误
+    errors = [e for e in errors if 'fatalError' not in e]
+
+    # **退出码也要看** —— 编译器可能因为别的原因失败（找不到模块、
+    # 工具链坏了），而那时候 stderr 里可能一行 "error:" 都没有。
+    # 只看错误行就会漏掉这种情况，报一个「通过」的假绿。
+    if r.returncode != 0 and not errors:
+        print('编译器退出码非零，但没匹配到错误行 —— 原样输出：')
+        print(out[:4000])
+        return 1
+
+    real = []
+    skipped = []
+    for e in errors:
+        if any(api in e for api in IOS_ONLY):
+            skipped.append(e)
+        else:
+            real.append(e)
+
+    if skipped:
+        print(f'—— 以下 {len(skipped)} 处是 iOS 专有 API（macOS SDK 里没有），跳过 ——')
+        for e in skipped:
+            print('  ', e.strip())
+        print()
+
+    if real:
+        print(f'—— {len(real)} 处真错误 ——')
+        for e in real:
+            print('  ', e.strip())
+        return 1
+
+    print('Swift 侧类型检查通过')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
