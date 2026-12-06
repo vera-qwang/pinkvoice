@@ -71,7 +71,14 @@ class FlushStreamingRaceTest {
      * 如果 `process()` 真的持着锁，它就**拿不到锁**（会被挡住）；
      * 如果没锁，它会立刻完成。
      *
-     * 这也是**确定性**的 —— 不靠撞竞态窗口。
+     * ## 关键：读标志的时机
+     *
+     * 必须**在 `beforeCompaction` 回调里**读 —— 那时 `process()` 还持着锁。
+     * 如果等到 `process()` 返回之后再读，锁**已经释放**了，
+     * 那个线程随时可能完成，断言就变成随机的（会偶发红）。
+     *
+     * 这个坑踩过一次：第一次写成「process() 返回后读」，
+     * 平时绿、强制重跑就红 —— 典型的假绿测试。
      */
     @Test
     fun processHoldsTheLockForTheWholeCall() {
@@ -80,6 +87,8 @@ class FlushStreamingRaceTest {
         // 另一个线程完成 flush 时置 true。
         // 用 AtomicBoolean：跨线程可见性不能靠「恰好读到」。
         val flushed = java.util.concurrent.atomic.AtomicBoolean(false)
+        // 在**锁还持有的时候**采样到的值。
+        val flushedWhileLocked = java.util.concurrent.atomic.AtomicBoolean(true)
 
         q.beforeCompaction = {
             val t = Thread {
@@ -90,6 +99,8 @@ class FlushStreamingRaceTest {
             t.start()
             // 给它时间去拿锁。锁被 process() 持着 → 它拿不到 → done 不会计数。
             done.await(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+            // 此刻 process() 还持着锁 —— 在这里采样才是对的。
+            flushedWhileLocked.set(flushed.get())
         }
         q.process(signal(4096), 4096)
         q.beforeCompaction = null
@@ -97,7 +108,7 @@ class FlushStreamingRaceTest {
         assertTrue(
             "process() 期间必须持有分析器的锁（和 flushStreaming 同一把）" +
                 "—— 另一个线程不该在 process() 还没走完时就把缓冲清掉",
-            !flushed.get(),
+            !flushedWhileLocked.get(),
         )
         // 出了 process() 之后，锁释放，另一个线程应该能完成。
         assertTrue(

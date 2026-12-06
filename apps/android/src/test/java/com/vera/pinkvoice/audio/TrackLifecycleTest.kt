@@ -80,7 +80,7 @@ class TrackLifecycleTest {
         val t = liveThread(latch)
         try {
             assertNotNull("第一个线程应该能开", lc.tryAcquire())
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
             assertTrue("引擎应该认为有活线程", lc.hasLiveThread)
 
             assertNull("不能开第二个线程", lc.tryAcquire())
@@ -104,7 +104,7 @@ class TrackLifecycleTest {
         val t = liveThread(latch)
         try {
             lc.tryAcquire()
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
 
             // 请求退出 —— 线程还没退
             lc.requestExit()
@@ -130,7 +130,7 @@ class TrackLifecycleTest {
         val t = liveThread(latch)
         try {
             lc.tryAcquire()
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
 
             lc.requestExit()
             assertFalse(lc.onThreadExited())
@@ -190,7 +190,7 @@ class TrackLifecycleTest {
         val t = liveThread(latch)
         try {
             val first = lc.tryAcquire()!!
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
 
             // 让第一个线程退出
             lc.requestExit()
@@ -221,7 +221,7 @@ class TrackLifecycleTest {
         val t = liveThread(latch)
         try {
             lc.tryAcquire()
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
 
             // 模拟 join 超时：线程还活着
             lc.joinCurrent(50)
@@ -255,7 +255,7 @@ class TrackLifecycleTest {
         val t = liveThread(latch)
         try {
             lc.tryAcquire()
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
             // 拿不到许可 → 上层必须能知道「现在没有真的在返听」
             assertNull("拿不到许可", lc.tryAcquire())
         } finally {

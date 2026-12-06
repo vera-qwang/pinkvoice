@@ -43,7 +43,7 @@ class MonitorLifecycleTest {
         val t = liveThread(latch)
         try {
             assertNotNull("第一次应该拿到许可", lc.tryAcquire())
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
             assertTrue("有活线程", lc.hasLiveThread)
 
             assertNull("不能开第二个线程", lc.tryAcquire())
@@ -61,7 +61,7 @@ class MonitorLifecycleTest {
         val t = liveThread(latch)
         try {
             lc.tryAcquire()
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
 
             // 请求退出 —— 但线程还没退
             lc.requestExit()
@@ -83,7 +83,7 @@ class MonitorLifecycleTest {
         val latch = CountDownLatch(1)
         val t = liveThread(latch)
         lc.tryAcquire()
-        lc.attach(t)
+        lc.attach(ThreadWorkerHandle(t))
 
         // 线程还没退 → 不能开新的
         lc.requestExit()
@@ -106,7 +106,7 @@ class MonitorLifecycleTest {
         val latch = CountDownLatch(1)
         val t = liveThread(latch)
         lc.tryAcquire()
-        lc.attach(t)
+        lc.attach(ThreadWorkerHandle(t))
         latch.countDown()
         t.join(2000)
 
@@ -148,7 +148,7 @@ class MonitorLifecycleTest {
         val lc = MonitorLifecycle()
         val t = Thread { }.apply { start(); join(2000) }
         lc.tryAcquire()
-        lc.attach(t)
+        lc.attach(ThreadWorkerHandle(t))
         assertFalse("线程确实死了", t.isAlive)
         assertNotNull("线程死了就该能开新的", lc.tryAcquire())
     }
@@ -162,7 +162,7 @@ class MonitorLifecycleTest {
         val t = liveThread(latch)
         try {
             val first = lc.tryAcquire()!!
-            lc.attach(t)
+            lc.attach(ThreadWorkerHandle(t))
 
             // 让第一个线程退出
             lc.requestExit()

@@ -1215,7 +1215,7 @@ class VoiceEngine(
         val t = Thread({ monitorLoop(track, session) }, "voice-monitor")
         // 先登记再启动 —— 登记和启动之间的窗口里，
         // 状态机看到的是「有活线程」（保守但安全）。
-        monitorLifecycle.attach(t)
+        monitorLifecycle.attach(ThreadWorkerHandle(t))
         t.priority = Thread.MAX_PRIORITY
         t.start()
     }

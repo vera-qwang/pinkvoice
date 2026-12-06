@@ -1,6 +1,6 @@
 package com.vera.pinkvoice.audio
 
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.Volatile
 
 /**
  * 返听线程的生命周期状态机。
@@ -29,6 +29,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 那种测试只能证明「源码里出现过某个字符串」，
  * 任何重构都会让它误报，而它**完全不能证明线程安全**。
  * 这里的三条不变量都能被单元测试**直接执行**出来。
+ *
+ * ## 跨平台
+ *
+ * 「线程还活着吗」「等它结束」这两个问题，Android 是 `Thread` 的
+ * `isAlive()` / `join()`，iOS 是 `DispatchQueue` 任务 + 退出标志 ——
+ * 没有共同类型。所以由 [WorkerHandle] 提供，
+ * 而**状态机本身**（以及它的单测）留在共享核心里，两端共用。
  */
 class MonitorLifecycle {
 
@@ -46,7 +53,7 @@ class MonitorLifecycle {
      * 每个线程一份标志，"让这个线程退出"就只影响这个线程。
      */
     class Session {
-        /** 让**本线程**退出的标志。写线程立刻能读到，所以是 @Volatile。 */
+        /** 让**本线程**退出的标志。写线程立刻能读到，所以是 volatile。 */
         @Volatile
         var shouldExit = false
     }
@@ -57,14 +64,22 @@ class MonitorLifecycle {
      * null = 许可已经拿到、但线程还没创建（这个窗口里也**不能**开第二个）。
      */
     @Volatile
-    private var thread: Thread? = null
+    private var worker: WorkerHandle? = null
 
     /** 当前会话（每个线程一份退出标志）。 */
     @Volatile
     private var session: Session? = null
 
-    /** 许可已被占用（有一个线程或一次待启动）。 */
-    private val acquired = AtomicBoolean(false)
+    /**
+     * 许可已被占用（有一个线程或一次待启动）。
+     *
+     * 用 volatile 而不是 `AtomicBoolean`：commonMain 里
+     * `kotlin.concurrent.atomics` 是实验性的，而这里只需要一个
+     * 「volatile 读 + 锁内写」的布尔标志 —— 和原来 `AtomicBoolean` 的
+     * 可见性语义一致。
+     */
+    @Volatile
+    private var acquired = false
 
     /** 已经请求退出（线程可能还没退）。 */
     @Volatile
@@ -80,47 +95,34 @@ class MonitorLifecycle {
      * 那个窗口里开第二个线程同样会出事。
      */
     val hasLiveThread: Boolean
-        get() = acquired.get() && (thread?.let { isAlive(it) } ?: true)
+        get() = acquired && (worker?.let { it.isAlive() } ?: true)
 
     /** 是否已经请求过退出（但线程可能还没退）。 */
     val exitRequested: Boolean get() = exitFlag
-
-    /**
-     * 线程是不是真的还活着。
-     *
-     * 不能直接用 `Thread.isAlive`：它在**还没 start** 时也是 false，
-     * 而「刚创建、还没 start」的线程同样不能被第二个线程替代。
-     * 所以看状态：`NEW`（没启动）和 `TERMINATED`（已退出）都不算活着。
-     */
-    private fun isAlive(t: Thread): Boolean {
-        val st = t.state
-        return st != Thread.State.NEW && st != Thread.State.TERMINATED
-    }
 
     /**
      * 拿到启动许可 + 一个**新的会话**。
      *
      * @return 新会话；**null 表示拒绝**（已经有活线程了）。
      */
-    @Synchronized
-    fun tryAcquire(): Session? {
-        if (acquired.get()) {
+    fun tryAcquire(): Session? = lock.withLock {
+        if (acquired) {
             // 许可已经被占着。只有「线程确实死了」才能重新拿。
             //
-            // 线程为 null = 许可拿到了但线程还没创建 ——
+            // worker 为 null = 许可拿到了但线程还没创建 ——
             // 这个窗口里也**不能**再拿一次（否则会开出第二个线程）。
-            val t = thread
-            if (t == null || isAlive(t)) return null
-            acquired.set(false)
-            thread = null
+            val w = worker
+            if (w == null || w.isAlive()) return@withLock null
+            acquired = false
+            worker = null
         }
-        acquired.set(true)
+        acquired = true
         exitFlag = false
         // **每个线程一份**退出标志 —— 新会话的标志一定是干净的，
         // 不会把上一个线程的「退出请求」继承过来。
         val s = Session()
         session = s
-        return s
+        s
     }
 
     /**
@@ -129,9 +131,8 @@ class MonitorLifecycle {
      * 必须在**创建之后立刻**调用 —— 在 [tryAcquire] 和登记之间的窗口里，
      * 线程还不存在，[hasLiveThread] 会说「有活线程」，那是保守但安全的。
      */
-    @Synchronized
-    fun attach(t: Thread) {
-        thread = t
+    fun attach(handle: WorkerHandle) = lock.withLock<Unit> {
+        worker = handle
     }
 
     /**
@@ -140,8 +141,7 @@ class MonitorLifecycle {
      * 只置**这个会话**的标志 —— 别的线程的会话不受影响。
      * 不阻塞：线程自己看到标志就退。
      */
-    @Synchronized
-    fun requestExit() {
+    fun requestExit() = lock.withLock<Unit> {
         exitFlag = true
         session?.shouldExit = true
     }
@@ -149,9 +149,8 @@ class MonitorLifecycle {
     /**
      * 等当前线程退出（最多 [timeoutMs] 毫秒）。
      */
-    @Synchronized
-    fun joinCurrent(timeoutMs: Long) {
-        thread?.join(timeoutMs)
+    fun joinCurrent(timeoutMs: Long) = lock.withLock<Unit> {
+        worker?.join(timeoutMs)
     }
 
     /**
@@ -166,15 +165,17 @@ class MonitorLifecycle {
      * 所以「请求退出」和「可以释放」必须是**两件事** ——
      * 这就是 [requestExit] 和 [onThreadExited] 分开的原因。
      */
-    @Synchronized
-    fun onThreadExited(): Boolean {
-        if (!acquired.get()) return false
-        val t = thread
-        if (t != null && isAlive(t)) return false
-        acquired.set(false)
-        thread = null
+    fun onThreadExited(): Boolean = lock.withLock {
+        if (!acquired) return@withLock false
+        val w = worker
+        if (w != null && w.isAlive()) return@withLock false
+        acquired = false
+        worker = null
         session = null
         exitFlag = false
-        return true
+        true
     }
+
+    /** 保护本类共享状态的锁。 */
+    private val lock = DspLock()
 }
