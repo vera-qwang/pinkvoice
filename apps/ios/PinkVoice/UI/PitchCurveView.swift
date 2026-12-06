@@ -100,11 +100,23 @@ struct PitchCurveView: View {
         context.fill(female, with: .color(palette.femaleBand))
     }
 
+    /// 频率 → MIDI 音符号（A4 = 69 = 440 Hz）。
+    ///
+    /// `69 + 12·log₂(f/440)`。
+    ///
+    /// **之前这里写错过**：写成了 `12·(log₂(f) + 3)`，那是把
+    /// 「12 平均律的对数」和「MIDI 编号」混在了一起 ——
+    /// 算出来 80 Hz 是 MIDI 111（实际是 39），
+    /// 于是每条辅助线都被 `hz >= lowerBound` 过滤掉，**一条都不画**。
+    private func midiOf(_ hz: Double) -> Double {
+        69.0 + 12.0 * log2(hz / 440.0)
+    }
+
     /// 半音辅助线。
     private func drawSemitoneGrid(context: GraphicsContext, size: CGSize) {
         // 每 12 个半音一条主线，中间每 1 个半音一条淡线。
-        let minMidi = Int((12 * (log2(range.lowerBound) + 3)).rounded(.down))
-        let maxMidi = Int((12 * (log2(range.upperBound) + 3)).rounded(.up))
+        let minMidi = Int(midiOf(range.lowerBound).rounded(.down))
+        let maxMidi = Int(midiOf(range.upperBound).rounded(.up))
 
         for midi in minMidi...maxMidi {
             let hz = 440.0 * pow(2.0, (Double(midi) - 69.0) / 12.0)
