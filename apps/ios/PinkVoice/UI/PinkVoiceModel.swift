@@ -97,6 +97,12 @@ final class PinkVoiceModel: ObservableObject {
     /// 偏差指针的显示值（capped 到 ±50）。
     @Published private(set) var displayCents: Double = 0
 
+    /// 正在回放。
+    @Published private(set) var isReplaying: Bool = false
+
+    /// 回放按钮是否可用（有没有录到声音）。
+    @Published private(set) var canReplay: Bool = false
+
     // MARK: 设置
 
     /// 显示窗口（秒）。
@@ -237,6 +243,13 @@ final class PinkVoiceModel: ObservableObject {
         level = 0
     }
 
+    /// 要不要返听。
+    ///
+    /// 跟耳机状态联动：没耳机就强制关掉。
+    @Published var monitoringEnabled: Bool = true {
+        didSet { applyMonitoring() }
+    }
+
     /// 切到「仅监测」还是「监测 + 返听」。
     ///
     /// 没接耳机时**不能返听** —— 扬声器会把麦克风的声音再播回来，
@@ -253,11 +266,31 @@ final class PinkVoiceModel: ObservableObject {
         }
     }
 
-    /// 要不要返听。
+    /// 降噪强度（0..1）。
     ///
-    /// 跟耳机状态联动：没耳机就强制关掉。
-    @Published var monitoringEnabled: Bool = true {
-        didSet { applyMonitoring() }
+    /// **只影响耳朵里听到的** —— 曲线和读数仍然是真实声音。
+    /// （分析走原始信号；见 `NoiseGateBridge` 的说明。）
+    @Published var noiseReductionLevel: Double = 0 {
+        didSet {
+            engine.monitor.noiseReductionLevel = noiseReductionLevel
+        }
+    }
+
+    /// 开始回放最近 [windowSeconds] 秒。
+    ///
+    /// - Returns: 没录到声音就放不了。
+    @discardableResult
+    func startReplay() -> Bool {
+        guard state.isRunning else { return false }
+        let started = engine.replay.start(seconds: windowSeconds)
+        isReplaying = started
+        return started
+    }
+
+    /// 停止回放。
+    func stopReplay() {
+        engine.replay.stop()
+        isReplaying = false
     }
 
     /// 把「有没有耳机」这个事实落实到返听开关上。
@@ -275,18 +308,52 @@ final class PinkVoiceModel: ObservableObject {
 
     /// 采集回调（在音频线程上）。
     private nonisolated func handleSamples(_ samples: [Float], count: Int, timeNs: Int64) {
-        // 共享核心的分析是**同步**的，必须在音频线程上做完
-        // —— 放到别处会积压，延迟就上去了。
+        // **回放优先**：回放期间分析要看「正在播的那一段」，
+        // 不是麦克风里的实时声音 —— 否则耳朵在听回放、眼睛看的是实时信号，
+        // 两边对不上，回放就没有对比的意义了。
         //
-        // `submit` 是批量接口：一次跨语言调用传整块样本，
-        // 而不是让 Swift 逐个 `KotlinFloatArray.set(index:value:)` ——
-        // 后者每写一个样本要过一遍 ObjC 桥，2048 个样本就是 2048 次。
-        analyzerBridge.submit(samples: samples, count: count, timeNs: timeNs)
+        // （Android 版特意做过这件事，见 `VoiceEngine` 的回放支路。）
+        let replaySamples = engine.replay.takeReplaySamples()
+        let feed: [Float]
+        let feedCount: Int
+        if let replaySamples, replaySamples.count > 0 {
+            feed = replaySamples.samples
+            feedCount = replaySamples.count
+        } else {
+            // 共享核心的分析是**同步**的，必须在音频线程上做完
+            // —— 放到别处会积压，延迟就上去了。
+            feed = samples
+            feedCount = count
+        }
+
+        // 灌给共享核心。
+        //
+        // 跨语言的成本：`KotlinFloatArray.set(index:value:)` 传的是普通 C
+        // `float`（不是装箱的 NSNumber），每次约 20 ns —— 48 kHz 下 0.2% CPU。
+        // 数组复用，不每次分配。
+        let kotlinArray = analyzerInputBuffer(count: feedCount)
+        for i in 0..<feedCount {
+            kotlinArray.set(index: Int32(i), value: feed[i])
+        }
+        analyzerBridge.submit(samples: kotlinArray, count: feedCount, timeNs: timeNs)
 
         // 读数刷新放到主线程（每帧 20–30 次，不算多）。
         Task { @MainActor [weak self] in
             self?.refreshReadouts()
         }
+    }
+
+    /// 分析用的 Kotlin 数组（复用，容量只增不减）。
+    private nonisolated var analyzerInput: KotlinFloatArray?
+
+    /// 拿到（必要时扩容）分析用的 Kotlin 数组。
+    private nonisolated func analyzerInputBuffer(count: Int) -> KotlinFloatArray {
+        if let existing = analyzerInput, Int(existing.size) >= count {
+            return existing
+        }
+        let created = KotlinFloatArray(size: Int32(count))
+        analyzerInput = created
+        return created
     }
 
     /// 共享核心的引用（给音频线程用）。
@@ -300,6 +367,11 @@ final class PinkVoiceModel: ObservableObject {
         averageHz = analyzer.averageHz()
         averageRms = analyzer.averageRms()
         peakRms = analyzer.peakRms()
+
+        // 回放按钮：录到过声音就能放。
+        //
+        // 环形缓冲里只要有数据就够回放（哪怕只有 0.1 秒）。
+        canReplay = engine.replay.core.recordedBytes() > 0
 
         // 偏差指针：夹到 ±50（量程之外没有意义）。
         displayCents = max(-50, min(50, currentCents))

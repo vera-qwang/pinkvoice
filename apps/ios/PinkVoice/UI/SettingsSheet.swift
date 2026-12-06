@@ -37,6 +37,38 @@ struct SettingsSheet: View {
                     .pickerStyle(.segmented)
                 }
 
+                // ---- 返听 ----
+                Section("返听") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("降噪")
+                            Spacer()
+                            Text("\(Int(model.noiseReductionLevel * 100))%")
+                                .foregroundStyle(palette.axisLabel)
+                        }
+                        Slider(
+                            value: $model.noiseReductionLevel,
+                            in: 0...1
+                        )
+                        Text("降噪只影响耳朵里听到的声音，曲线和读数仍是真实声音。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.axisLabel)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("音量")
+                            Spacer()
+                            Text("\(Int(model.monitorVolume * 100))%")
+                                .foregroundStyle(palette.axisLabel)
+                        }
+                        Slider(
+                            value: $model.monitorVolume,
+                            in: 0...1
+                        )
+                    }
+                }
+
                 // ---- 回放 ----
                 Section("回放") {
                     Picker("窗口", selection: $model.windowSeconds) {
@@ -45,6 +77,9 @@ struct SettingsSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    Text("只回放最近这一段，音频只在内存里，不落盘不上传。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.axisLabel)
                 }
 
                 // ---- 隐私 ----

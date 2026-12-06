@@ -262,6 +262,33 @@ struct VoiceScreen: View {
             .disabled(!model.canMonitor)
             .accessibilityLabel(model.monitoringEnabled ? "关闭返听" : "开启返听")
 
+            // 回放按钮。
+            //
+            // 回放的是**内存里**最近的一段 —— 不落盘、不上传。
+            // 回放期间曲线跟着回放走（眼睛和耳朵看的是同一段）。
+            Button {
+                if model.isReplaying {
+                    model.stopReplay()
+                } else {
+                    model.startReplay()
+                }
+            } label: {
+                Image(systemName: model.isReplaying ? "stop.fill" : "play.fill")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(
+                        model.canReplay || model.isReplaying
+                            ? palette.primaryInk
+                            : palette.axisLabel.opacity(0.4)
+                    )
+                    .frame(width: 48, height: 48)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(palette.meterTrack)
+                    )
+            }
+            .disabled(!model.canReplay && !model.isReplaying)
+            .accessibilityLabel(model.isReplaying ? "停止回放" : "回放最近 \(model.windowSeconds) 秒")
+
             // 窗口档位（和 Android 版一样是 10 / 20 / 30 秒）。
             Menu {
                 ForEach([10, 20, 30], id: \.self) { seconds in

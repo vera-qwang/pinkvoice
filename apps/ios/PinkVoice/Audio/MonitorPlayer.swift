@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import PinkVoiceCore
 
 /// 返听播放器：把麦克风的声音**延迟一点点**播回去。
 ///
@@ -111,14 +112,36 @@ final class MonitorPlayer {
 
     /// 写入一块采集数据（返听用）。
     ///
-    /// - Note: 这里**不做任何滤波** ——
-    ///   返听走原始 PCM，滤波只加延迟。降噪是**播放时**做的（Phase 4）。
+    /// - Note: 降噪在这里做 —— **只影响耳朵里听到的**。
+    ///   分析走的是另一条路（原始信号），所以读数不受降噪影响。
+    ///   （Android 版是同一套逻辑：见 `VoiceEngine` 的采集循环。）
     ///
     /// - Parameters:
     ///   - samples: 采集到的样本
     ///   - count: 有效样本数
     func write(_ samples: [Float], count: Int) {
         guard isRunning, count > 0 else { return }
+
+        // 降噪（共享实现，参数与 Android 版一致）。
+        let toPlay: [Float]
+        if noiseGate.level > 0 {
+            let kotlinArray = KotlinFloatArray(size: Int32(count))
+            for i in 0..<count {
+                kotlinArray.set(index: Int32(i), value: samples[i])
+            }
+            let processed = noiseGate.process(samples: kotlinArray, count: count)
+            let n = Int(processed.size)
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                out[i] = processed.get(index: Int32(i))
+            }
+            toPlay = out
+        } else {
+            toPlay = samples
+        }
+
+        let n = min(count, toPlay.count)
+        guard n > 0 else { return }
 
         lock.lock()
         // 池空 = 播放线程跟不上 → 丢这一块。
@@ -130,10 +153,10 @@ final class MonitorPlayer {
         lock.unlock()
 
         guard let channelData = buffer.floatChannelData else { return }
-        let n = min(count, Int(buffer.frameCapacity))
-        buffer.frameLength = AVAudioFrameCount(n)
-        for i in 0..<n {
-            channelData[0][i] = samples[i]
+        let frames = min(n, Int(buffer.frameCapacity))
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for i in 0..<frames {
+            channelData[0][i] = toPlay[i]
         }
 
         // 播完还回池子。
@@ -144,6 +167,14 @@ final class MonitorPlayer {
             self.pool.append(buffer)
             self.lock.unlock()
         }
+    }
+
+    /// 降噪（共享实现）。
+    private let noiseGate = NoiseGateBridge(sampleRate: 48000)
+
+    /// 降噪强度（0..1）。
+    var noiseReductionLevel: Double = 0 {
+        didSet { noiseGate.level = Float(noiseReductionLevel) }
     }
 
     /// 启动引擎前把池子填满。

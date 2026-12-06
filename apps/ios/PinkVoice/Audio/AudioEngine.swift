@@ -34,6 +34,9 @@ final class AudioEngine {
     /// 返听播放器（与采集共用同一个引擎）。
     private(set) lazy var monitor = MonitorPlayer(engine: engine)
 
+    /// 回放播放器（与采集共用同一个引擎）。
+    private(set) lazy var replay = ReplayPlayer(engine: engine)
+
     /// 正在采集吗。
     private(set) var isRunning = false
 
@@ -135,6 +138,21 @@ final class AudioEngine {
         // 降噪（Phase 4）也只会影响播放，不会污染分析。
         if monitoringEnabled {
             monitor.write(samples, count: frameCount)
+        }
+
+        // 录音（回放用）。**只在没回放的时候录** ——
+        // 回放期间录进去的是「正在播的旧声音」，会把环形缓冲冲掉，
+        // 越回放越乱（Android 版也是这个逻辑）。
+        if !replay.isPlaying {
+            replay.record(samples, count: frameCount)
+        }
+
+        // 回放推进：读一段播出去。
+        //
+        // 回放的数据**不喂分析** —— 分析要喂的是「正在播的内容」，
+        // 那由 ReplayPlayer 单独提供给模型（见 PinkVoiceModel）。
+        if replay.isPlaying {
+            replay.pump(frames: frameCount)
         }
 
         handler(samples, frameCount, timeNs)
