@@ -83,6 +83,14 @@ final class AiConversationController: ObservableObject {
     /// 出错信息。
     var errorMessage: String? { state.error }
 
+    /// 喂一块分析域数据（16 kHz）。
+    ///
+    /// 由 `PinkVoiceModel` 从分析流水线上转过来 ——
+    /// **同一份信号**既用来画曲线，也用来上传给 AI。
+    func feedAnalysis(samples: KFloatArray, count: Int32) {
+        sender.feed(samples: samples, count: Int(count))
+    }
+
     /// 保存设置。
     func saveSettings(_ newSettings: AiSettings) {
         settingsStore.save(settings: newSettings)

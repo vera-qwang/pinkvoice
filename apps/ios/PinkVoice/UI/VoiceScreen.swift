@@ -1,4 +1,5 @@
 import SwiftUI
+import PinkVoiceAI
 
 /// 主页面（F0 监测页）。
 ///
@@ -26,7 +27,11 @@ struct VoiceScreen: View {
                 Spacer(minLength: 8)
                 curveCard(palette)
                 Spacer(minLength: 8)
+                statsRow(palette)
+                Spacer(minLength: 8)
                 readoutRow(palette)
+                Spacer(minLength: 8)
+                aiBar(palette)
                 controlBar(palette)
             }
             .padding(.horizontal, 16)
@@ -128,7 +133,9 @@ struct VoiceScreen: View {
                 currentHz: model.currentHz,
                 palette: palette
             )
-            .frame(height: 220)
+            // 可伸缩：小屏（iPhone SE）会被压矮，大屏撑高。
+            // 练声时要一眼看全所有读数，所以宁可压曲线也不让它把别的挤出去。
+            .frame(minHeight: 140, maxHeight: 240)
             .gesture(
                 DragGesture(minimumDistance: 8)
                     .onChanged { value in
@@ -159,6 +166,72 @@ struct VoiceScreen: View {
     /// 把频率限制在合法范围（40–1000 Hz，和 Android 版一致）。
     private func clampRange(_ value: Double) -> Double {
         max(40, min(1000, value))
+    }
+
+    // MARK: - 窗口统计
+
+    /// 窗口统计：平均音高 + 平均响度 + 峰值。
+    ///
+    /// 和曲线看的是**同一段窗口** —— 所以「曲线上的平均线」和
+    /// 「这里的平均音高」永远对得上（Android 版是同一个口径）。
+    private func statsRow(_ palette: VoicePalette) -> some View {
+        HStack(spacing: 0) {
+            statItem(
+                label: "平均音高",
+                value: model.averageHz > 0
+                    ? String(format: "%.0f Hz", model.averageHz)
+                    : "—",
+                palette: palette
+            )
+            divider(palette)
+            statItem(
+                label: "平均响度",
+                value: dbText(model.averageRms),
+                palette: palette
+            )
+            divider(palette)
+            statItem(
+                label: "峰值",
+                value: dbText(model.peakRms),
+                palette: palette
+            )
+        }
+        .padding(.vertical, 10)
+        .background(card(palette))
+    }
+
+    /// 一项统计。
+    private func statItem(
+        label: String,
+        value: String,
+        palette: VoicePalette
+    ) -> some View {
+        VStack(spacing: 3) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(palette.axisLabel)
+            Text(value)
+                .font(.system(size: 15, weight: .medium, design: .rounded))
+                .foregroundStyle(palette.primaryText)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 竖分隔线。
+    private func divider(_ palette: VoicePalette) -> some View {
+        Rectangle()
+            .fill(palette.cardBorder)
+            .frame(width: 1, height: 24)
+    }
+
+    /// RMS（0..1）→ dBFS 文本。
+    ///
+    /// 用 dBFS 而不是原始 RMS —— 对数刻度才符合听觉，
+    /// 而且「-20 dBFS」比「0.1」好读得多。
+    private func dbText(_ rms: Double) -> String {
+        guard rms > 0 else { return "—" }
+        let db = 20 * log10(rms)
+        return String(format: "%.0f dB", max(db, -120))
     }
 
     // MARK: - 读数
@@ -211,6 +284,81 @@ struct VoiceScreen: View {
         }
         .padding(12)
         .background(card(palette))
+    }
+
+    // MARK: - AI 对话
+
+    /// AI 对话条。
+    ///
+    /// 只有填了业务空间 ID 和 API Key 才显示 ——
+    /// 没配置的时候显示一个「去设置」的提示，不占操作位。
+    ///
+    /// 和 Android 版一致：**接通才计费**，所以按钮写「接通 AI 对话」。
+    @ViewBuilder
+    private func aiBar(_ palette: VoicePalette) -> some View {
+        let ai = model.ai
+        HStack(spacing: 10) {
+            // 状态点
+            Circle()
+                .fill(aiColor(ai.phase, palette))
+                .frame(width: 8, height: 8)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(aiTitle(ai))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.primaryText)
+                if let error = ai.errorMessage {
+                    Text(error)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.offTune)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            if ai.phase == ChatPhase.idle {
+                Text("未接通")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.axisLabel)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(card(palette))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            // 没配置就打开设置，配置过了就接通/挂断。
+            if model.isAiConfigured {
+                ai.toggleSession()
+            } else {
+                showSettings = true
+            }
+        }
+    }
+
+    /// AI 状态点的颜色。
+    private func aiColor(_ phase: ChatPhase, _ palette: VoicePalette) -> Color {
+        switch phase {
+        case ChatPhase.live: return palette.inTune
+        case ChatPhase.connecting: return palette.nearTune
+        default: return palette.axisLabel.opacity(0.4)
+        }
+    }
+
+    /// AI 条上的标题文字。
+    private func aiTitle(_ ai: AiConversationController) -> String {
+        if !model.isAiConfigured {
+            return "AI 对话 · 点这里去配置"
+        }
+        switch ai.phase {
+        case ChatPhase.live:
+            return ai.aiSpeaking ? "AI 正在说话…" : "AI 对话中 · 点这里挂断"
+        case ChatPhase.connecting:
+            return "正在接通 AI…"
+        default:
+            return "AI 对话 · 点这里接通"
+        }
     }
 
     // MARK: - 控制条

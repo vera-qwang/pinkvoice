@@ -316,6 +316,14 @@ final class PinkVoiceModel: ObservableObject {
         didSet { persistAiSettings() }
     }
 
+    /// AI 配置齐了没有（有服务地址 + API Key）。
+    ///
+    /// 没配齐就只显示「去配置」，不让人点一个必然失败的接通。
+    var isAiConfigured: Bool {
+        aiSettingsStore.load().endpoint != nil
+            && !aiSettingsStore.load().trimmedKey.isEmpty
+    }
+
     /// 可选的音色（共享核心的清单）。
     var aiVoices: [VoiceOption] {
         Voices.shared.forEntry(entryModel: aiEntryModel)
@@ -326,6 +334,21 @@ final class PinkVoiceModel: ObservableObject {
 
     /// AI 设置存储。
     private let aiSettingsStore = AiSettingsStore(prefs: IosPrefs())
+
+    /// AI 对话控制器。
+    ///
+    /// 懒加载 —— 用户没开 AI 对话时不建它
+    /// （省掉 `AVAudioEngine` 的额外连接）。
+    private(set) lazy var ai: AiConversationController = {
+        let controller = AiConversationController(engine: engine)
+        // 上行音频从「分析域数据」里拿 —— 那正是 16 kHz，AI 要的就是这个。
+        engine.onAnalysisSamples = { samples, count in
+            // `count` 在 AnalysisHandler 里是 Int（Swift 的）——
+            // `feedAnalysis` 要 Int32（Kotlin 的 Int）。这里对齐。
+            controller.feedAnalysis(samples: samples, count: Int32(count))
+        }
+        return controller
+    }()
 
     /// 把 AI 设置写回存储。
     private func persistAiSettings() {
