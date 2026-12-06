@@ -9,7 +9,7 @@ final class ReplayBridgeTests: XCTestCase {
 
     /// 回放：录进去的东西能读回来。
     func testRecordedAudioCanBeReplayed() {
-        let bridge = ReplayBridge()
+        let bridge = ReplayBridge(capacityBytes: 48_000 * 2 * 30)
         // 录 0.2 秒的正弦（48 kHz）。
         let rate = 48000
         let n = rate / 5
@@ -37,7 +37,7 @@ final class ReplayBridgeTests: XCTestCase {
 
     /// 没录过东西时不能回放。
     func testReplayWithoutRecordingFails() {
-        let bridge = ReplayBridge()
+        let bridge = ReplayBridge(capacityBytes: 48_000 * 2 * 30)
         XCTAssertEqual(bridge.beginReplay(seconds: Int32(10)), 0)
         XCTAssertEqual(Int(bridge.readReplaySamples(maxSamples: Int32(4096)).size), 0)
     }

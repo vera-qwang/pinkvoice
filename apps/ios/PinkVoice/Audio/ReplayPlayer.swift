@@ -30,7 +30,15 @@ final class ReplayPlayer {
     private let player = AVAudioPlayerNode()
 
     /// 共享核心的回放门面（录音缓冲 + 快照 + 进度）。
-    private let bridge = ReplayBridge()
+    ///
+    /// ## 为什么要传容量
+    ///
+    /// Kotlin 的 `ReplayBridge(capacityBytes = 48_000 * 2 * 30)` 有默认值，
+    /// 但**默认值跨语言就没了** —— Swift 侧只有 `init(capacityBytes:)`。
+    /// 写 `ReplayBridge()` 会报 `'init()' is unavailable`。
+    ///
+    /// 这里传的就是 Kotlin 那边的默认值：48 kHz × 2 字节 × 30 秒。
+    private let bridge = ReplayBridge(capacityBytes: 48_000 * 2 * 30)
 
     /// 解码用的缓冲。
     private var decodeBuffer = [Float](repeating: 0, count: 8192)

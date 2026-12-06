@@ -174,19 +174,20 @@ def check_stub_drift(stubs_dir: pathlib.Path, ios_dir: pathlib.Path) -> list[str
 PROBE_SOURCE = "import Foundation\nprint(1)\n"
 
 
-def _probe(swiftc: str, sdk: str, cache: pathlib.Path) -> bool:
+def _probe(swiftc: str, sdk: str, cache: pathlib.Path,
+           target: str | None = None) -> bool:
     """试一下这个组合能不能编译一个空文件。"""
     import tempfile
 
     with tempfile.NamedTemporaryFile('w', suffix='.swift', delete=False) as f:
         f.write(PROBE_SOURCE)
         path = f.name
+    cmd = [swiftc, '-typecheck', '-sdk', sdk, path,
+           '-module-cache-path', str(cache)]
+    if target:
+        cmd += ['-target', target]
     try:
-        r = subprocess.run(
-            [swiftc, '-typecheck', '-sdk', sdk, path,
-             '-module-cache-path', str(cache)],
-            capture_output=True, text=True, timeout=180,
-        )
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         return r.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -194,8 +195,41 @@ def _probe(swiftc: str, sdk: str, cache: pathlib.Path) -> bool:
         pathlib.Path(path).unlink(missing_ok=True)
 
 
-def find_toolchain(cache: pathlib.Path) -> tuple[str, str] | None:
-    """找一组能用的 (swiftc, sdk)。"""
+def find_toolchain(cache: pathlib.Path) -> tuple[str, str, str | None] | None:
+    """找一组能用的 (swiftc, sdk, target)。
+
+    ## 首选：真正的 iOS 模拟器 SDK
+
+    有完整 Xcode 时 `xcrun --sdk iphonesimulator --show-sdk-path` 给的是
+    **真的 iOS SDK** —— 这时候：
+    - 不用桩（UIKit / AVAudioSession 都是真的）；
+    - **不能用** `-disable-availability-checking`。
+
+    ## 为什么「不能用」很重要
+
+    那个开关会连带把 `unavailable` 的诊断一起关掉 ——
+    比如 Kotlin data class 的 `init()` 是标了 `unavailable` 的，
+    关掉检查之后 `Foo()` 就能通过类型检查，**真编译却会失败**。
+
+    本工具之前就因为这个报过一次假绿。现在有 iOS SDK 就绝不用那个开关。
+    """
+    # ---- 首选：iOS 模拟器 SDK ----
+    try:
+        r = subprocess.run(
+            ['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'],
+            capture_output=True, text=True, timeout=60,
+        )
+        ios_sdk = r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        ios_sdk = ''
+
+    system_swiftc = shutil.which('swiftc') or '/usr/bin/swiftc'
+    if ios_sdk and pathlib.Path(ios_sdk).exists():
+        target = 'arm64-apple-ios17.0-simulator'
+        if _probe(system_swiftc, ios_sdk, cache, target):
+            return system_swiftc, ios_sdk, target
+
+    # ---- 兜底：macOS SDK + 桩 ----
     # xcrun 报的 SDK 最可信（有 Xcode 时就是 iOS SDK）
     sdk_candidates: list[str] = []
     try:
@@ -250,12 +284,12 @@ def find_toolchain(cache: pathlib.Path) -> tuple[str, str] | None:
     old_sdk = '/Library/Developer/CommandLineTools/SDKs/MacOSX12.1.sdk'
     if pathlib.Path(old_swiftc).exists() and pathlib.Path(old_sdk).exists():
         if _probe(old_swiftc, old_sdk, cache):
-            return old_swiftc, old_sdk
+            return old_swiftc, old_sdk, None
 
     for swiftc in swiftc_candidates:
         for sdk in sdk_candidates:
             if _probe(swiftc, sdk, cache):
-                return swiftc, sdk
+                return swiftc, sdk, None
 
     return None
 
@@ -274,7 +308,7 @@ def main() -> int:
         print('找不到能用的 (swiftc, SDK) 组合 —— 跳过类型检查')
         print('（CI 的 macos runner 有完整 Xcode，xcodebuild 会做真正的检查）')
         return 0
-    swiftc, sdk = toolchain
+    swiftc, sdk, target = toolchain
 
     # 这个 SDK 是 iOS 的还是 macOS 的？
     #
@@ -282,6 +316,8 @@ def main() -> int:
     #   要上桩，还要关掉可用性检查；
     # - iOS SDK（CI 有完整 Xcode）：什么都不用改，直接真刀真枪检查。
     is_ios_sdk = 'iPhone' in sdk or 'iOS' in sdk or 'iOSSupport' in sdk
+    if target:
+        is_ios_sdk = True
 
     # Kotlin 生成的头文件
     fw_dirs = []
@@ -322,7 +358,30 @@ def main() -> int:
     #
     # iOS SDK 下 UIKit 是真的，但 **XCTest 仍然不在 SDK 里**
     # （它在 Xcode 的 Platforms 目录），所以 XCTest 桩两边都要。
-    stub_modules = [('XCTest', 'XCTestStub.swift')]
+    # XCTest 不随 SDK 发布（它在 Xcode 的 Platforms 目录里）——
+    # 有 Xcode 时从那里拿**真的** XCTest，没有时用桩。
+    platform = pathlib.Path(
+        '/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform'
+    )
+    xctest_fw = platform / 'Developer/Library/Frameworks'
+    # XCTest 是**两半**：
+    # - ObjC 部分在 `Developer/Library/Frameworks/XCTest.framework`
+    #   （只有 module.modulemap）；
+    # - Swift 的断言（`XCTAssert*`）在 Swift overlay 里，位于
+    #   `Developer/usr/lib/XCTest.swiftmodule`。
+    #
+    # 只给前者的话 `import XCTest` 能过，但 `XCTAssertEqual` 找不到 ——
+    # 踩过一次。
+    xctest_overlay = platform / 'Developer/usr/lib'
+    use_real_xctest = (
+        is_ios_sdk
+        and (xctest_fw / 'XCTest.framework').exists()
+        and (xctest_overlay / 'XCTest.swiftmodule').exists()
+    )
+
+    stub_modules: list[tuple[str, str]] = []
+    if not use_real_xctest:
+        stub_modules.append(('XCTest', 'XCTestStub.swift'))
     if not is_ios_sdk:
         stub_modules.append(('UIKit', 'UIKit.swift'))
     # 桩模块是用**某个版本**的 swiftc 编的 ——
@@ -363,6 +422,11 @@ def main() -> int:
             str(stub_src),
             '-module-cache-path', str(cache),
         ]
+        # 桩模块也要编到**同一个 target** ——
+        # 不然用 iOS SDK 时它会按 macOS 编，报
+        # "unable to load standard library for target ..."
+        if target:
+            cmd += ['-target', target]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             print(f'{module_name} 桩编译失败：')
@@ -409,12 +473,29 @@ def main() -> int:
         '-sdk', sdk,
         '-module-cache-path', str(cache),
     ]
+    if target:
+        cmd += ['-target', target]
     if not is_ios_sdk:
-        # AVAudioSession 在 macOS 上标了 unavailable ——
-        # 本地检查只是要「看见」这个 API，不是要真的跑。
+        # **只在没有 iOS SDK 时**才关可用性检查 ——
+        # 它会连带关掉 `unavailable` 诊断，那会藏真 bug（踩过）。
         cmd += ['-Xfrontend', '-disable-availability-checking']
     if stub_module.exists():
         cmd += ['-I', str(stubs)]
+    if use_real_xctest:
+        cmd += ['-F', str(xctest_fw), '-I', str(xctest_overlay)]
+    # SwiftUI 的宏插件（`@State` 等）要显式给路径。
+    #
+    # 不给的话 Swift 会去 `iPhoneOS.platform/.../swift-plugin-server` 拿，
+    # 在某些环境里报 "produced malformed response" ——
+    # 这台机器上就是这样（连 xcodebuild 也一样）。
+    #
+    # 显式指到宏插件所在的目录之后就好了。
+    plugin_dir = pathlib.Path(
+        '/Applications/Xcode.app/Contents/Developer/Platforms/'
+        'iPhoneOS.platform/Developer/usr/lib/swift/host/plugins'
+    )
+    if plugin_dir.exists():
+        cmd += ['-plugin-path', str(plugin_dir)]
     cmd += ['-F', fw_dirs[0]]
     if len(fw_dirs) > 1:
         cmd += ['-F', fw_dirs[1]]

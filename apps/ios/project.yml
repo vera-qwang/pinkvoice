@@ -31,6 +31,20 @@ settings:
       "$(SRCROOT)/../../core/audio/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
        $(SRCROOT)/../../core/ai/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
     OTHER_LDFLAGS: "$(inherited) -framework PinkVoiceCore -framework PinkVoiceAI"
+    # ---- SwiftUI 的宏插件路径 ----
+    #
+    # Xcode 26+ 里 `@State` / `@Observable` 这些是**宏**，实现放在
+    #   <Xcode>/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins
+    #
+    # 不给路径时，Swift 会自己去调 `swift-plugin-server`。在有些环境里
+    # 它返回 "produced malformed response"，整个编译就挂了
+    # （本机 Xcode 27.2 就是这样，`xcodebuild` 直接失败）。
+    #
+    # 显式指到那个目录就好了。用 `$(DEVELOPER_DIR)` 而不是写死
+    # `/Applications/Xcode.app`，这样 Xcode 装在别处（或者 Xcode-beta）也对。
+    #
+    # 如果哪天确认默认路径已经正常，这行可以删掉。
+    OTHER_SWIFT_FLAGS: "$(inherited) -plugin-path $(DEVELOPER_DIR)/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins"
     # 中文界面：Info.plist 里的文案要按中文本地化
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
