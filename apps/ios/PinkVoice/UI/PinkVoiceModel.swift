@@ -166,9 +166,11 @@ final class PinkVoiceModel: ObservableObject {
         //
         // 同一份信号既用来分析，也用来上传 ——
         // 所以「AI 听到的」和「App 分析的」必然是同一段声音。
+        // `[weak self]` —— 这个闭包会被 `analyzer` 持有，
+        // 而 `analyzer` 又是 self 的属性。捕获强 self 就是环。
         analyzer.setAnalysisSamplesListener(
-            listener: AnalysisSamplesForwarder { samples, count in
-                self.engine.onAnalysisSamples?(samples, count)
+            listener: AnalysisSamplesForwarder { [weak self] samples, count in
+                self?.engine.onAnalysisSamples?(samples, count)
             }
         )
 

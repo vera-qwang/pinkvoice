@@ -32,6 +32,25 @@ iOS 端最危险的一类错误是「**Swift 调 Kotlin 的 API 调错了**」�
 这些列在下面的 `IOS_ONLY` 里 —— 命中就当��是「预期的」，
 不算失败，但会**列出来**（让人知道哪些没验到）。
 
+## 工具链从哪来
+
+有完整 Xcode 时什么都不用做（用系统的 `swiftc` + iOS SDK）。
+
+只有 Command Line Tools 时，`swiftc` 可能不可用，或者新 CLT 的 SwiftUI
+用宏而插件只在 Xcode 里（见下面 `find_toolchain` 的注释）。
+这时候可以下一个独立的 Swift 工具链：
+
+    curl -L -o swift.pkg \
+      https://download.swift.org/swift-5.10.1-release/xcode/\
+swift-5.10.1-RELEASE/swift-5.10.1-RELEASE-osx.pkg
+    mkdir -p /tmp/swift-toolchain
+    cd /tmp/swift-toolchain
+    xar -xf swift.pkg
+    cd swift-5.10.1-RELEASE-osx-package.pkg
+    tar -xf Payload
+
+（`xar` 和 `tar` 都在系统里，**不需要 root**。）
+
 ## 用法
 
     python3 tools/typecheck_ios_swift.py
@@ -140,72 +159,104 @@ def check_stub_drift(stubs_dir: pathlib.Path, ios_dir: pathlib.Path) -> list[str
 
 
 # ---------------------------------------------------------------- 工具链定位
+#
+# ## 编译器必须和 SDK **配对**
+#
+# 这不是随便找两个就能拼的：
+#   - 新编译器 + 旧 SDK → "this SDK is not supported by the compiler"
+#   - 旧编译器 + 新 SDK → Swift interface 解析不了（`expected ',' separator`）
+#
+# 所以这里给几组**候选组合**，逐个**真的试一遍**（编译一个空文件），
+# 第一组能用的就用。
+#
+# 和「别骗自己」那条一致：不问「装了没」，只问「能不能跑」。
 
-SWIFT_CANDIDATES = [
-    os.environ.get('SWIFTC', ''),
-    '/usr/bin/swiftc',
-    '/tmp/swift-toolchain/usr/bin/swiftc',
-    str(pathlib.Path.home() / 'Library/Developer/Toolchains/swift-latest.xctoolchain/usr/bin/swiftc'),
-]
-
-SDK_CANDIDATES = [
-    '/Library/Developer/CommandLineTools/SDKs/MacOSX12.1.sdk',
-    '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',
-]
+PROBE_SOURCE = "import Foundation\nprint(1)\n"
 
 
-def swiftc_works(path: str) -> bool:
-    """这个 swiftc 真的能用吗？
+def _probe(swiftc: str, sdk: str, cache: pathlib.Path) -> bool:
+    """试一下这个组合能不能编译一个空文件。"""
+    import tempfile
 
-    ## 为什么必须验
-
-    macOS 的 `/usr/bin/swiftc` 只是个 **shim** —— 它通过 `xcrun` 找真正的编译器。
-    工具链没了的时候，shim 还在，但它**跑不起来**（报 "No developer tools were found"）。
-
-    如果不验，`subprocess` 会返回非零退出码、stderr 里是 xcrun 的抱怨 ——
-    而我的错误过滤只看 "error:" 那几行，于是**什么错误都没匹配到**，
-    工具就会报「类型检查通过」。
-
-    **这就是假绿。** 本项目已经吃过一次亏（`flushStreamingRaceTest`），
-    所以这里老老实实验一遍。
-    """
+    with tempfile.NamedTemporaryFile('w', suffix='.swift', delete=False) as f:
+        f.write(PROBE_SOURCE)
+        path = f.name
     try:
         r = subprocess.run(
-            [path, '--version'],
-            capture_output=True, text=True, timeout=60,
+            [swiftc, '-typecheck', '-sdk', sdk, path,
+             '-module-cache-path', str(cache)],
+            capture_output=True, text=True, timeout=180,
         )
+        return r.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
-    if r.returncode != 0:
-        return False
-    return 'Swift version' in (r.stdout + r.stderr)
+    finally:
+        pathlib.Path(path).unlink(missing_ok=True)
 
 
-def find_swiftc() -> str | None:
-    candidates = [c for c in SWIFT_CANDIDATES if c and pathlib.Path(c).exists()]
-    which = shutil.which('swiftc')
-    if which:
-        candidates.append(which)
-    for c in candidates:
-        if swiftc_works(c):
-            return c
-    return None
-
-
-def find_sdk() -> str | None:
-    for c in SDK_CANDIDATES:
-        if pathlib.Path(c).exists():
-            return c
-    # xcrun --show-sdk-path
+def find_toolchain(cache: pathlib.Path) -> tuple[str, str] | None:
+    """找一组能用的 (swiftc, sdk)。"""
+    # xcrun 报的 SDK 最可信（有 Xcode 时就是 iOS SDK）
+    sdk_candidates: list[str] = []
     try:
         out = subprocess.run(
             ['xcrun', '--show-sdk-path'],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=60,
         )
         if out.returncode == 0 and out.stdout.strip():
-            return out.stdout.strip()
+            sdk_candidates.append(out.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         pass
+
+    sdk_root = pathlib.Path('/Library/Developer/CommandLineTools/SDKs')
+    if sdk_root.exists():
+        # MacOSX.sdk 通常是指向最新 SDK 的软链，放前面
+        generic = sdk_root / 'MacOSX.sdk'
+        if generic.exists():
+            sdk_candidates.append(str(generic))
+        # 其余按版本倒序（新的在前）
+        for d in sorted(sdk_root.glob('MacOSX*.sdk'), reverse=True):
+            s = str(d)
+            if s not in sdk_candidates:
+                sdk_candidates.append(s)
+
+    swiftc_candidates: list[str] = []
+    which = shutil.which('swiftc')
+    if which:
+        swiftc_candidates.append(which)
+    for c in ('/usr/bin/swiftc',
+              '/tmp/swift-toolchain/usr/bin/swiftc'):
+        if c not in swiftc_candidates and pathlib.Path(c).exists():
+            swiftc_candidates.append(c)
+
+    # ## 为什么旧工具链排前面（仅限 macOS SDK 的情况）
+    #
+    # 新的 Command Line Tools（Swift 6.x）里，SwiftUI 的 `@State` 是**宏**，
+    # 而 `SwiftUIMacros` 插件只在**完整 Xcode** 里，CLT 只带
+    # `libSwiftMacros` / `libObservationMacros`。
+    #
+    # 于是用新 CLT + 新 SDK 检查时，所有 `@State` 都会报
+    #   "external macro implementation type 'SwiftUIMacros.StateMacro'
+    #    could not be found"
+    # —— 那不是我们代码的问题，是工具链不全。
+    #
+    # 而 Swift 5.10 的 SDK 里 `@State` 还是普通属性包装器，
+    # 不需要插件，整套 SwiftUI 都能检查。
+    #
+    # 所以 macOS 的情况下**先用旧的**（覆盖更全），新的作为兜底。
+    #
+    # （CI 上有完整 Xcode，走的是 iOS SDK 那条路，不受这个影响。）
+    old_swiftc = '/tmp/swift-toolchain/usr/bin/swiftc'
+    old_sdk = '/Library/Developer/CommandLineTools/SDKs/MacOSX12.1.sdk'
+    if pathlib.Path(old_swiftc).exists() and pathlib.Path(old_sdk).exists():
+        if _probe(old_swiftc, old_sdk, cache):
+            return old_swiftc, old_sdk
+
+    for swiftc in swiftc_candidates:
+        for sdk in sdk_candidates:
+            if _probe(swiftc, sdk, cache):
+                return swiftc, sdk
+
     return None
 
 
@@ -215,16 +266,15 @@ def main() -> int:
     root = pathlib.Path(__file__).resolve().parent.parent
     ios_dir = root / 'apps' / 'ios'
 
-    swiftc = find_swiftc()
-    if not swiftc:
-        print('找不到 swiftc —— 跳过类型检查')
+    cache = root / '.build-cache' / 'swift'
+    cache.mkdir(parents=True, exist_ok=True)
+
+    toolchain = find_toolchain(cache)
+    if not toolchain:
+        print('找不到能用的 (swiftc, SDK) 组合 —— 跳过类型检查')
         print('（CI 的 macos runner 有完整 Xcode，xcodebuild 会做真正的检查）')
         return 0
-
-    sdk = find_sdk()
-    if not sdk:
-        print('找不到 SDK —— 跳过类型检查')
-        return 0
+    swiftc, sdk = toolchain
 
     # 这个 SDK 是 iOS 的还是 macOS 的？
     #
@@ -249,7 +299,6 @@ def main() -> int:
             return 2
         fw_dirs.append(str(d))
 
-    cache = root / '.build-cache' / 'swift'
     stubs = root / '.build-cache' / 'stubs'
     cache.mkdir(parents=True, exist_ok=True)
     stubs.mkdir(parents=True, exist_ok=True)
@@ -276,13 +325,32 @@ def main() -> int:
     stub_modules = [('XCTest', 'XCTestStub.swift')]
     if not is_ios_sdk:
         stub_modules.append(('UIKit', 'UIKit.swift'))
+    # 桩模块是用**某个版本**的 swiftc 编的 ——
+    # 编译器版本一变（这台机器上换过三回），旧模块就导不进来：
+    #   "module compiled with Swift 5.10.1 cannot be imported by
+    #    the Swift 6.4.2 compiler"
+    #
+    # 所以记一下用哪个工具链编的，变了就全部重编。
+    toolchain_stamp = stubs / '.built-with'
+    stamp = f'{swiftc}\n'
+    try:
+        r = subprocess.run([swiftc, '--version'], capture_output=True, text=True, timeout=60)
+        stamp += r.stdout + r.stderr
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    # 没有记录 = 不知道是谁编的 = 当作过期（宁可重编一次）
+    if not toolchain_stamp.exists() or toolchain_stamp.read_text() != stamp:
+        for f in stubs.glob('*'):
+            f.unlink()
+    toolchain_stamp.write_text(stamp)
+
     for module_name, stub_file in stub_modules:
         mod = stubs / f'{module_name}.swiftmodule'
         stub_src = ios_dir / 'Tools' / 'TypeCheckStubs' / stub_file
         if not stub_src.exists():
             continue
-        # 桩改了要**重建** —— 不然模块缓存里还是旧的，
-        # 工具就会拿旧桩去检查，骗人。
+        # 桩改了也要**重建** —— 不然模块缓存里还是旧的，工具就会拿旧桩去检查，骗人。
         if mod.exists() and mod.stat().st_mtime >= stub_src.stat().st_mtime:
             continue
         if mod.exists():

@@ -33,7 +33,14 @@ final class QwenRealtimeClient {
     private let apiKey: String
 
     /// 事件回调。
-    private let listener: QwenRealtimeListener
+    ///
+    /// **弱引用** —— `AiConversationController` 持有本对象，
+    /// 本对象再强引用它就是一个环（controller → client → controller），
+    /// 两边都释放不掉。
+    ///
+    /// 改成 weak 之后：controller 释放时 client 跟着走，
+    /// 回调自然停（`listener?` 是 nil）。
+    private weak var listener: QwenRealtimeListener?
 
     /// WebSocket 任务。
     private var task: URLSessionWebSocketTask?
@@ -61,7 +68,7 @@ final class QwenRealtimeClient {
         guard let url = URL(string: endpoint) else {
             // 错误也走协议事件 —— 回调只有一个入口（handle(event:），
             // 平台侧 switch 起来才不用到处找「哪儿报错了」。
-            listener.handle(event: QwenSessionEvent.Error(message: "服务地址不合法：\(endpoint)"))
+            listener?.handle(event: QwenSessionEvent.Error(message: "服务地址不合法：\(endpoint)"))
             return
         }
         self.url = url
@@ -83,7 +90,7 @@ final class QwenRealtimeClient {
         )
 
         task.resume()
-        listener.onOpen()
+        listener?.onOpen()
         receiveNext()
     }
 
@@ -176,7 +183,7 @@ final class QwenRealtimeClient {
     /// 把共享核心的事件转成平台侧的回调。
     private var listenerAdapter: QwenSessionListener {
         QwenSessionListenerAdapter { [weak self] event in
-            self?.listener.handle(event: event)
+            self?.listener?.handle(event: event)
         }
     }
 }
