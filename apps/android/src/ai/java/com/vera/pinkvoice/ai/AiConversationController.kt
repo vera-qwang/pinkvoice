@@ -10,7 +10,7 @@ import com.vera.pinkvoice.ai.prompt.PitchSummary
 import com.vera.pinkvoice.ai.prompt.SystemPrompt
 import com.vera.pinkvoice.ai.realtime.QwenRealtimeClient
 import com.vera.pinkvoice.ai.settings.AiSettings
-import com.vera.pinkvoice.ai.settings.AiSettingsStore
+import com.vera.pinkvoice.ai.settings.aiSettingsStore
 import com.vera.pinkvoice.ai.speech.RealtimeAudioPlayer
 import com.vera.pinkvoice.ai.speech.RealtimeAudioSender
 import com.vera.pinkvoice.audio.EngineStatus
@@ -53,7 +53,7 @@ class AiConversationController(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) {
     private val appContext = context.applicationContext
-    private val settingsStore = AiSettingsStore(appContext)
+    private val settingsStore = aiSettingsStore(appContext)
     private val audioPlayer = RealtimeAudioPlayer(appContext).apply {
         // 播放失败要看得见，但不能只写日志。
         // 用 notice（灰色提示）而不是 error（红色错误条）：播放问题多半是

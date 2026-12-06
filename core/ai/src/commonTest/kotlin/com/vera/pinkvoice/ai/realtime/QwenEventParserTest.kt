@@ -1,10 +1,10 @@
 package com.vera.pinkvoice.ai.realtime
 
-import org.junit.Assert.assertArrayEquals
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.Test
 
 /**
  * 服务端事件的解析。
@@ -122,7 +122,7 @@ class QwenEventParserTest {
             """{"type":"session.output_audio.delta","delta":"AAE=","start_ms":0,"end_ms":20}""",
         )
         assertTrue(event is QwenEvent.OutputAudio)
-        assertArrayEquals(byteArrayOf(0x00, 0x01), (event as QwenEvent.OutputAudio).bytes)
+        assertContentEquals(byteArrayOf(0x00, 0x01), (event as QwenEvent.OutputAudio).bytes)
     }
 
     @Test

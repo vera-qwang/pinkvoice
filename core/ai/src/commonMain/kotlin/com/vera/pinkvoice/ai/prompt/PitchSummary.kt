@@ -2,8 +2,8 @@ package com.vera.pinkvoice.ai.prompt
 
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
-import com.vera.pinkvoice.ui.BandBoundaryHz
-import java.util.Locale
+import com.vera.pinkvoice.audio.VoiceBands
+import com.vera.pinkvoice.audio.formatFixed
 import kotlin.math.roundToInt
 
 /**
@@ -28,7 +28,7 @@ data class PitchSummary(
     val bandLabel: String
         get() {
             val hz = referenceHz ?: return "无稳定音高"
-            return if (hz > BandBoundaryHz) "女声参考区" else "男声参考区"
+            return if (hz > VoiceBands.BOUNDARY_HZ) "女声参考区" else "男声参考区"
         }
 
     private fun note(hz: Float?): String =
@@ -80,11 +80,11 @@ data class PitchSummary(
         } ?: "当前没有新的有声帧"
         return buildString {
             appendLine("本轮音高参考（本机测量，音频没有上传）：")
-            appendLine("- 时长约 ${String.format(Locale.US, "%.1f", durationSec)} 秒，有声帧占 ${(voicedRatio * 100).roundToInt()}%")
+            appendLine("- 时长约 ${formatFixed(durationSec.toDouble(), 1)} 秒，有声帧占 ${(voicedRatio * 100).roundToInt()}%")
             appendLine("- 平均 ${note(avg)}（${avg.roundToInt()} Hz），偏离最近半音 ${centsText(avg)}")
             appendLine("- 范围 $range")
             appendLine("- $current")
-            appendLine("- 参考区：${bandLabel}（App 以 ${BandBoundaryHz.roundToInt()} Hz 为分界，不是身份判定）")
+            appendLine("- 参考区：${bandLabel}（App 以 ${VoiceBands.BOUNDARY_HZ.roundToInt()} Hz 为分界，不是身份判定）")
             append("说明：以上只是测量值，不是目标；回复里最多自然提一次，不要每轮都提，也不要据此评价「像不像女生」。")
         }
     }

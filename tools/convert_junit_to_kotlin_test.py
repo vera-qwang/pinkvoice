@@ -118,7 +118,50 @@ def is_string_literal(arg: str) -> bool:
     return a.startswith('"') and a.endswith('"')
 
 
+def convert_imports(src: str) -> str:
+    """把 JUnit4 的 import 换成 kotlin.test 的。
+
+    - `org.junit.Assert.assertXxx` → `kotlin.test.assertXxx`
+    - `org.junit.Test` → `kotlin.test.Test`
+    - `org.junit.Before` → `kotlin.test.BeforeTest`
+    - `org.junit.After` → `kotlin.test.AfterTest`
+    - `org.junit.Ignore` → `kotlin.test.Ignore`
+
+    `assertArrayEquals` 在 kotlin.test 里的名字是 `assertContentEquals`
+    （对 `ByteArray` 等类型才有意义 —— kotlin.test 叫它「内容相等」，
+    比 JUnit 的「数组相等」更准确：它逐元素比，对基本类型数组等价）。
+    """
+    # 名字替换表：JUnit4 → kotlin.test
+    renames = {
+        'assertArrayEquals': 'assertContentEquals',
+    }
+
+    out = []
+    for line in src.split('\n'):
+        stripped = line.strip()
+        if stripped.startswith('import org.junit.Assert.'):
+            name = stripped[len('import org.junit.Assert.'):]
+            new_name = renames.get(name, name)
+            out.append(f'import kotlin.test.{new_name}')
+            continue
+        if stripped == 'import org.junit.Test':
+            out.append('import kotlin.test.Test')
+            continue
+        if stripped == 'import org.junit.Before':
+            out.append('import kotlin.test.BeforeTest')
+            continue
+        if stripped == 'import org.junit.After':
+            out.append('import kotlin.test.AfterTest')
+            continue
+        if stripped == 'import org.junit.Ignore':
+            out.append('import kotlin.test.Ignore')
+            continue
+        out.append(line)
+    return '\n'.join(out)
+
+
 def convert(src: str) -> str:
+    src = convert_imports(src)
     out = []
     pos = 0
     while True:

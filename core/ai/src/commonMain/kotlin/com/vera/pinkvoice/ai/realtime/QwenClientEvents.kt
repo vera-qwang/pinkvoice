@@ -1,6 +1,7 @@
 package com.vera.pinkvoice.ai.realtime
 
-import java.util.UUID
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /**
  * 客户端事件的构造（纯函数，可单测）。
@@ -11,12 +12,13 @@ import java.util.UUID
  * 这些约定就能在 JVM 单测里守住。
  *
  * 注意两族实时模型的事件名**不通用**，所以每个方法都按
- * [QwenRealtimeClient.Flavor] 分开处理，不要图省事合并。
+ * [QwenFlavor] 分开处理，不要图省事合并。
  */
 object QwenClientEvents {
 
     /** 客户端事件 ID（服务端只要求非空、唯一）。 */
-    fun newEventId(): String = "evt_" + UUID.randomUUID().toString().replace("-", "").take(32)
+    @OptIn(ExperimentalUuidApi::class)
+    fun newEventId(): String = "evt_" + Uuid.random().toHexString().take(32)
 
     /**
      * 往会话里补一条「上下文」（**不是**用户说的话）。
@@ -29,13 +31,13 @@ object QwenClientEvents {
      *   只有 user / assistant 两个角色，往里塞东西就等于伪造用户说的话。
      */
     fun contextNote(
-        flavor: QwenRealtimeClient.Flavor,
+        flavor: QwenFlavor,
         text: String,
     ): List<Map<String, Any?>> {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return emptyList()
         return when (flavor) {
-            QwenRealtimeClient.Flavor.LIVE -> listOf(
+            QwenFlavor.LIVE -> listOf(
                 mapOf(
                     "type" to "session.commentary.append",
                     "event_id" to newEventId(),
@@ -43,7 +45,7 @@ object QwenClientEvents {
                 ),
             )
 
-            QwenRealtimeClient.Flavor.REALTIME -> listOf(
+            QwenFlavor.REALTIME -> listOf(
                 mapOf(
                     "type" to "conversation.item.create",
                     "event_id" to newEventId(),
@@ -73,12 +75,12 @@ object QwenClientEvents {
      *   不能伪装成用户说的话。
      */
     fun greeting(
-        flavor: QwenRealtimeClient.Flavor,
+        flavor: QwenFlavor,
         instruction: String,
     ): List<Map<String, Any?>> {
         val trimmed = instruction.trim()
         if (trimmed.isEmpty()) return emptyList()
-        if (flavor != QwenRealtimeClient.Flavor.REALTIME) {
+        if (flavor != QwenFlavor.REALTIME) {
             return contextNote(flavor, trimmed)
         }
         return listOf(greetingItem(trimmed)) + mapOf(

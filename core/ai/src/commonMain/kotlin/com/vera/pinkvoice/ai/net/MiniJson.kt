@@ -78,7 +78,9 @@ object MiniJson {
                 sb.append(']')
             }
             is Array<*> -> writeValue(sb, value.toList())
-            else -> throw IllegalArgumentException("不能写成 JSON 的类型: ${value::class.java.name}")
+            else -> throw IllegalArgumentException(
+                "不能写成 JSON 的类型: ${value::class.simpleName ?: "未知"}",
+            )
         }
     }
 

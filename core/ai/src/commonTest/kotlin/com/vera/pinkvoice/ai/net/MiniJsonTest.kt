@@ -1,9 +1,10 @@
 package com.vera.pinkvoice.ai.net
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.assertFailsWith
+import kotlin.test.Test
 
 class MiniJsonTest {
 
@@ -44,20 +45,26 @@ class MiniJsonTest {
         assertEquals("你好😀", value.field("s")?.asStringOrNull())
     }
 
-    @Test(expected = JsonParseException::class)
+    @Test
     fun rejectsTrailingGarbage() {
-        MiniJson.parse("""{"a":1}xyz""")
+        assertFailsWith<JsonParseException> {
+            MiniJson.parse("""{"a":1}xyz""")
+        }
     }
 
-    @Test(expected = JsonParseException::class)
+    @Test
     fun rejectsUnterminatedString() {
-        MiniJson.parse("""{"a":"b""")
+        assertFailsWith<JsonParseException> {
+            MiniJson.parse("""{"a":"b""")
+        }
     }
 
-    @Test(expected = JsonParseException::class)
+    @Test
     fun rejectsTooDeepNesting() {
-        val text = "[".repeat(80) + "]".repeat(80)
-        MiniJson.parse(text)
+        assertFailsWith<JsonParseException> {
+            val text = "[".repeat(80) + "]".repeat(80)
+            MiniJson.parse(text)
+        }
     }
 
     @Test

@@ -82,22 +82,14 @@ class QwenRealtimeClient(
         fun onError(message: String)
     }
 
-    /** 协议方言。 */
-    enum class Flavor {
-        /** `/api-ws/v1/live` —— qwen-audio-3.1-live。 */
-        LIVE,
-
-        /** `/api-ws/v1/realtime` —— qwen-audio-3.1-realtime-* 系列。 */
-        REALTIME,
-        ;
-
-        companion object {
-            fun of(endpoint: String): Flavor =
-                if (endpoint.contains("/live")) LIVE else REALTIME
-        }
-    }
-
-    private val flavor = Flavor.of(endpoint)
+    /**
+     * 协议方言。
+     *
+     * 定义在**共享核心**（core/ai）——
+     * 它决定「发什么事件名」，而事件名就是协议本身，
+     * 两端各自判断必然漂移。这里只做传输。
+     */
+    private val flavor = QwenFlavor.of(endpoint)
 
     /**
      * 描述一条服务端消息的结构（给日志用）。
@@ -422,7 +414,7 @@ class QwenRealtimeClient(
         session["input_audio_format"] = "pcm"
         session["output_audio_format"] = "pcm"
         session["turn_detection"] = turnDetection
-        if (flavor == Flavor.LIVE) {
+        if (flavor == QwenFlavor.LIVE) {
             // live 的 session.update 要求指明前台模型和任务模式。
             session["model"] = base.frontModel
             session["delegation"] = mapOf("type" to "client")
@@ -442,7 +434,7 @@ class QwenRealtimeClient(
     /** 上行一帧音频（16 kHz PCM16 单声道）。 */
     fun appendInputAudio(pcm: ByteArray) {
         if (pcm.isEmpty()) return
-        val type = if (flavor == Flavor.LIVE) {
+        val type = if (flavor == QwenFlavor.LIVE) {
             "session.input_audio.append"
         } else {
             "input_audio_buffer.append"

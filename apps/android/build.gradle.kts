@@ -184,4 +184,11 @@ dependencies {
     add("aiImplementation", libs.java.websocket)
     // 它的日志走 slf4j，没有实现时会在 logcat 刷一行警告；用 nop 实现让它闭嘴。
     add("aiImplementation", libs.slf4j.nop)
+
+    // AI 共享核心（协议解析、提示词、状态机）——
+    // **只有 AI 版依赖**，主版（offline flavor）不编译它。
+    //
+    // 这就是「AI 的代码全部在 AI 版里；主版不编译它们」这条承诺的实现：
+    // 主版连 core/ai 这个模块都不会打包进去。
+    add("aiImplementation", project(":core:ai"))
 }

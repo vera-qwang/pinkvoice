@@ -32,17 +32,39 @@ kotlin {
         }
     }
 
-    iosX64()
-    iosArm64()
-    iosSimulatorArm64()
+    // iOS 侧的 framework。
+    //
+    // baseName 与 core/audio 的不同（PinkVoiceAI vs PinkVoiceCore），
+    // 两个 framework 会被一起链接进 App。
+    listOf(iosX64(), iosArm64(), iosSimulatorArm64()).forEach {
+        it.binaries.framework {
+            isStatic = true
+            baseName = "PinkVoiceAI"
+        }
+    }
 
     sourceSets {
         commonMain.dependencies {
-            // 刻意保持零依赖：只用 Kotlin 标准库。
+            // 依赖 core/audio：音高摘要要读音高历史，
+            // 还要用同一份「男女声分界线」和数字格式化 ——
+            // 这些数字两端必须一致（不然图上画的和 AI 说的会打架）。
+            implementation(project(":core:audio"))
+
+            // 刻意保持零第三方依赖：只用 Kotlin 标准库。
             // WebSocket 客户端属于传输层，各平台自持。
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+        }
+    }
+
+    targets.configureEach {
+        compilations.configureEach {
+            compileTaskProvider.configure {
+                compilerOptions {
+                    freeCompilerArgs.add("-Xexpect-actual-classes")
+                }
+            }
         }
     }
 }

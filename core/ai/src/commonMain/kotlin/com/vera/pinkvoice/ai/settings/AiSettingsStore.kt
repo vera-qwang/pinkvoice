@@ -1,8 +1,5 @@
 package com.vera.pinkvoice.ai.settings
 
-import android.content.Context
-import android.content.SharedPreferences
-
 /**
  * 设置存储用到的最小键值接口。
  *
@@ -41,12 +38,6 @@ interface AiPrefs {
  * 聊天记录**不落盘**：只在内存里，App 退出即消失。
  */
 class AiSettingsStore(private val prefs: AiPrefs) {
-
-    constructor(context: Context) : this(
-        SharedPreferencesPrefs(
-            context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE),
-        ),
-    )
 
     fun load(): AiSettings {
         val default = AiSettings.DEFAULT
@@ -116,7 +107,14 @@ class AiSettingsStore(private val prefs: AiPrefs) {
         prefs.edit { remove(KEY_API_KEY) }
     }
 
-    private companion object {
+    companion object {
+        /**
+         * 存储文件的标识。
+         *
+         * Android 侧是 `SharedPreferences` 的文件名；
+         * iOS 侧不用文件名（Keychain + UserDefaults），但记一个同样的
+         * 标识，方便排查「设置存在哪儿」。
+         */
         const val FILE = "pinkvoice_ai_prefs"
         const val KEY_WORKSPACE_ID = "workspace_id"
         const val KEY_REGION = "region"
@@ -132,35 +130,5 @@ class AiSettingsStore(private val prefs: AiPrefs) {
         const val KEY_LANGUAGE = "language"
         const val KEY_GREETING_ENABLED = "greeting_enabled"
         const val KEY_SETUP_COMPLETED = "setup_completed"
-    }
-}
-
-/** [AiPrefs] 的 `SharedPreferences` 实现。 */
-private class SharedPreferencesPrefs(
-    private val prefs: SharedPreferences,
-) : AiPrefs {
-
-    override fun getString(key: String): String? = prefs.getString(key, null)
-
-    override fun getBoolean(key: String, default: Boolean): Boolean =
-        prefs.getBoolean(key, default)
-
-    override fun edit(block: AiPrefs.Editor.() -> Unit) {
-        val editor = prefs.edit()
-        val wrapper = object : AiPrefs.Editor {
-            override fun putString(key: String, value: String?) {
-                if (value == null) editor.remove(key) else editor.putString(key, value)
-            }
-
-            override fun putBoolean(key: String, value: Boolean) {
-                editor.putBoolean(key, value)
-            }
-
-            override fun remove(key: String) {
-                editor.remove(key)
-            }
-        }
-        wrapper.block()
-        editor.apply()
     }
 }
