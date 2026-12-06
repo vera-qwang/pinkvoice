@@ -35,8 +35,22 @@ final class ReplayPlayer {
     /// 解码用的缓冲。
     private var decodeBuffer = [Float](repeating: 0, count: 8192)
 
-    /// 播放用的 PCM 缓冲（复用）。
-    private var pcmBuffer: AVAudioPCMBuffer?
+    /// 播放用的 PCM 缓冲池。
+    ///
+    /// ## 为什么是池，不是一个复用的 buffer
+    ///
+    /// `scheduleBuffer` 只是**排队** —— buffer 里的内容要等播到它才读。
+    /// 如果反复用同一个 buffer：上一块还没播完就被下一块的内容覆盖了，
+    /// 回放听起来就是**断续、串音**。
+    ///
+    /// 所以用池：拿一块、填好、排出去；播完（completion）再还回来。
+    private var pool: [AVAudioPCMBuffer] = []
+
+    /// 池子大小（4 块 ≈ 170 ms，够扛调度抖动）。
+    private let poolSize = 4
+
+    /// 每块的帧数上限。
+    private let maxFramesPerBuffer = 4096
 
     /// 格式。
     private let format: AVAudioFormat
@@ -114,11 +128,15 @@ final class ReplayPlayer {
         let size = bridge.beginReplay(seconds: Int32(seconds))
         guard size > 0 else { return false }
 
-        if pcmBuffer == nil {
-            pcmBuffer = AVAudioPCMBuffer(
+        // 池子要备好 —— 不然第一块就得丢。
+        pool.removeAll()
+        for _ in 0..<poolSize {
+            guard let buffer = AVAudioPCMBuffer(
                 pcmFormat: format,
-                frameCapacity: AVAudioFrameCount(decodeBuffer.count)
-            )
+                frameCapacity: AVAudioFrameCount(maxFramesPerBuffer)
+            ) else { continue }
+            buffer.frameLength = 0
+            pool.append(buffer)
         }
 
         isPlaying = true
@@ -133,6 +151,7 @@ final class ReplayPlayer {
         guard isPlaying else { return }
         player.stop()
         bridge.stopReplay()
+        pool.removeAll()
         isPlaying = false
         replaySampleCount = 0
     }
@@ -195,12 +214,23 @@ final class ReplayPlayer {
         lock.unlock()
 
         // 喂给播放器。
-        if let buffer = pcmBuffer, let channelData = buffer.floatChannelData {
-            buffer.frameLength = AVAudioFrameCount(count)
-            for i in 0..<count {
-                channelData[0][i] = decodeBuffer[i]
-            }
-            player.scheduleBuffer(buffer, completionHandler: nil)
+        //
+        // 池空 = 播放线程跟不上 → 丢这一块（宁可少听到一点，
+        // 也不能让延迟无限增长）。和返听那边是同一个策略。
+        guard let buffer = pool.popLast(),
+              let channelData = buffer.floatChannelData else {
+            return count
+        }
+        let frames = min(count, Int(buffer.frameCapacity))
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for i in 0..<frames {
+            channelData[0][i] = decodeBuffer[i]
+        }
+        player.scheduleBuffer(buffer) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.pool.append(buffer)
+            self.lock.unlock()
         }
 
         return count
