@@ -101,6 +101,21 @@ enum AudioSession {
         }
     }
 
+    /// 采集 + 播放的固有延迟（毫秒）—— **估计值**。
+    ///
+    /// ## 为什么只是估计
+    ///
+    /// Android 那边能用 `AudioTimestamp` / `AudioTrack.getTimestamp()` 量出
+    /// 真实的延迟（蓝牙耳机实测 378–410 ms），iOS **没有等价物** ——
+    /// `inputLatency` / `outputLatency` 是系统**报的**数字，
+    /// 不是实测的；蓝牙链路上尤其不准。
+    ///
+    /// 所以界面上要标「估计值」，不能像 Android 那样写一个精确数字。
+    static var estimatedLatencyMs: Double {
+        let session = AVAudioSession.sharedInstance()
+        return (session.inputLatency + session.outputLatency) * 1000
+    }
+
     /// 当前的输出设备。
     static func currentOutput() -> OutputKind {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs

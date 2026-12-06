@@ -86,6 +86,51 @@ struct SettingsSheet: View {
                     }
                 }
 
+                // ---- 频率范围 ----
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("下限")
+                            Spacer()
+                            Text("\(Int(model.rangeMin)) Hz")
+                                .foregroundStyle(palette.axisLabel)
+                        }
+                        Slider(value: $model.rangeMin, in: 40...400, step: 10)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("上限")
+                            Spacer()
+                            Text("\(Int(model.rangeMax)) Hz")
+                                .foregroundStyle(palette.axisLabel)
+                        }
+                        Slider(value: $model.rangeMax, in: 100...1000, step: 10)
+                    }
+                } header: {
+                    Text("频率范围")
+                } footer: {
+                    Text("也可以直接在曲线上上下拖动来平移。范围是 \(Int(model.rangeMin))–\(Int(model.rangeMax)) Hz。")
+                        .font(.system(size: 11))
+                }
+
+                // ---- 高级 ----
+                Section {
+                    HStack {
+                        Text("视觉对齐")
+                        Spacer()
+                        // **必须**标「估计值」——
+                        // iOS 没有 Android 的 AudioTimestamp 那种实测手段，
+                        // inputLatency/outputLatency 是系统报的，蓝牙下尤其不准。
+                        Text("≈ \(Int(model.estimatedLatencyMs)) ms（估计值）")
+                            .foregroundStyle(palette.axisLabel)
+                    }
+                    Text("这是系统报的采集+播放延迟，不是实测值。蓝牙耳机的实际延迟通常比它大。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.axisLabel)
+                } header: {
+                    Text("高级")
+                }
+
                 // ---- 回放 ----
                 Section("回放") {
                     Picker("窗口", selection: $model.windowSeconds) {

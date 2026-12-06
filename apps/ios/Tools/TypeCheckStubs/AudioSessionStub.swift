@@ -39,6 +39,11 @@ enum AudioSession {
         fatalError("桩：只在类型检查时存在")
     }
 
+    /// 采集 + 播放的固有延迟（毫秒）—— 估计值。
+    static var estimatedLatencyMs: Double {
+        fatalError("桩：只在类型检查时存在")
+    }
+
     /// 当前的输出设备（桩：只声明签名）。
     static func currentOutput() -> OutputKind {
         fatalError("桩：只在类型检查时存在")

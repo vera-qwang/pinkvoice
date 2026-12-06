@@ -137,6 +137,13 @@ final class PinkVoiceModel: ObservableObject {
         return lo...max(hi, lo + 1)
     }
 
+    /// 采集 + 播放的固有延迟（毫秒）—— **估计值**。
+    ///
+    /// iOS 拿不到 Android 那种实测延迟，所以界面必须标「估计」。
+    var estimatedLatencyMs: Double {
+        AudioSession.estimatedLatencyMs
+    }
+
     /// 窗口的秒数。
     var windowSecondsDouble: Double { Double(windowSeconds) }
 
