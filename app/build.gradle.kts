@@ -15,7 +15,7 @@ android {
         targetSdk = 36
         // 版本号可以由 CI 用 -PversionCode= / -PversionName= 覆盖
         versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 1
-        versionName = providers.gradleProperty("versionName").orNull ?: "0.1.0"
+        versionName = providers.gradleProperty("versionName").orNull ?: "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
