@@ -4,6 +4,7 @@ import com.vera.pinkvoice.audio.AnalysisTiming
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
 import com.vera.pinkvoice.audio.PitchPipeline
+import com.vera.pinkvoice.audio.VoiceBands
 import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
 
@@ -220,6 +221,24 @@ class PitchAnalyzerBridge(
         val midi = PitchMath.hzToMidi(hz.toDouble())
         return (midi - midi.roundToInt()) * 100.0
     }
+
+    /**
+     * 男女声分界线（Hz）。= E3。
+     *
+     * 界面用它给「大音名」和「平均音高」上色 ——
+     * 必须和曲线上色带的边界是**同一个数**，
+     * 不然读数说粉色、曲线画在蓝色那边。
+     */
+    val femaleBandBoundaryHz: Double get() = VoiceBands.BOUNDARY_HZ
+
+    /**
+     * 频率 → 音名（比如 220 Hz → 「A3」）。
+     *
+     * `currentNoteName()` 只给「当前」那一帧；平均音高也要音名，
+     * 所以单独开一个通用方法。
+     */
+    fun noteName(hz: Double): String =
+        if (hz <= 0.0) "" else PitchMath.hzToNoteName(hz)
 
     /** 曲线上的**最新**一条（跟踪 + 平滑之后的值）。 */
     fun latestHz(): Double {

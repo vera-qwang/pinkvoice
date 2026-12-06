@@ -154,6 +154,22 @@ final class PinkVoiceModel: ObservableObject {
         analyzer.curvePoints = Int32(fps * windowSeconds + 8)
     }
 
+    /// 频率 → 音名。
+    ///
+    /// 走共享核心的 `PitchMath` —— 和 Android 同一份实现，
+    /// 所以「平均音高」这一格的音名两端一定一致。
+    func noteName(for hz: Double) -> String {
+        analyzer.noteName(hz: hz)
+    }
+
+    /// 这个频率在女声区吗（分界线 E3 归女声区）。
+    ///
+    /// 和曲线上色带的边界是**同一个判定**（`VoiceBands`），
+    /// 所以读数卡的颜色和曲线的色带永远对得上。
+    func isFemaleBand(_ hz: Double) -> Bool {
+        hz >= analyzer.femaleBandBoundaryHz
+    }
+
     /// 采集 + 播放的固有延迟（毫秒）—— **估计值**。
     ///
     /// iOS 拿不到 Android 那种实测延迟，所以界面必须标「估计」。

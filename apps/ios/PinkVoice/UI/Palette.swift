@@ -44,9 +44,9 @@ enum Palette {
     static let backgroundBottomDark = Color(hex: 0x16101A)
 
     /// 主文字（浅色主题）。
-    static let primaryTextLight = Color(hex: 0x11161C)
+    static let primaryTextLight = Color(hex: 0x0F1115)
     /// 主文字（深色主题）。
-    static let primaryTextDark = Color(hex: 0xF2F5F7)
+    static let primaryTextDark = Color(hex: 0xF2F4F8)
 }
 
 /// 深浅主题下的语义色。
@@ -91,6 +91,12 @@ struct VoicePalette {
     let backgroundTop: Color
     /// 背景底部。
     let backgroundBottom: Color
+    /// 卡片底色（Android `colorScheme.surface`）。
+    let surface: Color
+    /// 次级填充（按钮底、芯片底，Android `surfaceVariant`）。
+    let surfaceVariant: Color
+    /// 描边（Android `outline`）。
+    let outline: Color
 
     /// 浅色主题的一套。
     static let light = VoicePalette(
@@ -99,7 +105,7 @@ struct VoicePalette {
         trace: Palette.brandPinkInk,
         traceSecondary: Palette.brandBlueInk,
         grid: Color(hex: 0x0F1115),
-        axisLabel: Color(hex: 0x11161C).opacity(0.62),
+        axisLabel: Color(hex: 0x6B7280),
         inTune: Color(hex: 0x0E9F5E),
         nearTune: Color(hex: 0xC2410C),
         offTune: Color(hex: 0xE5484D),
@@ -112,7 +118,10 @@ struct VoicePalette {
         brandBlue: Palette.brandBlue,
         inkOnBrand: Palette.inkOnBrand,
         backgroundTop: Palette.backgroundTopLight,
-        backgroundBottom: Palette.backgroundBottomLight
+        backgroundBottom: Palette.backgroundBottomLight,
+        surface: Color(hex: 0xFFFFFF),
+        surfaceVariant: Color(hex: 0xEDEFF6),
+        outline: Color(hex: 0xD9DDE7)
     )
 
     /// 深色主题的一套。
@@ -124,7 +133,7 @@ struct VoicePalette {
         trace: Palette.brandPinkSoft,
         traceSecondary: Palette.brandBlueSoft,
         grid: .white,
-        axisLabel: .white.opacity(0.55),
+        axisLabel: Color(hex: 0x9AA3B2),
         inTune: Color(hex: 0x32D583),
         nearTune: Color(hex: 0xFDB022),
         offTune: Color(hex: 0xF97066),
@@ -137,7 +146,10 @@ struct VoicePalette {
         brandBlue: Palette.brandBlueSoft,
         inkOnBrand: Palette.inkOnBrand,
         backgroundTop: Palette.backgroundTopDark,
-        backgroundBottom: Palette.backgroundBottomDark
+        backgroundBottom: Palette.backgroundBottomDark,
+        surface: Color(hex: 0x171A21),
+        surfaceVariant: Color(hex: 0x222732),
+        outline: Color(hex: 0x2C313C)
     )
 
     /// 按当前主题取一套。

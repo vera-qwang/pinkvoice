@@ -90,7 +90,14 @@ struct CentsGauge: View {
             drawText("0", at: CGPoint(x: halfRange - 4, y: axisY + 13), in: &context, size: size)
             drawText("+50", at: CGPoint(x: size.width - 22, y: axisY + 13), in: &context, size: size)
         }
-        .frame(height: 34)
+        // 高度比 Android 的 34 大一截。
+        //
+        // Android 那边刻度文字画在 `axisY + 13` 处，画布只给 34 ——
+        // 文字其实**溢出画布**了，但 Compose 允许画到界外。
+        // SwiftUI 的 `Canvas` 会**裁剪**，同样的数字就会把 "-50/+50" 切掉一半。
+        //
+        // 所以这里给足 44：axisY = 18.5，+13 = 31.5，再加约 12 的字高 ≈ 43.5。
+        .frame(height: 44)
     }
 
     /// 画刻度文字。
