@@ -172,33 +172,44 @@ final class RealtimeAudioPlayer {
      * @param bytes PCM16 数据
      */
     func write(_ bytes: [UInt8]) {
-        let frames = bytes.count / 2
-        guard frames > 0 else { return }
+        let totalFrames = bytes.count / 2
+        guard totalFrames > 0 else { return }
 
-        lock.lock()
-        guard let buffer = pool.popLast() else {
+        // **分块**：一块装不下就排多块。
+        //
+        // 服务端下发的一片可以是任意长度（实测 20–200 ms 不等）。
+        // 截断的话 AI 的话会断断续续。
+        var offset = 0
+        while offset < totalFrames {
+            lock.lock()
+            guard let buffer = pool.popLast() else {
+                lock.unlock()
+                return
+            }
             lock.unlock()
-            return
-        }
-        lock.unlock()
 
-        guard let channelData = buffer.floatChannelData else { return }
-        let n = min(frames, Int(buffer.frameCapacity))
-        buffer.frameLength = AVAudioFrameCount(n)
+            guard let channelData = buffer.floatChannelData else { return }
 
-        // 小端 PCM16 → Float。
-        for i in 0..<n {
-            let lo = UInt16(bytes[i * 2])
-            let hi = UInt16(bytes[i * 2 + 1])
-            let sample = Int16(bitPattern: (hi << 8) | lo)
-            channelData[0][i] = Float(sample) / 32768.0
-        }
+            let frames = min(totalFrames - offset, Int(buffer.frameCapacity))
+            buffer.frameLength = AVAudioFrameCount(frames)
 
-        player.scheduleBuffer(buffer) { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.pool.append(buffer)
-            self.lock.unlock()
+            // 小端 PCM16 → Float。
+            for i in 0..<frames {
+                let src = (offset + i) * 2
+                let lo = UInt16(bytes[src])
+                let hi = UInt16(bytes[src + 1])
+                let sample = Int16(bitPattern: (hi << 8) | lo)
+                channelData[0][i] = Float(sample) / 32768.0
+            }
+
+            player.scheduleBuffer(buffer) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.pool.append(buffer)
+                self.lock.unlock()
+            }
+
+            offset += frames
         }
     }
 }

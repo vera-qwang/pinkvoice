@@ -63,8 +63,12 @@ final class MonitorPlayer {
     /// 初始化。
     init(engine: AVAudioEngine) {
         self.engine = engine
-        // 20 ms 一块 —— 和会话的 IO 缓冲时长一致。
-        self.framesPerBuffer = AVAudioFrameCount(AudioSession.sampleRate * 0.02)
+        // 一块的容量要和**采集 tap 的块大小**对齐（2048 帧）。
+        //
+        // 之前是 20 ms = 960 帧，而 tap 一次给 2048 帧 ——
+        // `write` 里 `min(count, frameCapacity)` 就把后面 1088 帧丢了，
+        // 返听听起来是断续的（等于只播了一半）。
+        self.framesPerBuffer = AVAudioFrameCount(AudioSession.sampleRate * 0.043)
         self.format = AVAudioFormat(
             standardFormatWithSampleRate: AudioSession.sampleRate,
             channels: 1
@@ -161,29 +165,39 @@ final class MonitorPlayer {
         let n = min(count, sourceCount)
         guard n > 0 else { return }
 
-        lock.lock()
-        // 池空 = 播放线程跟不上 → 丢这一块。
-        guard let buffer = pool.popLast() else {
+        // **分块**：一块装不下就排多块。
+        //
+        // 不这么做的话，`min(块大小, 容量)` 会把超出的部分直接丢掉 ——
+        // 采集块偶尔比缓冲容量大（tap 的块大小不保证恒定），
+        // 丢掉就是断续。
+        var offset = 0
+        while offset < n {
+            lock.lock()
+            // 池空 = 播放线程跟不上 → 丢剩下的。
+            guard let buffer = pool.popLast() else {
+                lock.unlock()
+                return
+            }
+            inFlight += 1
             lock.unlock()
-            return
-        }
-        inFlight += 1
-        lock.unlock()
 
-        guard let channelData = buffer.floatChannelData else { return }
-        let frames = min(n, Int(buffer.frameCapacity))
-        buffer.frameLength = AVAudioFrameCount(frames)
-        for i in 0..<frames {
-            channelData[0][i] = source[i]
-        }
+            guard let channelData = buffer.floatChannelData else { return }
+            let frames = min(n - offset, Int(buffer.frameCapacity))
+            buffer.frameLength = AVAudioFrameCount(frames)
+            for i in 0..<frames {
+                channelData[0][i] = source[offset + i]
+            }
 
-        // 播完还回池子。
-        player.scheduleBuffer(buffer) { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.inFlight -= 1
-            self.pool.append(buffer)
-            self.lock.unlock()
+            // 播完还回池子。
+            player.scheduleBuffer(buffer) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.inFlight -= 1
+                self.pool.append(buffer)
+                self.lock.unlock()
+            }
+
+            offset += frames
         }
     }
 
