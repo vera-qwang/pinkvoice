@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  `xcodebuild -exportArchive` 的导出选项。
+
+  ## 为什么需要这个文件
+
+  `xcodebuild archive` 只产出 `.xcarchive`（里面是 `.app`），**没有 `.ipa`**。
+  要拿到能上传的 `.ipa`，必须再跑一次 `-exportArchive`，而它要一份
+  ExportOptions.plist 说明「导出成什么用途」。
+
+  ## 关键字段
+
+  - `method = app-store-connect`：导成 **App Store 分发**包。
+    （Xcode 15.3 之前叫 `app-store`；Xcode 26+ 用 `app-store-connect`。）
+  - `uploadSymbols = true`：把 dSYM 一起传上去 ——
+    App Store Connect 才能把线上的崩溃堆栈还原成函数名。
+  - `signingStyle = automatic`：用 Xcode 自动管理签名
+    （CI 里已经导入了证书和描述文件，自动模式会去挑对应的那个）。
+
+  ## 团队的 Team ID
+
+  `teamID` 留空 —— 由 `-allowProvisioningUpdates` + 环境里的证书决定。
+  如果你的 Xcode 有多个团队，导出时可能需要在命令行显式传
+  `-teamID <你的 Team ID>`。
+-->
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>uploadSymbols</key>
+	<true/>
+	<key>uploadBitcode</key>
+	<false/>
+	<key>stripSwiftSymbols</key>
+	<true/>
+	<key>compileBitcode</key>
+	<false/>
+</dict>
+</plist>

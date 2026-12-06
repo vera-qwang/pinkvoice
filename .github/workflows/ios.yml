@@ -242,7 +242,7 @@ jobs:
           cp "$RUNNER_TEMP/PinkVoice.mobileprovision" \
             "$HOME/Library/MobileDevice/Provisioning Profiles/"
 
-      - name: 归档
+      - name: 归档 + 导出 ipa
         env:
           DEVELOPMENT_TEAM: ${{ secrets.IOS_DEVELOPMENT_TEAM }}
           CODE_SIGN_IDENTITY: ${{ secrets.IOS_CODE_SIGN_IDENTITY }}
@@ -250,12 +250,19 @@ jobs:
         run: |
           cd apps/ios
           set -o pipefail
-          # 签名参数走命令行 —— 不改 project.yml。
+
+          # 版本号从 tag 来（v0.2.1 → 0.2.1），build 号用 run number。
           #
-          # 为什么不写进 project.yml：
-          # 1. 那个文件在**版本库里**，不能塞 CI 专属的签名设置；
-          # 2. XcodeGen 的 `settings` 只能有一块，追加第二块会让 YAML 重复键；
-          # 3. 命令行传参最直白 —— 签名配置全在 secrets 里，不落盘。
+          # **build 号必须每次都不同** —— 同一个 CFBundleVersion 传第二次
+          # 会被 App Store Connect 拒收（"The bundle version must be higher"）。
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
+            VERSION="0.2.1"
+          fi
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}"
+          echo "版本：$VERSION ($BUILD_NUMBER)"
+
+          # 第一步：归档。产出 .xcarchive（里面是 .app），**还没有 .ipa**。
           xcodebuild archive \
             -project PinkVoice.xcodeproj \
             -scheme PinkVoice \
@@ -265,28 +272,47 @@ jobs:
             DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
             CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" \
             PROVISIONING_PROFILE_SPECIFIER="$PROVISIONING_PROFILE_SPECIFIER" \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            -allowProvisioningUpdates \
             | xcbeautify
+
+          # 第二步：导出 .ipa。**这一步不能省** ——
+          # `archive` 只给 .app，App Store 要的是 .ipa。
+          # 导出选项在 ExportOptions.plist（method = app-store-connect）。
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/PinkVoice.xcarchive" \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath "$RUNNER_TEMP/PinkVoice-ipa" \
+            -allowProvisioningUpdates \
+            | xcbeautify
+
+          ls -la "$RUNNER_TEMP/PinkVoice-ipa"
 
       - name: 上传到 TestFlight
         if: env.SKIP_UPLOAD != '1'
         env:
-          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          # altool 的三件套：Key ID、Issuer ID、.p8 文件。
+          #
+          # **`--apiKey` 收的是 Key ID，不是文件路径** ——
+          # 给它一个路径的话，它会去 `./private_keys/AuthKey_<那个路径>.p8`
+          # 找文件，然后报一个很难懂的错误。
+          # （`xcrun altool --help` 里写得很清楚。）
+          API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
         run: |
-          # 用 App Store Connect API 密钥上传 —— 不用 Apple ID 密码，
-          # 也不用「应用专用密码」（那个只能用于分发，不能用于上传）。
-          #
-          # `--apiKey` 传的是 **.p8 文件的路径**（不是密钥本身）。
-          #
-          # 顺带说明：`xcrun altool --upload-app` 还在用；
-          # 被 Apple 弃用的是用它做**公证**（notarization），
-          # 那个换成了 `xcrun notarytool`。上传到 App Store 仍是 altool。
-          printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$RUNNER_TEMP/AuthKey.p8"
-          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+          # .p8 放到 altool 会去找的位置（~/private_keys/AuthKey_<KEYID>.p8）。
+          # 这样只需给 Key ID，不用再传路径。
+          mkdir -p "$HOME/private_keys"
+          printf '%s' "$API_KEY_P8" > "$HOME/private_keys/AuthKey_$API_KEY_ID.p8"
+          chmod 600 "$HOME/private_keys/AuthKey_$API_KEY_ID.p8"
 
           xcrun altool --upload-app \
-            -f "$RUNNER_TEMP/PinkVoice.xcarchive/Products/Applications/PinkVoice.ipa" \
+            -f "$RUNNER_TEMP/PinkVoice-ipa/PinkVoice.ipa" \
             -t ios \
-            --apiKey "$RUNNER_TEMP/AuthKey.p8" \
+            --apiKey "$API_KEY_ID" \
+            --apiIssuer "$API_ISSUER_ID" \
             --verbose
 
       - name: 归档产物

@@ -9,6 +9,10 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
+    # 版本号默认值。CI 会用 tag 和 run number 覆盖 ——
+    # 每次上传的 build 号必须不同，否则 App Store Connect 拒收。
+    MARKETING_VERSION: "0.2.1"
+    CURRENT_PROJECT_VERSION: "1"
     # ---- 共享核心的 framework（两个 target 都要）----
     #
     # 放在**项目级**而不是 PinkVoice target 级 ——

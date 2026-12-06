@@ -98,11 +98,77 @@ App 内不含任何广告、内购、账号系统或统计 SDK。
 
 ---
 
+## 怎么上传
+
+两条路，**推荐第一条**。
+
+### A. GitHub Actions（推荐）
+
+1. 在 Apple Developer 门户 / App Store Connect 准备好：
+   - **Distribution** 证书（.p12，带私钥）
+   - **App Store** 描述文件（.mobileprovision）
+   - App Store Connect API 密钥（.p8）
+2. 跑一次：
+
+   ```bash
+   ./scripts/setup-ios-secrets.sh \
+       ~/certs/dist.p12 \
+       ~/certs/PinkVoice.mobileprovision \
+       ~/Downloads/AuthKey_ABC1234567.p8
+   ```
+
+   它会输出几段 base64 和几个提醒，按提示贴到
+   GitHub 仓库 Settings → Secrets and variables → Actions。
+
+3. 打 tag 推送：
+
+   ```bash
+   git tag v0.2.2
+   git push origin v0.2.2
+   ```
+
+   `.github/workflows/ios.yml` 的 `testflight` job 会：
+   归档 → 导出 ipa → 上传 TestFlight。
+
+4. 到 App Store Connect → TestFlight 看构建（处理要几分钟）。
+
+### B. 本地（有 Xcode 时）
+
+```bash
+cd apps/ios
+xcodegen generate
+
+# 归档（.xcarchive 里是 .app，还没有 .ipa）
+xcodebuild archive \
+  -project PinkVoice.xcodeproj -scheme PinkVoice \
+  -configuration Release -destination 'generic/platform=iOS' \
+  -archivePath build/PinkVoice.xcarchive \
+  -allowProvisioningUpdates
+
+# 导出 .ipa（这一步不能省）
+xcodebuild -exportArchive \
+  -archivePath build/PinkVoice.xcarchive \
+  -exportOptionsPlist ExportOptions.plist \
+  -exportPath build/ipa \
+  -allowProvisioningUpdates
+
+# 上传。注意 --apiKey 收的是 **Key ID**，不是文件路径
+mkdir -p ~/private_keys
+cp ~/Downloads/AuthKey_ABC1234567.p8 ~/private_keys/
+xcrun altool --upload-app -f build/ipa/PinkVoice.ipa -t ios \
+  --apiKey ABC1234567 \
+  --apiIssuer 69a6de70-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
+  --verbose
+```
+
 ## 上传前检查清单
 
 - [ ] `Info.plist` 里的 `NSMicrophoneUsageDescription` 文案与本文一致
-- [ ] 版本号 `CFBundleShortVersionString` / `CFBundleVersion` 递增
-      （`Info.plist` 里写死了，改的时候记得同步）
+- [ ] **build 号必须每次不同**。
+      现在 `Info.plist` 用的是 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`，
+      默认值在 `project.yml`；CI 会用 **tag** 当版本号、**run number** 当 build 号。
+      同一个 build 号传第二次会被 App Store Connect 拒收
+      （"The bundle version must be higher"）。
 - [ ] **App 图标**：`apps/ios/PinkVoice/Assets.xcassets/AppIcon.appiconset/`
       里是 1024×1024。**注意**：现在这张是从 `docs/logo.png`（512×512）
       放大来的，会略软。如果有 1024 的原始图，替换掉更清楚。

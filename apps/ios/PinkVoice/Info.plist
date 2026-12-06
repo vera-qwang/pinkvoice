@@ -16,10 +16,15 @@
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<!-- 版本号用 Xcode 的构建变量，不是写死的。
+	     写死的话第二次上传会被 App Store Connect 拒收
+	     （同一个 CFBundleVersion 不能传两次）。
+	     默认值在 project.yml 的 MARKETING_VERSION / CURRENT_PROJECT_VERSION，
+	     CI 会用 tag 和 run number 覆盖。 -->
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.1</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
