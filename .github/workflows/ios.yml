@@ -54,15 +54,33 @@ jobs:
         # ~/.konan 在 CI 上偶尔不可写；放仓库内更稳。
         run: echo "KONAN_DATA_DIR=$PWD/.konan" >> "$GITHUB_ENV"
 
-      - name: 装 XcodeGen
-        # 工程定义是**文本**（project.yml），用 XcodeGen 生成 .xcodeproj ——
-        # 不提交 pbxproj，避免多人改工程时的合并冲突。
-        run: brew install xcodegen
+      - name: 装工具
+        # - XcodeGen：工程定义是**文本**（project.yml），生成 .xcodeproj。
+        #   不提交 pbxproj，避免多人改工程时的合并冲突。
+        # - xcbeautify：把 xcodebuild 的天书日志变成可读的。
+        #   **GitHub 的 macOS runner 上默认没有**，得自己装 ——
+        #   不装的话 `| xcbeautify` 会直接报 command not found。
+        run: brew install xcodegen xcbeautify
 
       - name: 生成 Xcode 工程
         run: |
           cd apps/ios
           xcodegen generate
+
+      - name: 选一个可用的模拟器
+        # 不写死 `iPhone 15` —— 不同 Xcode 版本自带的模拟器不一样
+        # （Xcode 16 是 iPhone 16 系列）。写死的话换 runner 就挂。
+        run: |
+          DEVICE=$(xcrun simctl list devices available \
+            | grep -oE 'iPhone [0-9]+( Pro Max| Pro| Plus| mini)?' \
+            | head -1)
+          if [ -z "$DEVICE" ]; then
+            echo "找不到任何 iPhone 模拟器"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "选中模拟器：$DEVICE"
+          echo "SIM_DEVICE=$DEVICE" >> "$GITHUB_ENV"
 
       - name: 共享核心单测（iOS 模拟器）
         # 真的在 iOS 上跑一遍那些断言 —— 不是只编译。
@@ -114,19 +132,21 @@ jobs:
           xcodebuild build \
             -project PinkVoice.xcodeproj \
             -scheme PinkVoice \
-            -destination 'platform=iOS Simulator,name=iPhone 15' \
+            -destination 'generic/platform=iOS Simulator' \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
             | xcbeautify
 
       - name: iOS App 单测
+        # 测试必须指定**具体设备**（`generic/...` 只能用来 build）。
+        # 设备名是上一步从 `simctl` 里选出来的。
         run: |
           cd apps/ios
           set -o pipefail
           xcodebuild test \
             -project PinkVoice.xcodeproj \
             -scheme PinkVoice \
-            -destination 'platform=iOS Simulator,name=iPhone 15' \
+            -destination "platform=iOS Simulator,name=$SIM_DEVICE" \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
             | xcbeautify
@@ -168,13 +188,28 @@ jobs:
       - name: Kotlin/Native 工具链放仓库内
         run: echo "KONAN_DATA_DIR=$PWD/.konan" >> "$GITHUB_ENV"
 
-      - name: 装 XcodeGen
-        run: brew install xcodegen
+      - name: 装工具
+        run: brew install xcodegen xcbeautify
 
       - name: 生成 Xcode 工程
         run: |
           cd apps/ios
           xcodegen generate
+
+      - name: 选一个可用的模拟器
+        # 不写死 `iPhone 15` —— 不同 Xcode 版本自带的模拟器不一样
+        # （Xcode 16 是 iPhone 16 系列）。写死的话换 runner 就挂。
+        run: |
+          DEVICE=$(xcrun simctl list devices available \
+            | grep -oE 'iPhone [0-9]+( Pro Max| Pro| Plus| mini)?' \
+            | head -1)
+          if [ -z "$DEVICE" ]; then
+            echo "找不到任何 iPhone 模拟器"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "选中模拟器：$DEVICE"
+          echo "SIM_DEVICE=$DEVICE" >> "$GITHUB_ENV"
 
       - name: 准备签名配置
         # 证书与描述文件从 Apple Developer 门户导出的 p12 + provisioning profile。
