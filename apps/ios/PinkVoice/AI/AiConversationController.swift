@@ -92,8 +92,23 @@ final class AiConversationController: ObservableObject {
     /// 清掉 API Key。
     func clearApiKey() {
         settingsStore.clearApiKey()
-        var updated = state.settings
-        updated = updated.copy(apiKey: "")
+        // `doCopy` 不是 `copy` —— 见 AiSettings+Swift.swift 里的说明。
+        let updated = state.settings.doCopy(
+            workspaceId: state.settings.workspaceId,
+            region: state.settings.region,
+            apiKey: "",
+            customEndpoint: state.settings.customEndpoint,
+            entryModel: state.settings.entryModel,
+            frontModel: state.settings.frontModel,
+            voice: state.settings.voice,
+            turnMode: state.settings.turnMode,
+            silenceWait: state.settings.silenceWait,
+            micWhileAiSpeaks: state.settings.micWhileAiSpeaks,
+            includePitch: state.settings.includePitch,
+            language: state.settings.language,
+            greetingEnabled: state.settings.greetingEnabled,
+            setupCompleted: state.settings.setupCompleted
+        )
         saveSettings(updated)
     }
 

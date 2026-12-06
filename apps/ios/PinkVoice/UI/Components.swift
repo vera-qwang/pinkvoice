@@ -36,13 +36,13 @@ struct CentsGauge: View {
             let halfRange = size.width / 2
 
             // 轨道
-            var track = Path(roundedRect: CGRect(x: 0, y: axisY - 3, width: size.width, height: 6),
+            let track = Path(roundedRect: CGRect(x: 0, y: axisY - 3, width: size.width, height: 6),
                              cornerRadius: 3)
             context.fill(track, with: .color(palette.axisLabel.opacity(0.18)))
 
             // 唱准区 ±10 cent
             let inTuneWidth = inTuneCents / rangeCents * halfRange
-            var zone = Path(
+            let zone = Path(
                 roundedRect: CGRect(
                     x: halfRange - inTuneWidth,
                     y: axisY - 3,
@@ -100,10 +100,13 @@ struct CentsGauge: View {
         in context: inout GraphicsContext,
         size: CGSize
     ) {
+        // 注意用 `foregroundColor` 而不是 `foregroundStyle` ——
+        // 只有前者返回 `Text` 本身（后者返回 `some View`），
+        // 而 `GraphicsContext.draw` 要的是 `Text`。
         context.draw(
             Text(text)
                 .font(.system(size: 10))
-                .foregroundStyle(palette.axisLabel),
+                .foregroundColor(palette.axisLabel),
             at: point,
             anchor: .topLeading
         )
@@ -131,7 +134,7 @@ struct LevelMeter: View {
             let h = size.height
 
             // 底槽
-            var groove = Path(
+            let groove = Path(
                 roundedRect: CGRect(x: 0, y: 0, width: w, height: h),
                 cornerRadius: w / 2
             )
@@ -140,7 +143,7 @@ struct LevelMeter: View {
             // 填充
             let filled = max(0, min(1, level)) * h
             if filled > 1 {
-                var bar = Path(
+                let bar = Path(
                     roundedRect: CGRect(x: 0, y: h - filled, width: w, height: filled),
                     cornerRadius: w / 2
                 )

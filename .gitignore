@@ -41,6 +41,9 @@ dist/
 __pycache__/
 *.pyc
 
+# swiftc 的模块缓存（类型检查时用）
+.build-cache/
+
 # ---- iOS / Kotlin Multiplatform ----
 
 # Kotlin/Native 工具链（每个平台一份，几个 GB）。

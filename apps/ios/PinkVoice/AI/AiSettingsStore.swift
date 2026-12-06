@@ -106,7 +106,7 @@ private final class IosEditor: AiPrefsEditor {
     func commit() {
         for (key, value) in strings {
             if key == apiKeyAccount {
-                KeychainStore.setString(value, account: apiKeyAccount)
+                _ = KeychainStore.setString(value, account: apiKeyAccount)
                 continue
             }
             if let value {
@@ -120,7 +120,7 @@ private final class IosEditor: AiPrefsEditor {
         }
         for key in removals {
             if key == apiKeyAccount {
-                KeychainStore.delete(account: apiKeyAccount)
+                _ = KeychainStore.delete(account: apiKeyAccount)
             } else {
                 defaults.removeObject(forKey: key)
             }

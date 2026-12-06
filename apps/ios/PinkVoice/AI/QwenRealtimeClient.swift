@@ -59,7 +59,9 @@ final class QwenRealtimeClient {
     /// 连上服务端。
     func connect() {
         guard let url = URL(string: endpoint) else {
-            listener.onError("服务地址不合法：\(endpoint)")
+            // 错误也走协议事件 —— 回调只有一个入口（handle(event:），
+            // 平台侧 switch 起来才不用到处找「哪儿报错了」。
+            listener.handle(event: QwenSessionEvent.Error(message: "服务地址不合法：\(endpoint)"))
             return
         }
         self.url = url
