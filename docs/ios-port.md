@@ -589,6 +589,142 @@ Kotlin 插件的 `embedAndSignAppleFrameworkForXcode` 一次只能处理一个 f
 2. XcodeGen 的 `settings` 只能有一块，追加第二块会让 YAML 重复键；
 3. 命令行传参最直白：`xcodebuild ... DEVELOPMENT_TEAM=... CODE_SIGN_IDENTITY=...`。
 
+## XcodeGen 的 framework 搜索路径：`xcode-frameworks` 不是 `bin`
+
+`embedAndSignAppleFrameworkForXcode` 把编好的 framework 放在
+
+```
+<模块>/build/xcode-frameworks/<CONFIGURATION>/<SDK_NAME>/
+```
+
+不是 `build/bin/...`。后者是**另一类**任务的产物：
+
+| 任务 | 产物路径 | 用途 |
+|---|---|---|
+| `linkDebugFrameworkIosSimulatorArm64` | `build/bin/iosSimulatorArm64/debugFramework` | 手动链接、测试 |
+| `embedAndSignAppleFrameworkForXcode` | `build/xcode-frameworks/Debug/iphonesimulator` | Xcode 集成 |
+
+两条路径的**命名规则完全不同**（一个按架构 + 小写配置，一个按 Xcode 的大写
+`$(CONFIGURATION)` + `$(SDK_NAME)`）。写错的话症状是链接时「找不到 framework」。
+
+这个路径不是猜的 —— 反编译 Kotlin Gradle 插件的
+`AppleXcodeTasksKt.appleFrameworkDir` 确认的：它先 `.dir("xcode-frameworks")`，
+再拼配置和 SDK。
+
+## 构建脚本不需要传任何 `-P` 参数
+
+`embedAndSignAppleFrameworkForXcode` 从 **Xcode 注入的环境变量**里读构建设置：
+
+```
+CONFIGURATION  SDK_NAME  ARCHS  TARGET_BUILD_DIR  FRAMEWORKS_FOLDER_PATH
+EXPANDED_CODE_SIGN_IDENTITY  ENABLE_USER_SCRIPT_SANDBOXING  ACTION  BUILT_PRODUCTS_DIR
+```
+
+所以脚本就三件事：判断要不要跳过、`cd` 到仓库根、调 Gradle。
+
+之前我传了一堆 `-PXCODE_CONFIGURATION=...` —— 那些**不是插件的接口**，
+纯属虚构。（反编译 `XcodeEnvironment` 类确认的变量名列表。）
+
+## Kotlin 的函数类型在 Swift 里是**装箱**的
+
+这一条很坑，值得单独记。
+
+```kotlin
+var onSamples: ((FloatArray, Int) -> Unit)? = null
+```
+
+导出到 ObjC：
+
+```objc
+@property void (^ _Nullable onSamples)(PVCKotlinFloatArray *, PVCInt *);
+```
+
+注意 `PVCInt *` —— 是**装箱**的 `KotlinInt` 类，不是 `int32_t`。
+Swift 侧拿到 `KotlinInt`，用一下还得 `.int32Value`。
+
+而 **Kotlin 的接口**导出成 ObjC protocol，方法参数**保持基本类型**：
+
+```objc
+@protocol PVCPitchAnalyzerBridgeAnalysisListener
+- (void)onSamplesSamples:(PVCKotlinFloatArray *)samples count:(int32_t)count;
+@end
+```
+
+Swift 侧直接就是 `Int32`。
+
+所以凡是**跨语言要用的回调**，定义成 `fun interface` 而不是函数类型：
+
+```kotlin
+fun interface AnalysisListener {
+    fun onSamples(samples: FloatArray, count: Int)
+}
+fun setAnalysisSamplesListener(listener: AnalysisListener?)
+```
+
+代价是 Swift 侧要写一个 class 去 conform（ObjC protocol 是 class-bound，
+`struct` 不行），但换来的是**没有装箱转换**。
+
+## 在没有 Xcode 的机器上做 iOS 类型检查
+
+这台机器只有 Command Line Tools（后来连它也被清掉了），
+没有完整 Xcode。所以「Swift 能不能编译」一直验不了。
+
+绕过的办法：
+
+1. **弄到 swiftc**：从 swift.org 下 macOS 的 `.pkg`（1.1 GB），
+   `/usr/bin/xar -xf` 解开（**不需要 root**），里面的
+   `usr/bin/swiftc` 可以直接用。
+2. **用 macOS SDK 顶替 iOS SDK**：
+   - `AVAudioSession` / `AVAudioApplication` 在 macOS 上标了 unavailable，
+     `-Xfrontend -disable-availability-checking` 能关掉这类检查；
+   - `import UIKit` 在 macOS 上直接没有 —— 给一个**只声明用到的 API** 的桩模块。
+3. **XCTest 不在 SDK 里**（在 Xcode 的 Platforms 目录），也要桩。
+
+这套东西做成了 `tools/typecheck_ios_swift.py`。
+
+### 三个「别骗自己」的细节
+
+**第一，先验证 swiftc 真的能跑。**
+
+`/usr/bin/swiftc` 是个 **xcrun shim**。工具链没了的时候 shim 还在，
+但一跑就失败。第一版没验，结果工具拿着坏掉的 shim 跑了一遍、
+**stderr 里一行 `error:` 都没有**（全是 xcrun 的抱怨），
+于是报了「类型检查通过」。
+
+**这就是假绿。** 这个项目已经吃过一次亏（`Thread.holdsLock` 那个测试），
+所以现在：跑之前先 `swiftc --version` 确认输出里有 `Swift version`。
+
+**第二，退出码也要看。**
+
+编译器可能因为别的原因失败（找不到模块、工具链坏了），
+那时候不一定有 `error:` 行。只看错误行就会漏。
+
+**第三，桩会过期。**
+
+桩是为了顶替真文件临时写的。真文件加了 API 而桩没跟上，
+本地检查就会「通过」而真编译会失败 —— 又是假绿。
+
+所以工具做**漂移检查**：比对真文件和桩的公开 API 名字集合，
+不一致就报错并指明「更新桩」。
+
+### 编译器遇到第一个错误就停
+
+这一条差点让我误判：Swift 编译器在某个文件报错后会
+`error: fatalError` 中止，**后面文件的错误不会报**。
+
+所以「只看到一个错误」不代表只有一个错误 —— 修完还得再跑。
+
+也因此，凡是用了 iOS 16+ API 的地方都包了 `#if os(iOS)`：
+
+```swift
+#if os(iOS)
+.contentTransition(.numericText())
+#endif
+```
+
+`#if` 的**假分支不做类型检查**，所以 macOS 上能过、
+iOS 上照常检查（CI 的 `xcodebuild build` 会验）。
+
 ## Kotlin/Native 工具链：走 Maven Central
 
 Kotlin Gradle 插件默认从 `download.jetbrains.com` 的 CDN 拉工具链，

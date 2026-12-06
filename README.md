@@ -391,6 +391,9 @@ iOS 版用**原生 SwiftUI** 写 UI，但**分析核心与 AI 大脑都与 Andro
 注意 iOS 没有「没有 INTERNET 权限」这种系统级承诺，隐私边界只能靠可审计的
 等价物（见 [`docs/privacy.md`](docs/privacy.md)）。
 
+上架材料（描述、隐私标签、审核备注、截图清单）见
+[`docs/app-store.md`](docs/app-store.md)。
+
 ### 仓库结构
 
 ```

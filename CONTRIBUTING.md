@@ -198,7 +198,39 @@ python3 tools/check_kotlin_comments.py .
   `object` → `.shared`；`enum class` → 首字母**小写**的静态属性；
   `sealed interface` → 顶层类；`sealed class` → 嵌套类；
   `data class` 的 `copy()` **默认值没了**（要写全所有参数）。
-- **别用尾逗号**（Swift 6.1+ 的语法，本机 5.7 不认）。
+- **别用尾逗号**（Swift 6.1+ 的语法，Swift 5.x 不认）。
+- **跨语言的回调定义成 `fun interface`，不要用函数类型** ——
+  Kotlin 的函数类型导出到 Swift 时参数是**装箱**的（`KotlinInt`、`KotlinLong`），
+  而接口导出成 ObjC protocol，参数保持基本类型（`int32_t`、`int64_t`）。
+  见 `docs/ios-port.md` §B。
+
+### 改完 iOS 代码，跑这三个检查
+
+```bash
+# 1. Swift ↔ Kotlin 互操作（成员名、参数标签）
+python3 tools/check_kotlin_interop.py
+
+# 2. Swift 类型检查（不需要 Xcode）
+python3 tools/typecheck_ios_swift.py
+
+# 3. Kotlin 块注释配平
+python3 tools/check_kotlin_comments.py .
+```
+
+第 1、3 个在哪都能跑。第 2 个需要 `swiftc` 和 Kotlin 生成的头文件：
+
+```bash
+./gradlew :core:audio:linkDebugFrameworkIosSimulatorArm64 \
+          :core:ai:linkDebugFrameworkIosSimulatorArm64
+```
+
+（没有完整 Xcode 时这个任务**会失败，但头文件已经生成好了** ——
+类型检查只需要头文件。）
+
+**为什么要在本地跑这些**：iOS 侧最危险的不是算法错，是
+「Swift 调 Kotlin 的 API 调错了」—— 方法名、参数标签、`Int`/`Int32`、
+两个 framework 的同名类型。这些**只有真正编译一次**才会暴露，
+而完整编译需要 Xcode。静态检查能在没有 Xcode 的机器上抓住大部分。
 - 改工程用 `project.yml`（XcodeGen），**不要**手改 `.xcodeproj` ——
   `.xcodeproj` 不进版本库（合并冲突的经典来源）。
 - iOS 的音频会话必须用 **`.measurement` 模式**，
@@ -267,6 +299,10 @@ export PINKVOICE_KEY_PASSWORD=...
 > 不要只放在一台机器上。
 
 ## 发版
+
+iOS 的上架材料（描述、隐私标签、审核备注）在
+[`docs/app-store.md`](docs/app-store.md)；签名材料用
+`scripts/setup-ios-secrets.sh` 整理成 GitHub Secrets。
 
 CI 的 `Release` workflow 只在**打标签**时触发：
 
