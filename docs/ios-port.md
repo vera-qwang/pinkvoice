@@ -125,6 +125,9 @@ CI 的 `core` job（macos runner）会跑完整的
 | `apps/android/src/testAi` | 仅 JVM（AI flavor） | Android 专属的 UI 映射 |
 | `apps/ios/PinkVoiceTests` | 仅 iOS | **互操作层**冒烟测试（不是算法测试） |
 
+> **2026-12-06 更新**：装上 Xcode 27.2 后，iOS 侧已经真的编出来了。
+> `xcodebuild build` 在模拟器（Debug）和真机（Release, arm64）两个配置下都成功。
+
 **分界线是「能不能在 iOS 上跑」**：只要断言不依赖 JVM 专有的东西，
 就往 `commonTest` 放 —— 这样两端跑的是**同一份**断言。
 
@@ -724,6 +727,117 @@ fun setAnalysisSamplesListener(listener: AnalysisListener?)
 
 `#if` 的**假分支不做类型检查**，所以 macOS 上能过、
 iOS 上照常检查（CI 的 `xcodebuild build` 会验）。
+
+## 装上 Xcode 之后才发现的三个真问题
+
+前面所有检查都是「没有 Xcode」时做的，靠的是 macOS SDK + 桩。
+装上 Xcode 27.2 之后第一次真编译，冒出三个之前**全都漏掉**的问题。
+
+### 1. `commonTest` 里还有 JUnit4
+
+`Pcm16Test` 从 `core/ai` 搬到 `core/audio` 时只改了 package，没换 import：
+
+```kotlin
+import org.junit.Assert.assertTrue   // ← JVM 上有 junit 依赖，能编
+```
+
+**JVM 上编得过，iOS 上直接 `Unresolved reference`。**
+
+规则：`core/*/src/commonTest` 里出现 `org.junit` 就是 bug。
+转换脚本：`tools/convert_junit_to_kotlin_test.py`。
+
+### 2. Kotlin 的默认参数在 Swift 侧不存在
+
+```kotlin
+class ReplayBridge(capacityBytes: Int = 48_000 * 2 * 30)
+```
+
+Swift 侧只有 `init(capacityBytes:)` —— 写 `ReplayBridge()` 报
+`'init()' is unavailable`。
+
+（`data class` 的 `copy()` 也是同一个坑，见上面「命名规矩」那节。）
+
+### 3. 桩会掩盖「忘了 import」
+
+`PinkVoiceModel.swift` 里用了 `AVAudioApplication` 但**没有 `import AVFoundation`**。
+
+macOS 的检查里没发现，因为我把 `AVAudioApplication` 的桩
+**直接加进了编译单元** —— 不 import 也能「看见」它。
+
+**这是用桩的代价**：桩让检查能跑起来，但也让「缺 import」这类错误溜过去。
+
+## `-disable-availability-checking` 会把真 bug 一起关掉
+
+这条值得单独记，因为它造成过一次**假绿**。
+
+在没有 iOS SDK 的机器上，为了让 `AVAudioSession`（macOS 上标了
+`unavailable`）能通过检查，我加了：
+
+    -Xfrontend -disable-availability-checking
+
+但这个开关**不只**关掉「某个平台上不可用」，它把 `unavailable` 诊断
+一起关了 —— 而 Kotlin/Native 生成的头文件里，**默认参数对应的那个
+无参构造就是标了 `unavailable` 的**。
+
+于是 `ReplayBridge()` 在「类型检查」里合法，真编译报错。
+
+**现在的做法**：有能力用真 iOS SDK 时，绝不开这个开关；
+只有在完全没有 iOS SDK 的机器上才开，并且明确标注「这类错误查不出来」。
+
+## SwiftUI 的宏：`@State` 也是宏了
+
+Xcode 26+ 里 `@State` / `@Observable` 是**宏**，实现在
+
+    <Xcode>/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins
+
+不给路径时 Swift 会自己去调 `swift-plugin-server`。本机（Xcode 27.2）
+报 `produced malformed response`，`xcodebuild` 直接失败：
+
+```
+error: external macro implementation type 'SwiftUIMacros.StateMacro'
+could not be found for macro 'State()';
+'.../swift-plugin-server' produced malformed response
+```
+
+`project.yml` 里加了：
+
+```yaml
+OTHER_SWIFT_FLAGS: "$(inherited) -plugin-path $(DEVELOPER_DIR)/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins"
+```
+
+用 `$(DEVELOPER_DIR)` 而不是写死 `/Applications/Xcode.app` ——
+Xcode 装在别处（或者 Xcode-beta）也对。
+
+## XCTest 是**两半**
+
+写类型检查工具时踩的：
+
+| 部分 | 路径 |
+|---|---|
+| ObjC 部分（只有 `module.modulemap`） | `<平台>/Developer/Library/Frameworks/XCTest.framework` |
+| Swift 的断言（`XCTAssert*`） | `<平台>/Developer/usr/lib/XCTest.swiftmodule` |
+
+只给前者的话，`import XCTest` 能过，但 `XCTAssertEqual` 找不到。
+两个路径都要给（`-F` 和 `-I`）。
+
+## 真的编出来了
+
+装上 Xcode 之后：
+
+| 检查 | 结果 |
+|---|---|
+| `linkDebugFrameworkIosSimulatorArm64`（两个模块） | 成功 |
+| `xcodebuild build`（Debug / 模拟器） | **BUILD SUCCEEDED** |
+| `xcodebuild build`（Release / 真机 arm64） | **BUILD SUCCEEDED** |
+| 产物里有 Kotlin 符号 | 438 个类 |
+
+产物：
+
+- 模拟器 Debug：`PinkVoice`（thin launcher）+ `PinkVoice.debug.dylib`（13 MB）
+- 真机 Release：`PinkVoice`（4.5 MB 单文件）+ `.dSYM`
+
+（静态 framework 是**链进二进制**的，所以没有 `Frameworks/` 目录 ——
+这不是配置错了。）
 
 ## Kotlin/Native 工具链：走 Maven Central
 
