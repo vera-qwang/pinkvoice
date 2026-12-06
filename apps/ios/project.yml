@@ -9,6 +9,28 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
+    # ---- 共享核心的 framework（两个 target 都要）----
+    #
+    # 放在**项目级**而不是 PinkVoice target 级 ——
+    # 因为测试 target 也要 `import PinkVoiceCore` / `PinkVoiceAI`，
+    # target 级的设置不会传给别的 target。
+    #
+    # ## 为什么是 `build/xcode-frameworks/...`
+    #
+    # `embedAndSignAppleFrameworkForXcode` 把编好的 framework 放在
+    #   <模块>/build/xcode-frameworks/<CONFIGURATION>/<SDK_NAME>/
+    # （Kotlin Gradle 插件里的 `appleFrameworkDir` 就是这个路径 ——
+    #  它 `.dir("xcode-frameworks")` 再拼配置和 SDK）。
+    #
+    # **不是** `build/bin/...` —— 那里是 `linkDebugFrameworkIosSimulatorArm64`
+    # 这类「直接链接」任务的产物，路径形如
+    # `build/bin/iosSimulatorArm64/debugFramework`，
+    # 跟 Xcode 的 `$(CONFIGURATION)` / `$(SDK_NAME)` 对不上，
+    # 链接时会找不到 framework。
+    FRAMEWORK_SEARCH_PATHS:
+      "$(SRCROOT)/../../core/audio/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
+       $(SRCROOT)/../../core/ai/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+    OTHER_LDFLAGS: "$(inherited) -framework PinkVoiceCore -framework PinkVoiceAI"
     # 中文界面：Info.plist 里的文案要按中文本地化
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
@@ -26,93 +48,78 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.vera.pinkvoice
         PRODUCT_NAME: PinkVoice
         INFOPLIST_FILE: PinkVoice/Info.plist
-        # 静态 framework（core/audio 与 core/ai 的产物），不签入仓库 ——
-        # 由 Gradle 构建阶段生成。
-        FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../../core/audio/build/bin/$(CONFIGURATION)/$(SDK_NAME) $(SRCROOT)/../../core/ai/build/bin/$(CONFIGURATION)/$(SDK_NAME)"
-        OTHER_LDFLAGS: "$(inherited) -framework PinkVoiceCore -framework PinkVoiceAI"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_OBJC_BRIDGING_HEADER: ""
         # 架构：真机 arm64 + 模拟器 arm64/x64
         ARCHS: "$(ARCHS_STANDARD)"
     preBuildScripts:
       - name: 构建共享核心 · 音频（Kotlin Multiplatform）
-        # core/audio 是一份 Kotlin 源码，编出 iOS framework。
+        # core/audio 是 Kotlin 源码，这里把它编成 iOS framework 并嵌进 App。
         #
-        # 为什么用 Gradle 而不是「预编译好的 framework」：
+        # ## 为什么用 Gradle 而不是「预编译好的 framework」
+        #
         # 预编译就意味着算法改了要重新发版才能进 iOS ——
-        # 而这个项目的算法还在活跃调整（共振峰、音高跟踪）。
+        # 而这个项目的算法还在活跃调整（音高跟踪、共振峰）。
         #
-        # embedAndSignAppleFrameworkForXcode 是 Kotlin Gradle 插件提供的
-        # 「Xcode 集成」任务：它在 Xcode 的构建阶段被调用，
-        # 把 framework 构出来、嵌进 App、并完成签名。
+        # ## `embedAndSignAppleFrameworkForXcode` 怎么工作
         #
-        # 输入 / 输出：靠 XCODE_CONFIGURATION 等环境变量
-        # 拿 Xcode 的构建设置（这些变量是 Kotlin 插件约定的）。
+        # 它从 **Xcode 的环境变量**里读构建设置
+        # （`CONFIGURATION`、`SDK_NAME`、`ARCHS`、`TARGET_BUILD_DIR`、
+        #  `FRAMEWORKS_FOLDER_PATH`、`EXPANDED_CODE_SIGN_IDENTITY` …）——
+        # 所以**不需要**再传任何 `-P` 参数。
+        #
+        # 它做三件事：编 framework、放进 `build/xcode-frameworks/<配置>/<SDK>/`、
+        # 拷进 App 包并签名。
+        #
+        # ## 那个 OVERRIDE 判断是干什么的
+        #
+        # 从 IDE（Android Studio / IntelliJ）跑 iOS 配置时，
+        # IDE 会先自己构建 Kotlin framework，并设置这个变量。
+        # 这时脚本直接退出，**不重复构建**。
+        # （官方「Direct integration」文档里的标准写法。）
         script: |
           set -euo pipefail
+
+          if [ "YES" = "${OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED:-}" ]; then
+            echo "跳过 Gradle 构建：IDE 已经构建过了"
+            exit 0
+          fi
+
           cd "$SRCROOT/../.."
 
+          # Kotlin/Native 工具链 1.3 GB，放家目录在受限环境里常不可写。
+          # gradle.properties 里设了 downloadFromMaven=true ——
+          # 走 Maven Central 比 download.jetbrains.com 的 CDN 稳。
           export KONAN_DATA_DIR="$PWD/.konan"
           export GRADLE_USER_HOME="$PWD/.gradle-home"
 
-          # framework 的名字要和 core/audio/build.gradle.kts 里的 baseName 对上
-          CONFIGURATION="$CONFIGURATION"
-          case "$CONFIGURATION" in
-            Debug)   FRAMEWORK="debugFramework" ;;
-            Release) FRAMEWORK="releaseFramework" ;;
-            *) echo "未知的构建设置：$CONFIGURATION"; exit 1 ;;
-          esac
-
-          case "$PLATFORM_NAME" in
-            iphoneos)   TARGET="iosArm64" ;;
-            iphonesimulator) TARGET="iosSimulatorArm64" ;;
-            *) echo "未知的平台：$PLATFORM_NAME"; exit 1 ;;
-          esac
-
-          ./gradlew --no-daemon ":core:audio:embedAndSignAppleFrameworkForXcode" \
-            -PXCODE_CONFIGURATION="$CONFIGURATION" \
-            -PXCODE_TARGET_PLATFORM="$PLATFORM_NAME" \
-            -PXCODE_BUILD_DIR="$BUILD_DIR" \
-            -PXCODE_PRODUCT_BUNDLE_IDENTIFIER="$PRODUCT_BUNDLE_IDENTIFIER" \
-            -Pframework="$TARGET/$FRAMEWORK/PinkVoiceCore.framework"
+          ./gradlew --no-daemon ":core:audio:embedAndSignAppleFrameworkForXcode"
         basedOnDependencyAnalysis: false
 
       - name: 构建共享核心 · AI（Kotlin Multiplatform）
         # **另一个** build phase —— 不是上一个里加一行。
         #
-        # Kotlin 插件的 embedAndSignAppleFrameworkForXcode 一次只能处理
-        # 一个 framework（`-Pframework=` 指定哪个就处理哪个）。
-        # 两个 framework 要两个 build phase、两次 Gradle 调用。
+        # Kotlin 插件的 `embedAndSignAppleFrameworkForXcode` 一次只处理
+        # **一个** framework（一个模块一个）。两个模块 → 两个 phase、
+        # 两次 Gradle 调用。
         #
         # 顺序有讲究：音频先、AI 后 ——
         # AI 依赖 core/audio（音高摘要要读音高历史），
         # 这样第二次调用时依赖已经编好了。
         script: |
           set -euo pipefail
+
+          if [ "YES" = "${OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED:-}" ]; then
+            echo "跳过 Gradle 构建：IDE 已经构建过了"
+            exit 0
+          fi
+
           cd "$SRCROOT/../.."
 
           export KONAN_DATA_DIR="$PWD/.konan"
           export GRADLE_USER_HOME="$PWD/.gradle-home"
 
-          CONFIGURATION="$CONFIGURATION"
-          case "$CONFIGURATION" in
-            Debug)   FRAMEWORK="debugFramework" ;;
-            Release) FRAMEWORK="releaseFramework" ;;
-            *) echo "未知的构建设置：$CONFIGURATION"; exit 1 ;;
-          esac
-
-          case "$PLATFORM_NAME" in
-            iphoneos)   TARGET="iosArm64" ;;
-            iphonesimulator) TARGET="iosSimulatorArm64" ;;
-            *) echo "未知的平台：$PLATFORM_NAME"; exit 1 ;;
-          esac
-
-          ./gradlew --no-daemon ":core:ai:embedAndSignAppleFrameworkForXcode" \
-            -PXCODE_CONFIGURATION="$CONFIGURATION" \
-            -PXCODE_TARGET_PLATFORM="$PLATFORM_NAME" \
-            -PXCODE_BUILD_DIR="$BUILD_DIR" \
-            -PXCODE_PRODUCT_BUNDLE_IDENTIFIER="$PRODUCT_BUNDLE_IDENTIFIER" \
-            -Pframework="$TARGET/$FRAMEWORK/PinkVoiceAI.framework"
+          ./gradlew --no-daemon ":core:ai:embedAndSignAppleFrameworkForXcode"
         basedOnDependencyAnalysis: false
 
   PinkVoiceTests:
