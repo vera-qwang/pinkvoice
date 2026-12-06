@@ -20,7 +20,7 @@
 | `INTERNET` | **没有** | 有 |
 | 第三方运行时依赖 | **零** | 一个：Java-WebSocket（Apache-2.0） |
 
-AI 版的代码全部在 `app/src/ai/`，主版**不编译**它们；两边靠
+AI 版的代码全部在 `apps/android/src/ai/`，主版**不编译**它们；两边靠
 `rememberAiTabs(engine)` 这个接缝连起来（`src/offline` 返回空列表，
 `src/ai` 返回 AI 对话入口）。
 
@@ -631,7 +631,7 @@ AI 版必须联网、必须把音频发出去，否则模型听不到你。READM
 
 ## 9. 验证
 
-- 单测：`./gradlew :app:testAiDebugUnitTest`
+- 单测：`./gradlew :apps:android:testAiDebugUnitTest`
   （事件解析、端点拼接、提示词、状态机、base64、Pcm16 等纯逻辑）
 - 权限门禁：`./scripts/verify-apk-permissions.sh`
 - 真机：填好百炼配置 → 测试连接 → 点麦克风 → 说话 → 听 AI 回话 →
@@ -649,7 +649,7 @@ AI 版必须联网、必须把音频发出去，否则模型听不到你。READM
 
 主版的卖点是「没有 `INTERNET` 权限」。加了开关就得加权限，
 承诺就废了。所以做成两个 flavor：主版永远不编译 AI 的代码，
-连 `INTERNET` 权限声明都只存在于 `app/src/ai/AndroidManifest.xml`。
+连 `INTERNET` 权限声明都只存在于 `apps/android/src/ai/AndroidManifest.xml`。
 
 ## 为什么从「OpenAI 兼容 + 系统识别器」改成「百炼实时语音」
 

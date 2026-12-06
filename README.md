@@ -83,7 +83,7 @@
 `pinkvoice-<版本>.apk`（主版）或 `pinkvoice-ai-<版本>.apk`（AI 版）。
 也可以直接点上面的按钮。
 
-- 两个版本都需要 Android 8.0（API 26）及以上（`app/build.gradle.kts` 里两个 flavor 的 `minSdk`）
+- 两个版本都需要 Android 8.0（API 26）及以上（`apps/android/build.gradle.kts` 里两个 flavor 的 `minSdk`）
 - 首次安装要在系统里允许「安装未知来源应用」
 - 正式版用项目自己的密钥签名（`CN=PinkVoice`），**升级时请用同一个来源的 APK**——
   换了签名系统就不让覆盖安装，只能卸载重装（App 数据会丢）
@@ -103,15 +103,15 @@ git clone https://github.com/vera-qwang/pinkvoice.git
 cd pinkvoice
 
 # 主版（无网络）
-./gradlew :app:assembleOfflineDebug
-adb install -r app/build/outputs/apk/offline/debug/app-offline-debug.apk
+./gradlew :apps:android:assembleOfflineDebug
+adb install -r apps/android/build/outputs/apk/offline/debug/android-offline-debug.apk
 
 # AI 版（Android 13+）
-./gradlew :app:assembleAiDebug
-adb install -r app/build/outputs/apk/ai/debug/app-ai-debug.apk
+./gradlew :apps:android:assembleAiDebug
+adb install -r apps/android/build/outputs/apk/ai/debug/android-ai-debug.apk
 
 # 两套单测
-./gradlew :app:testOfflineDebugUnitTest :app:testAiDebugUnitTest
+./gradlew :apps:android:testOfflineDebugUnitTest :apps:android:testAiDebugUnitTest
 ```
 
 需要 JDK 17+ 与 Android SDK（compileSdk 36）。`local.properties` 已被 gitignore
@@ -220,7 +220,7 @@ AI 说完曲线自动恢复，中间留一段干净的断口。
 - **没有广告**：不接广告 SDK，不展示横幅/插屏/开屏，不做任何行为定向
 - **没有内购、没有订阅、没有账号**——装了就是装了，不需要注册，也不会有付费墙
 
-这些是主版的承诺，你可以直接打开 `app/src/main/AndroidManifest.xml` 核实每一条。
+这些是主版的承诺，你可以直接打开 `apps/android/src/main/AndroidManifest.xml` 核实每一条。
 把源码摊开，是让"不收集数据"这件事可被验证，而不只是可被相信。
 
 ### AI 版（`com.vera.pinkvoice.ai`）
@@ -240,7 +240,7 @@ AI 版是**另一个包名的独立 APK**，可以和主版并存；它需要联
 - 对话**不落盘**，退出 App 即清空；没有遥测、没有广告
 - 费用由百炼按用量收取（`live` 按秒、双工更流畅；`realtime-flash` 按 token 更便宜）；
   AI 可能出错，不构成医疗、心理或语音治疗建议
-- 网络/权限边界在 `app/src/ai/AndroidManifest.xml` 与 `app/src/ai/` 里，可以逐行核对；
+- 网络/权限边界在 `apps/android/src/ai/AndroidManifest.xml` 与 `apps/android/src/ai/` 里，可以逐行核对；
   也可以直接对 APK 跑 `aapt dump permissions` 看主版没有 `INTERNET`、AI 版有
 
 > **debug 版的诊断例外**：debug 构建会注册一个诊断广播接收器
@@ -319,6 +319,29 @@ AI 版的下一步：
 4. **实时音高校正播放**（Auto-Tune）：需要做 formant correction；
 5. **前台服务 + 息屏继续测量**。
 
+### iOS 版（进行中）
+
+iOS 版用**原生 SwiftUI** 写 UI，但**分析核心与 Android 共用同一份实现**
+（`core/audio`，Kotlin Multiplatform）—— 两端读数必须一致，
+否则「用音分指针表练声」这个前提就塌了。移植的边界、踩坑与数值一致性口径见
+[`docs/ios-port.md`](docs/ios-port.md)。
+
+首版范围：F0 曲线、音分指针表、读数与统计、同步返听（含蓝牙自动启停）、
+内存回放、频率范围缩放、降噪、三档外观、设置面板、AI 实时语音对话。
+**不做**共振峰页与元音训练页。
+
+注意 iOS 没有「没有 INTERNET 权限」这种系统级承诺，隐私边界只能靠可审计的
+等价物（见 `docs/ios-port.md` §7）。
+
+### 仓库结构
+
+```
+apps/android/     Android 应用（Compose UI + 平台音频胶水）
+apps/ios/         iOS 应用（SwiftUI）
+core/audio/       纯 DSP 核心（Kotlin Multiplatform，Android 与 iOS 共用）
+core/ai/          AI 协议大脑（Kotlin Multiplatform，Android 与 iOS 共用）
+```
+
 ### 为什么开源
 
 这个 App 服务的是一群长期缺少工具支持的人。把它开源，意味着：
@@ -333,7 +356,7 @@ AI 版的下一步：
 因为一加，它就不再是这个项目了。
 
 AI 版是一个**单独的构建**，它确实需要联网，所以网络边界也被摊开写清楚了：
-`app/src/ai/AndroidManifest.xml` 才有 `INTERNET`，`app/src/ai/` 才有网络代码，
+`apps/android/src/ai/AndroidManifest.xml` 才有 `INTERNET`，`apps/android/src/ai/` 才有网络代码，
 主版不会编译它们。你可以选择用哪个版本，也可以两个都装。
 
 ## 许可

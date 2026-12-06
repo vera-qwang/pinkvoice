@@ -37,8 +37,8 @@ if [ "$#" -gt 0 ]; then
   APKS=("$@")
 else
   APKS=(
-    "app/build/outputs/apk/offline/debug/app-offline-debug.apk"
-    "app/build/outputs/apk/ai/debug/app-ai-debug.apk"
+    "apps/android/build/outputs/apk/offline/debug/android-offline-debug.apk"
+    "apps/android/build/outputs/apk/ai/debug/android-ai-debug.apk"
   )
 fi
 

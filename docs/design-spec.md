@@ -11,7 +11,7 @@ PinkVoice 的视觉与交互规范。记录当前实现里**实际生效**的值
 > 改 UI 时改 §A；踩坑经验留在 §B，**不要删**——那是这个项目最值钱的部分。
 > 两段之间的横幅就是分界：**§A 是当前事实，§B 是过程记录**。
 
-实现位置：`app/src/main/java/com/vera/pinkvoice/ui/`
+实现位置：`apps/android/src/main/java/com/vera/pinkvoice/ui/`
 （`Theme.kt` 定义全部色板与字号常量，`Components.kt` 是可复用组件，
 `PitchCurve.kt` 是曲线 Canvas，`SpectrogramView.kt` 是频谱图 Canvas，
 `PinkVoiceApp.kt` 负责页面骨架，`VoiceScreen.kt` 负责两个页面的内容与设置面板）

@@ -29,5 +29,8 @@ slf4j-nop = { group = "org.slf4j", name = "slf4j-nop", version.ref = "slf4jNop" 
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+# 共享核心（core/audio、core/ai）用 Kotlin Multiplatform，一份源码出 Android 库与 iOS framework。
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

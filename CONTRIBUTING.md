@@ -23,30 +23,51 @@ sdk.dir=/path/to/android/sdk
 
 或者设置环境变量 `ANDROID_HOME`。
 
+### iOS 侧的环境
+
+编 iOS 目标要 Kotlin/Native 工具链（Kotlin Gradle 插件会自动下载，
+但**下载位置由 `KONAN_DATA_DIR` 决定**）。容器/CI 里家目录常不可写，
+所以推荐把两处缓存都指到仓库内：
+
+```bash
+export KONAN_DATA_DIR="$PWD/.konan"
+export GRADLE_USER_HOME="$PWD/.gradle-home"
+```
+
+`.konan/` 与 `.gradle-home/` 都已在 `.gitignore` 里。
+
+编 iOS 需要 macOS + Xcode。`core/audio` 的 iOS 产物是一个 framework，
+由 `apps/ios` 的 Xcode 工程通过 Gradle 集成构建阶段取用，不签进仓库。
+
 ## 构建与测试
 
 ```bash
 # 主版（无网络，Android 8+）
-./gradlew :app:assembleOfflineDebug
-adb install -r app/build/outputs/apk/offline/debug/app-offline-debug.apk
+./gradlew :apps:android:assembleOfflineDebug
+adb install -r apps/android/build/outputs/apk/offline/debug/android-offline-debug.apk
 
 # AI 版（Android 13+，有 INTERNET）
-./gradlew :app:assembleAiDebug
-adb install -r app/build/outputs/apk/ai/debug/app-ai-debug.apk
+./gradlew :apps:android:assembleAiDebug
+adb install -r apps/android/build/outputs/apk/ai/debug/android-ai-debug.apk
 
 # 单测（不需要设备；两套 flavor 各跑一次）
-./gradlew :app:testOfflineDebugUnitTest :app:testAiDebugUnitTest
+./gradlew :apps:android:testOfflineDebugUnitTest :apps:android:testAiDebugUnitTest
 
 # 权限/包名/label/minSdk 门禁
 ./scripts/verify-apk-permissions.sh
 ```
 
-`src/main` 是共用代码；`src/offline` 只有「没有 AI 页」的 stub；`src/ai` 才是
-AI 版的网络/识别/TTS/UI。`src/test` 是共享单测，`src/testAi` 只属于 AI 版。
+`apps/android/src/main` 是共用代码；`src/offline` 只有「没有 AI 页」的 stub；
+`src/ai` 才是 AI 版的网络/识别/TTS/UI。`src/test` 是共享单测，`src/testAi` 只属于 AI 版。
+
+分析核心已经抽到 `core/audio`（Kotlin Multiplatform，Android 与 iOS 共用）。
+还在 `apps/android` 里的，是**平台胶水**（采集/播放/设备路由）和**线程编排**
+—— 它们依赖 `wait`/`notify`、`Thread.isAlive` 这些 JVM 专有原语，
+Kotlin/Native 上没有对应物，所以各平台自持。
 
 单测有几百个用例，横跨采集、分析、播放、并发、UI 逻辑和 AI 的纯逻辑
 （JSON/SSE/提示词/历史裁剪/错误映射）。**用例数还在长，别在文档里写死数字** ——
-以 `:app:testOfflineDebugUnitTest` / `:app:testAiDebugUnitTest` 的实际输出为准。
+以 `:apps:android:testOfflineDebugUnitTest` / `:apps:android:testAiDebugUnitTest` 的实际输出为准。
 
 改动下面这些模块时**请务必跑测试**：
 
@@ -77,6 +98,52 @@ CI 会在每个 push 和 PR 上自动跑一遍单测和编译，绿了再合。
 4. 如果涉及 UI，尽量附上真机截图（模拟器不能拾取麦克风，曲线截图基本是空的）
 5. 保持 CI 绿
 
+## 仓库结构
+
+```
+apps/android/     Android 应用（Gradle 模块 :apps:android）
+apps/ios/         iOS 应用（SwiftUI，XcodeGen 工程）
+core/audio/       纯 DSP 核心（Gradle 模块 :core:audio，Kotlin Multiplatform）
+core/ai/          AI 协议大脑（Gradle 模块 :core:ai，Kotlin Multiplatform）
+```
+
+`core/audio` 与 `core/ai` 是 **Kotlin Multiplatform** 模块：同一份源码编出
+Android 库与 iOS framework，**Android 与 iOS 的读数因此必然一致** ——
+对这个「用音分指针表练声」的 App 来说，这是硬要求。
+
+模块边界、命名规则、移植期的踩坑见 [`docs/ios-port.md`](docs/ios-port.md)。
+
+三条常见的改动路径：
+
+| 你要改什么 | 动哪里 | 要跑什么 |
+|---|---|---|
+| 只有 Android 的东西 | `apps/android/` | `:apps:android:testOfflineDebugUnitTest :apps:android:testAiDebugUnitTest` |
+| 只有 iOS 的东西 | `apps/ios/` | Xcode 构建 + `core` 的跨平台单测 |
+| 算法核心 | `core/audio/` | 同上，且**必须**在 iOS 侧也跑一遍 |
+
+## commonMain 的硬规则（改 `core/` 之前先看这里）
+
+`core/` 的 `commonMain` 要同时编成 JVM 和 Kotlin/Native，所以有些 JVM 专有的东西
+**在 commonMain 里是编译错误**，不是「警告」：
+
+| 不要用 | 原因 | 改用 |
+|---|---|---|
+| `java.*` / `javax.*` | commonMain 没有 | Kotlin 标准库的等价物 |
+| `kotlin.jvm.Synchronized` | Kotlin 2.1 起在 commonMain **是 error** | 见下 |
+| `kotlin.synchronized(lock) { }` | 只声明在 JVM 的 stdlib 里 | 见下 |
+| `kotlin.jvm.Volatile` | 同上 | `kotlin.concurrent.Volatile`（JVM 上是同一个类型别名，行为一致） |
+| `java.lang.ThreadLocal` | JVM 专有 | 实例字段（`PolynomialRoots` 就是这么改的） |
+| `kotlin.native.concurrent.ThreadLocal` / `freeze()` | freezing API 自 Kotlin 2.1 起是 **error** | 同上 |
+| `String.format` | 只存在于 JVM，且受 locale 影响 | `core/audio` 里的 `formatHz` / `formatFixed` |
+| `java.util.Arrays.sort(a, from, to)` | commonMain 没有区间排序 | 填尾部 + 整表排序（`FormantSmoother` 里是做法与理由） |
+| `System.arraycopy` | JVM 专有 | `copyArray`（语义严格对齐 JDK，见 `ArrayCopy.kt`） |
+| `androidx.annotation.*` / `android.util.Log` | AndroidX / Android 专有 | `DspLog`（expect/actual） |
+
+`@Synchronized` 怎么办见 `docs/ios-port.md` §3。
+
+**平台胶水不进 `core/`**：采集、播放、设备路由、线程编排，各平台自持
+（Android 用 `AudioRecord`/`AudioTrack`，iOS 用 `AVAudioEngine`）。
+
 ## 代码约定
 
 - Kotlin 官方风格（`kotlin.code.style=official`），4 空格缩进
@@ -92,14 +159,14 @@ CI 会在每个 push 和 PR 上自动跑一遍单测和编译，绿了再合。
 - 公共 API 的改动在 PR 描述里单独说明
 - 不要引入新的运行时依赖，除非确实必要；这个 App 的一个卖点是**没有音频框架依赖**，
   纯 `AudioRecord`/`AudioTrack` PCM 链路。AI 版的 JSON 是手写的小实现
-  （`src/ai/net/MiniJson.kt`），不要为了省事引入 Gson/Retrofit
+  （`apps/android/src/ai/net/MiniJson.kt`），不要为了省事引入 Gson/Retrofit
 - **唯一的运行时依赖例外**：`org.java-websocket:Java-WebSocket`（Apache-2.0），
   只在 AI 版（`add("aiImplementation", ...)`）。原因：Android 没有向应用层开放
   WebSocket API（`java.net.http.WebSocket` 不在 `android.jar` 里），
   而百炼实时语音只有 WebSocket 入口。它也是阿里云自家 Android Demo 用的同一个库。
   **必须用 flavor 级依赖**，别改成 `implementation` —— 主版 APK 里不能有它。
-- **网络代码只能放 `src/ai`**；主版不能编译到任何网络类，`INTERNET` 权限只能出现在
-  `src/ai/AndroidManifest.xml`。`scripts/verify-apk-permissions.sh` 会检查这一点
+- **网络代码只能放 `apps/android/src/ai`**；主版不能编译到任何网络类，`INTERNET` 权限只能出现在
+  `apps/android/src/ai/AndroidManifest.xml`。`scripts/verify-apk-permissions.sh` 会检查这一点
 - AI 版密码学/隐私相关的改动（API Key、提示词、对话内容）要特别注意：
   **不要把 Key、对话正文、音频写进日志**；不要把 Key 放进 `savedInstanceState`
 
@@ -126,7 +193,7 @@ export PINKVOICE_KEYSTORE_PASSWORD=...
 export PINKVOICE_KEY_ALIAS=pinkvoice
 export PINKVOICE_KEY_PASSWORD=...
 # 两个 flavor 一起出，或只出其中一个
-./gradlew :app:assembleOfflineRelease :app:assembleAiRelease \
+./gradlew :apps:android:assembleOfflineRelease :apps:android:assembleAiRelease \
   -PversionName=0.1.0 -PversionCode=26111512
 ```
 

@@ -120,8 +120,8 @@ jobs:
           # 关掉配置缓存：签名配置依赖环境变量，配置缓存会让
           # "这次用的是哪个 keystore" 被上一次的结果固化住。
           ./gradlew --no-daemon --stacktrace --no-configuration-cache \
-            :app:assembleOfflineRelease \
-            :app:assembleAiRelease \
+            :apps:android:assembleOfflineRelease \
+            :apps:android:assembleAiRelease \
             -PversionName="${{ steps.ver.outputs.version }}" \
             -PversionCode="${{ steps.ver.outputs.code }}"
 
@@ -131,8 +131,8 @@ jobs:
           mkdir -p dist
           OFFLINE="pinkvoice-${{ steps.ver.outputs.version }}.apk"
           AI="pinkvoice-ai-${{ steps.ver.outputs.version }}.apk"
-          cp app/build/outputs/apk/offline/release/app-offline-release.apk "dist/$OFFLINE"
-          cp app/build/outputs/apk/ai/release/app-ai-release.apk "dist/$AI"
+          cp apps/android/build/outputs/apk/offline/release/android-offline-release.apk "dist/$OFFLINE"
+          cp apps/android/build/outputs/apk/ai/release/android-ai-release.apk "dist/$AI"
           echo "offline=$OFFLINE" >> "$GITHUB_OUTPUT"
           echo "ai=$AI" >> "$GITHUB_OUTPUT"
           ls -lh dist/
