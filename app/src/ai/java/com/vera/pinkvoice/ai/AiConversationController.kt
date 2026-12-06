@@ -702,7 +702,7 @@ class AiConversationController(
         lastPitch = null
     }
 
-    /** 进入/离开对话页。离开时断开会话（实时会话一直挂着会一直计费）。 */
+    /** 离开监测页时断开会话（实时会话一直挂着会一直计费）。 */
     fun setChatVisible(visible: Boolean) {
         if (!visible && _state.value.phase != ChatPhase.Idle) {
             stopSession(null)

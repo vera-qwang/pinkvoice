@@ -56,7 +56,7 @@ import com.vera.pinkvoice.ai.settings.Voices
 /**
  * AI 设置 / 首次配置。
  *
- * 首次进入、配置不完整时，AI 页会直接显示这里；配置好之后从对话页
+ * 首次进入、配置不完整时，AI 页会直接显示这里；配置好之后从监测页
  * 右上角的「AI 设置」进来。
  *
  * 这里刻意把**最终的 WebSocket 地址**显示出来：用户能确认会连到哪。
@@ -622,7 +622,7 @@ fun AiSettingsScreen(
         Spacer(Modifier.height(8.dp))
         if (!canGoBack) {
             Text(
-                text = "填好之后点「保存并开始」，回到对话页。",
+                text = "填好之后点「保存并开始」，回到监测页就能用它说话了。",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

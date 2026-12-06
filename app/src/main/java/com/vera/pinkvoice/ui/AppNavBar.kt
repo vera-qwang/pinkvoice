@@ -165,29 +165,35 @@ private fun NavIconCanvas(icon: NavIcon, tint: Color) {
             // 原来画的是元音图（方框 + 三个点）。
             // 现在 F1/F2 页是时间序列，图标跟着改成「轨迹」的样子 ——
             // 图标要和页面讲同一件事。
+            // 柱状频谱：五根高低不同的柱子，底端对齐。
+            //
+            // 原来画的是「两条横带 + 一条正弦曲线」—— 和 F0 的音高曲线
+            // 太像了，两个标签一眼分不出来。
+            //
+            // F1/F2 页画的是**频谱图**（纵轴频率、横轴时间），
+            // 所以图标就用频谱仪的样子：实心柱、底端对齐、中间高两边低。
+            // 和 F0 的细曲线在形状上也彻底分开。
             NavIcon.VOWEL -> {
-                val inset = w * 0.12f
-                val plotW = w - inset * 2
-                // 两条带（F1 上、F2 下）
-                for (i in 0..1) {
-                    val top = inset + i * (h - inset * 2) * 0.55f
-                    drawLine(
-                        color = tint.copy(alpha = 0.40f),
-                        start = Offset(inset, top),
-                        end = Offset(inset + plotW, top),
-                        strokeWidth = 1.4.dp.toPx(),
+                val barCount = 5
+                // 柱子按频谱包络的高度分布：中间（低频）最高，
+                // 往两边（高频）递减。
+                val heights = floatArrayOf(0.40f, 0.72f, 1.0f, 0.66f, 0.36f)
+                val barW = w * 0.105f
+                val gap = w * 0.075f
+                val totalW = barCount * barW + (barCount - 1) * gap
+                val left = (w - totalW) / 2f
+                val baseline = h * 0.82f
+                val maxH = h * 0.62f
+                for (i in 0 until barCount) {
+                    val barH = maxH * heights[i]
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(left + i * (barW + gap), baseline - barH),
+                        size = Size(barW, barH),
+                        // 圆角 = 半根柱宽 → 胶囊形，顶端是圆的
+                        cornerRadius = CornerRadius(barW / 2f),
                     )
                 }
-                // 曲线：F1 那条带上的一道起伏
-                val path = androidx.compose.ui.graphics.Path()
-                val baseY = inset + (h - inset * 2) * 0.55f
-                for (i in 0..6) {
-                    val t = i / 6f
-                    val x = inset + plotW * t
-                    val y = baseY + kotlin.math.sin(t * 5.2f) * (h - inset * 2) * 0.14f
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                drawPath(path = path, color = tint, style = Stroke(width = 1.8.dp.toPx()))
             }
 
         }
