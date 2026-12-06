@@ -35,11 +35,14 @@ data class AiUiState(
  *
  * @param uiState 状态。主版拿不到这个（返回 null），AI 版用它订阅。
  * @param onToggle 开关对话（接通 / 挂断）。
+ * @param settingsSlot 设置面板里的「AI 对话」分组。
+ *   渲染时把 [onOpen] 传下去 —— 点了就打开 AI 设置页。
  * @param settingsContent AI 设置页。盖在内容区上显示，
  *   [onDone] 是「设置好了，退回去」的回调。
  */
 class AiEntry(
     val uiState: StateFlow<AiUiState>,
     val onToggle: () -> Unit,
+    val settingsSlot: @Composable (onOpen: () -> Unit) -> Unit,
     val settingsContent: @Composable (onDone: () -> Unit) -> Unit,
 )

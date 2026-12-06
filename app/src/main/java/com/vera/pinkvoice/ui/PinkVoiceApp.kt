@@ -262,16 +262,16 @@ fun PinkVoiceApp(
         // AI 对话直接放在监测页的控制条里 ——
         // 没有单独的「对话」页：语音对话是**边练边说**的事，
         // 切到别的页面反而把「看着自己的曲线说话」这件事拆开了。
-        ControlBar(
-            engine = engine,
-            aiEntry = aiEntry,
-            onOpenAiSettings = { aiSettingsOpen = true },
-        )
+        ControlBar(engine = engine, aiEntry = aiEntry)
 
         AppNavBar(
             current = tab,
             tabs = listOf(AppTab.F0, AppTab.FORMANTS),
-            onSelect = { tab = it },
+            // 切页时把 AI 设置页收起来 —— 否则它会一直盖在内容区上。
+            onSelect = {
+                tab = it
+                aiSettingsOpen = false
+            },
         )
     }
 
@@ -283,6 +283,14 @@ fun PinkVoiceApp(
             monitoringAvailable = monitoringAvailable,
             themeMode = themeMode,
             onThemeModeChange = onThemeModeChange,
+            // AI 版的「AI 对话」入口。放最上面 —— 一打开设置就能看到。
+            extraContent = {
+                aiEntry?.settingsSlot?.invoke {
+                    // 设置面板要先关掉 —— 否则它和 AI 设置页会叠在一起。
+                    showSettings = false
+                    aiSettingsOpen = true
+                }
+            },
             noiseLevel = noiseLevel,
             onNoiseLevelChange = { noiseLevel = it },
             gain = gain,
@@ -360,8 +368,6 @@ private fun AppHeader(
 private fun ControlBar(
     engine: VoiceEngine,
     aiEntry: AiEntry?,
-    /** 打开「AI 设置」（覆盖内容区）。 */
-    onOpenAiSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     // rationale 要用 Activity 查——LocalContext 可能是包装过的，取不到就查不到。
@@ -600,20 +606,6 @@ private fun ControlBar(
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                    )
-                    // 「AI 设置」入口。
-                    //
-                    // 以前它在「对话」标签页里 —— 现在没有那个标签了，
-                    // 入口必须在这儿，否则用户第一次配 Key 就没路可走。
-                    Text(
-                        text = "设置",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clickable { onOpenAiSettings() }
-                            // 无障碍：点击区不小于 48 dp
-                            .heightIn(min = 28.dp)
-                            .padding(horizontal = 4.dp),
                     )
                 }
             }

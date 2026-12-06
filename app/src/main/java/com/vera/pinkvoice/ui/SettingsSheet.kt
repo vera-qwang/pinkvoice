@@ -96,6 +96,13 @@ internal fun SettingsSheet(
      * 要复位的是**同一个对象**，否则复位的不是屏幕上那条曲线。
      */
     range: FrequencyRange,
+    /**
+     * 额外的分组（AI 版放「AI 对话」进来）。
+     *
+     * 设置面板在 `src/main`，不能直接引用 `src/ai` 里的东西 ——
+     * 所以给一个 flavor 无关的插槽。主版不传，AI 版传一个入口。
+     */
+    extraContent: @Composable () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // 只有设置面板打开时才订阅延迟明细——面板是折叠的，不该让主界面为它重组
@@ -140,6 +147,11 @@ internal fun SettingsSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Spacer(Modifier.height(2.dp))
+
+                // ---------------- AI 版专属分组 ----------------
+                //
+                // 放最上面 —— 一打开设置就能看到，不用往下滚。
+                extraContent()
 
                 // ---------------- 外观 ----------------
                 GroupLabel("外观")
