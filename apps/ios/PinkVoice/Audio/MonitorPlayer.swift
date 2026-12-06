@@ -123,24 +123,42 @@ final class MonitorPlayer {
         guard isRunning, count > 0 else { return }
 
         // 降噪（共享实现，参数与 Android 版一致）。
-        let toPlay: [Float]
+        //
+        // ## 为什么复用缓冲
+        //
+        // 这段代码在**音频线程**上跑。每块都新分配数组的话，
+        // 分配器抖动可能造成爆音 —— 50 块/秒 × 3 个数组不算多，
+        // 但音频线程上的分配能少就少。
+        //
+        // （剩下那一次在 Kotlin 侧的 `copyOf` 里，改不了 ——
+        // 那边的约定是「返回一份拷贝」。真要再省，
+        // 得让共享核心直接吐 PCM16 字节，Swift 用 Int16 格式播。）
+        // 要播的数据与它的长度。
+        //
+        // 不再复制到新数组 —— 直接指向 `outputBuffer` 或原始 `samples`。
+        let source: [Float]
+        let sourceCount: Int
         if noiseGate.level > 0 {
-            let kotlinArray = KotlinFloatArray(size: Int32(count))
+            let kotlinArray = inputBuffer(count: count)
             for i in 0..<count {
                 kotlinArray.set(index: Int32(i), value: samples[i])
             }
             let processed = noiseGate.process(samples: kotlinArray, count: Int32(count))
             let n = Int(processed.size)
-            var out = [Float](repeating: 0, count: n)
-            for i in 0..<n {
-                out[i] = processed.get(index: Int32(i))
+            if outputBuffer.count < n {
+                outputBuffer = [Float](repeating: 0, count: n)
             }
-            toPlay = out
+            for i in 0..<n {
+                outputBuffer[i] = processed.get(index: Int32(i))
+            }
+            source = outputBuffer
+            sourceCount = n
         } else {
-            toPlay = samples
+            source = samples
+            sourceCount = count
         }
 
-        let n = min(count, toPlay.count)
+        let n = min(count, sourceCount)
         guard n > 0 else { return }
 
         lock.lock()
@@ -156,7 +174,7 @@ final class MonitorPlayer {
         let frames = min(n, Int(buffer.frameCapacity))
         buffer.frameLength = AVAudioFrameCount(frames)
         for i in 0..<frames {
-            channelData[0][i] = toPlay[i]
+            channelData[0][i] = source[i]
         }
 
         // 播完还回池子。
@@ -167,6 +185,22 @@ final class MonitorPlayer {
             self.pool.append(buffer)
             self.lock.unlock()
         }
+    }
+
+    /// 降噪用的输入缓冲（复用）。
+    private var inputBufferStore: KotlinFloatArray?
+
+    /// 降噪用的输出缓冲（复用）。
+    private var outputBuffer: [Float] = []
+
+    /// 拿到（必要时扩容）降噪用的 Kotlin 数组。
+    private func inputBuffer(count: Int) -> KotlinFloatArray {
+        if let existing = inputBufferStore, Int(existing.size) >= count {
+            return existing
+        }
+        let created = KotlinFloatArray(size: Int32(count))
+        inputBufferStore = created
+        return created
     }
 
     /// 降噪（共享实现）。
