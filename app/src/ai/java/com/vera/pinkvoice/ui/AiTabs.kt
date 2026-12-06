@@ -13,9 +13,8 @@ import com.vera.pinkvoice.audio.VoiceEngine
 /**
  * AI 版：返回 AI 对话入口。
  *
- * controller 在这里创建并 remember 住 —— 监测页的「AI 对话」按钮和
- * 「对话」标签页共用同一个实例：切到 F0 / F1/F2 再切回来，
- * 对话记录不会丢，也不会造出两个连接。
+ * controller 在这里创建并 remember 住 —— 监测页的「AI 对话」按钮
+ * 和「AI 设置」页共用同一个实例。
  */
 @Composable
 fun rememberAiEntry(engine: VoiceEngine): AiEntry? {
@@ -40,13 +39,18 @@ fun rememberAiEntry(engine: VoiceEngine): AiEntry? {
         }
     }
 
-    // 状态走 [AiConversationController.uiState] —— 那是已经转成
-    // flavor 无关的 [AiUiState] 的流，主版的控件栏只需要它。
     return remember(controller) {
         AiEntry(
             uiState = controller.uiState,
             onToggle = { controller.toggleSession() },
-            tabContent = { AiTabRoot(controller) },
+            settingsContent = { onDone ->
+                AiSettingsScreen(
+                    controller = controller,
+                    initial = controller.state.value.settings,
+                    canGoBack = controller.state.value.settings.isConfigured,
+                    onDone = onDone,
+                )
+            },
         )
     }
 }

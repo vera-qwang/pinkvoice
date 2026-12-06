@@ -3,6 +3,7 @@ package com.vera.pinkvoice.ai
 import com.vera.pinkvoice.ai.chat.ChatPhase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,5 +50,20 @@ class AiUiStateMapperTest {
         val s = aiUiState(ChatPhase.Idle, true)
         assertEquals("未连接", s.statusText)
         assertFalse(s.active)
+    }
+
+    @Test
+    fun errorsAndNoticesArePassedThrough() {
+        // 监测页上要显示错误（Key 不对之类）和提示 —— 它们不能被丢掉。
+        val s = aiUiState(ChatPhase.Idle, false, error = "Key 不对", notice = "先填配置")
+        assertEquals("Key 不对", s.error)
+        assertEquals("先填配置", s.notice)
+    }
+
+    @Test
+    fun noErrorAndNoNoticeByDefault() {
+        val s = aiUiState(ChatPhase.Live, false)
+        assertNull(s.error)
+        assertNull(s.notice)
     }
 }

@@ -46,14 +46,10 @@ class QwenRealtimeClient(
         fun onSessionReady()
 
         /** 用户语音的转写增量。 */
-        /**
-         * 服务端下发的用户转写。
-         *
-         * @param replace true = 完整文本（要替换之前的），false = 增量（接在后面）。
-         * @param itemId realtime 端点的发言 id（live 没有）。
-         * @param final true = 这一段话的最终文本。
-         */
-        fun onInputTranscript(text: String, replace: Boolean, itemId: String?, final: Boolean)
+        // 用户转写**不往外发**了 —— 纯语音模式不显示文字。
+        //
+        // 解析层仍然认识这些事件（协议的一部分，见 docs/ai-conversation.md
+        // §3.4.1），只是 App 用不上：模型听的是**音频**，不是那段文字。
 
         /** AI 语音的字幕增量。 */
         fun onOutputTranscript(delta: String)
@@ -493,40 +489,6 @@ class QwenRealtimeClient(
     }
 
     /** 发送一条文字消息（键盘兜底）。 */
-    fun sendText(text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        if (flavor == Flavor.LIVE) {
-            send(
-                mapOf(
-                    "type" to "session.item.create",
-                    "event_id" to newEventId(),
-                    "item" to mapOf(
-                        "type" to "message",
-                        "role" to "user",
-                        "content" to listOf(
-                            mapOf("type" to "input_text", "text" to trimmed),
-                        ),
-                    ),
-                ),
-            )
-        } else {
-            send(
-                mapOf(
-                    "type" to "conversation.item.create",
-                    "event_id" to newEventId(),
-                    "item" to mapOf(
-                        "type" to "message",
-                        "role" to "user",
-                        "content" to listOf(
-                            mapOf("type" to "input_text", "text" to trimmed),
-                        ),
-                    ),
-                ),
-            )
-        }
-    }
-
     /** 结束会话（服务端会回 session.closed）。 */
     fun close() {
         if (closed) return
@@ -586,13 +548,8 @@ class QwenRealtimeClient(
 
             is QwenEvent.Usage -> listener.onUsage(event.seconds)
 
-            is QwenEvent.InputTranscript ->
-                listener.onInputTranscript(
-                    event.text,
-                    event.replace,
-                    event.itemId,
-                    event.final,
-                )
+            // 用户转写：纯语音模式不用，解析但不发。
+            is QwenEvent.InputTranscript -> Unit
 
             is QwenEvent.OutputTranscript -> listener.onOutputTranscript(event.delta)
 

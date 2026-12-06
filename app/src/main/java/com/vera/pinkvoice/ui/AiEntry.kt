@@ -24,6 +24,10 @@ data class AiUiState(
     val statusText: String,
     /** 对话是否正在进行。 */
     val active: Boolean,
+    /** 出错了（Key 不对、连不上…）。红字显示。 */
+    val error: String? = null,
+    /** 提示（还没配置好之类的）。灰字显示。 */
+    val notice: String? = null,
 )
 
 /**
@@ -31,10 +35,11 @@ data class AiUiState(
  *
  * @param uiState 状态。主版拿不到这个（返回 null），AI 版用它订阅。
  * @param onToggle 开关对话（接通 / 挂断）。
- * @param tabContent 「对话」标签页的内容。
+ * @param settingsContent AI 设置页。盖在内容区上显示，
+ *   [onDone] 是「设置好了，退回去」的回调。
  */
 class AiEntry(
     val uiState: StateFlow<AiUiState>,
     val onToggle: () -> Unit,
-    val tabContent: @Composable () -> Unit,
+    val settingsContent: @Composable (onDone: () -> Unit) -> Unit,
 )

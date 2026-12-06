@@ -10,6 +10,7 @@ import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.semantics.contentDescription
@@ -177,6 +178,12 @@ fun PinkVoiceApp(
     // ---------------- 设置项 ----------------
     var showSettings by remember { mutableStateOf(false) }
 
+    // AI 设置页是否展开着（盖在内容区上）。
+    //
+    // 以前 AI 设置在「对话」标签页里 —— 现在没有那个标签了，
+    // 入口改成控制条上 AI 按钮旁边的「设置」。
+    var aiSettingsOpen by remember { mutableStateOf(false) }
+
     // 返听音量 0..2（0%–200%），默认 100%
     var gain by remember { mutableFloatStateOf(1.0f) }
     // 返听降噪强度：只影响耳朵里听到的，不影响曲线
@@ -229,9 +236,6 @@ fun PinkVoiceApp(
         Box(Modifier.weight(1f)) {
             // 两页的图形都按「回放窗口」显示 ——
             // 图形上看到的，就是回放会播出来的。
-            //
-            // AI 版在列表末尾多一个「对话」页；主版的 rememberAiTabs()
-            // 返回空列表，所以这里的行为和以前完全一样。
             val tabs = listOf(
                 AppTabSpec(AppTab.F0) {
                     MonitorContent(
@@ -243,27 +247,30 @@ fun PinkVoiceApp(
                 AppTabSpec(AppTab.FORMANTS) {
                     FormantContent(engine = engine, windowSeconds = replayWindow)
                 },
-            ) + (aiEntry?.let { entry ->
-                listOf(AppTabSpec(AppTab.AI) { entry.tabContent() })
-            } ?: emptyList())
+            )
 
-            val current = tabs.firstOrNull { it.tab == tab } ?: tabs.first()
-            current.content()
+            if (aiSettingsOpen && aiEntry != null) {
+                // AI 设置盖在内容区上（底部导航和控制条还在，
+                // 随时能退回去）。
+                aiEntry.settingsContent { aiSettingsOpen = false }
+            } else {
+                val current = tabs.firstOrNull { it.tab == tab } ?: tabs.first()
+                current.content()
+            }
         }
 
-        // AI 页自己管麦克风开关（说话按钮 + 音高监测），
-        // 不需要再叠一条「监听 / 回放」控制条。
-        // 主版永远不会出现 AppTab.AI，所以这里对主版没有影响。
-        if (tab != AppTab.AI) {
-            ControlBar(engine = engine, aiEntry = aiEntry)
-        }
+        // AI 对话直接放在监测页的控制条里 ——
+        // 没有单独的「对话」页：语音对话是**边练边说**的事，
+        // 切到别的页面反而把「看着自己的曲线说话」这件事拆开了。
+        ControlBar(
+            engine = engine,
+            aiEntry = aiEntry,
+            onOpenAiSettings = { aiSettingsOpen = true },
+        )
 
         AppNavBar(
             current = tab,
-            tabs = (
-                listOf(AppTab.F0, AppTab.FORMANTS) +
-                    (aiEntry?.let { listOf(AppTab.AI) } ?: emptyList())
-                ).distinct(),
+            tabs = listOf(AppTab.F0, AppTab.FORMANTS),
             onSelect = { tab = it },
         )
     }
@@ -350,7 +357,12 @@ private fun AppHeader(
  * 两个页面共用 —— 麦克风是全局的事，不该每页各画一套。
  */
 @Composable
-private fun ControlBar(engine: VoiceEngine, aiEntry: AiEntry?) {
+private fun ControlBar(
+    engine: VoiceEngine,
+    aiEntry: AiEntry?,
+    /** 打开「AI 设置」（覆盖内容区）。 */
+    onOpenAiSettings: () -> Unit,
+) {
     val context = LocalContext.current
     // rationale 要用 Activity 查——LocalContext 可能是包装过的，取不到就查不到。
     val activity = remember(context) { context.findActivity() }
@@ -589,7 +601,44 @@ private fun ControlBar(engine: VoiceEngine, aiEntry: AiEntry?) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
+                    // 「AI 设置」入口。
+                    //
+                    // 以前它在「对话」标签页里 —— 现在没有那个标签了，
+                    // 入口必须在这儿，否则用户第一次配 Key 就没路可走。
+                    Text(
+                        text = "设置",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { onOpenAiSettings() }
+                            // 无障碍：点击区不小于 48 dp
+                            .heightIn(min = 28.dp)
+                            .padding(horizontal = 4.dp),
+                    )
                 }
+            }
+        }
+
+        // ---------------- AI 的错误 / 提示 ----------------
+        //
+        // 以前这些在「对话」页的错误条里。现在没有那个页面了，
+        // 错误必须出现在**用得着的地方** —— 用户点了 AI 按钮却什么反应都没有，
+        // 会以为手机坏了。
+        if (aiEntry != null) {
+            val aiUi by aiEntry.uiState.collectAsState()
+            aiUi.error?.let {
+                Text(
+                    text = it,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            aiUi.notice?.let {
+                Text(
+                    text = it,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

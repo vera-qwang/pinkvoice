@@ -3,10 +3,8 @@ package com.vera.pinkvoice.ai
 import android.content.Context
 import android.util.Log
 import com.vera.pinkvoice.ai.chat.ChatEvent
-import com.vera.pinkvoice.ai.chat.ChatMessage
 import com.vera.pinkvoice.ai.chat.ChatPhase
 import com.vera.pinkvoice.ai.chat.ChatReducer
-import com.vera.pinkvoice.ai.chat.ChatRole
 import com.vera.pinkvoice.ai.chat.ChatState
 import com.vera.pinkvoice.ai.prompt.PitchSummary
 import com.vera.pinkvoice.ai.prompt.SystemPrompt
@@ -74,47 +72,11 @@ class AiConversationController(
      * 那个类型只存在于 `src/ai`。所以在这里转一道。
      */
     val uiState: StateFlow<AiUiState> = _state
-        .map { aiUiState(it.phase, it.aiSpeaking) }
+        .map { aiUiState(it.phase, it.aiSpeaking, it.error, it.notice) }
         .stateIn(scope, SharingStarted.Eagerly, aiUiState(ChatPhase.Idle, false))
-
-    /** 引擎是否在采集（AI 页也要能看/能停，因为这一页隐藏了全局 ControlBar）。 */
-    val monitoring: StateFlow<Boolean> = engine.status
-        .map { it is EngineStatus.Running }
-        .stateIn(scope, SharingStarted.Eagerly, engine.status.value is EngineStatus.Running)
-
-    private val welcome = ChatMessage(
-        role = ChatRole.ASSISTANT,
-        content = "你好，我是 PinkVoice 的对话伙伴。点下面的麦克风，像平常一样说话就行。",
-        local = true,
-    )
 
     private var client: QwenRealtimeClient? = null
     private var sender: RealtimeAudioSender? = null
-
-    /**
-     * 轮次 id 自增器。
-     *
-     * 轮次是「用户一句 + AI 一句」。服务端的事件靠它配对回正确的轮次 ——
-     * realtime 端点的完整转写会晚一两秒才到，**顺序只能由轮次决定**，
-     * 靠事件到达顺序决定就一定乱。
-     */
-    private var turnSeq = 0
-
-    /** 服务端的发言 id → 轮次 id（realtime 端点的 `item_id`）。 */
-    private val turnByItemId = HashMap<String, String>()
-
-    /** 服务端的回复 id → 轮次 id（realtime 的 `response_id`）。 */
-    private val turnByResponseId = HashMap<String, String>()
-
-    /** 当前这一轮的轮次 id。 */
-    private var currentTurnId: String? = null
-
-    /**
-     * 当前这一轮对用户输入关闭了吗（live 路径用）。
-     *
-     * AI 一开口就关闭 —— 用户下一句话属于新的一轮。
-     */
-    private var turnClosedForUser = false
 
     /** 本地检测到的「用户开始说话」时刻（用于算这一轮音高）。 */
     private var utteranceStartNs = 0L
@@ -185,12 +147,6 @@ class AiConversationController(
 
     private var destroyed = false
 
-    init {
-        _state.update { st ->
-            if (st.localMessages.isEmpty()) st.copy(localMessages = listOf(welcome)) else st
-        }
-    }
-
     // ------------------------------------------------------------ 设置
 
     fun saveSettings(newSettings: AiSettings) {
@@ -228,13 +184,6 @@ class AiConversationController(
                     holder[0]?.close()
                     onResult("连接成功：会话已建立（${settings.trimmedEntryModel}）。")
                 }
-
-                override fun onInputTranscript(
-                    text: String,
-                    replace: Boolean,
-                    itemId: String?,
-                    final: Boolean,
-                ) = Unit
 
                 override fun onOutputAudioDone() = Unit
                 override fun onResponseCreated(responseId: String) = Unit
@@ -355,10 +304,6 @@ class AiConversationController(
         aiSpeaking = false
         // 会话结束 → 曲线恢复（别让监测页永远冻着）。
         engine.analysisSuspended = false
-        // 未完成的轮次映射不能带到下一次会话。
-        turnByItemId.clear()
-        turnByResponseId.clear()
-        currentTurnId = null
         engine.monitorMuted = false
         sender?.stop()
         sender = null
@@ -369,29 +314,6 @@ class AiConversationController(
         finishCurrentTurn()
         update(ChatEvent.SetPhase(ChatPhase.Idle))
         if (notice != null) update(ChatEvent.SetNotice(notice))
-    }
-
-    /**
-     * 开新一轮，返回轮次 id。
-     *
-     * 开轮次的时候会：
-     * - 把上一轮 AI 的话标记为说完了；
-     * - 复位这一轮的状态（音高窗口、音高摘要是否发过）。
-     */
-    private fun beginTurn(itemId: String?): String {
-        val id = "t${turnSeq++}"
-        update(ChatEvent.BeginTurn(id, itemId))
-        currentTurnId = id
-        turnClosedForUser = false
-        if (itemId != null) {
-            turnByItemId[itemId] = id
-        }
-        // 上一轮 AI 的话收尾。
-        currentTurnId?.let { update(ChatEvent.AssistantDone(it)) }
-        pitchSentThisTurn = false
-        aiSpeechStartNs = 0L
-        aiTurnFinished = false
-        return id
     }
 
     private fun realtimeListener() = object : QwenRealtimeClient.Listener {
@@ -419,75 +341,13 @@ class AiConversationController(
             }
         }
 
-        override fun onInputTranscript(
-            text: String,
-            replace: Boolean,
-            itemId: String?,
-            final: Boolean,
-        ) {
-            if (itemId != null) {
-                handleRealtimeTranscript(text, itemId, final)
-                return
-            }
-            handleLiveTranscript(text, replace)
-        }
-
-        /**
-         * realtime 端点的转写：按发言 id 分桶。
-         *
-         * - 第一次看到某个 id → 记下这一轮该插的位置（AI 的回复还没画）；
-         * - `final`（`...transcription.completed`）→ 文本完整了，落成消息。
-         */
-        private fun handleRealtimeTranscript(text: String, itemId: String, final: Boolean) {
-            // 按发言 id 找这一轮。**必须分桶** —— 上一段话的完整转写
-            // 可能晚两三秒才到（用户可能已经开口说下一段了），
-            // 共用一个缓冲区的话会被后一段冲掉。
-            var turnId = turnByItemId[itemId]
-            if (turnId == null) {
-                turnId = beginTurn(itemId)
-            }
-            currentTurnId = turnId
-            if (text.isNotEmpty()) {
-                update(ChatEvent.UserPartial(turnId, text))
-            }
-            if (!final) return
-            // 最终文本 —— **只改内容，不动位置**。晚到两秒也没关系，
-            // 因为气泡的位置由轮次决定，不由事件到达顺序决定。
-            turnByItemId.remove(itemId)
-            update(ChatEvent.UserFinal(turnId, text))
-        }
-
-        /**
-         * live 端点的转写。
-         *
-         * live 没有 `item_id`，靠「AI 是否已经开口」来分轮：
-         * AI 一开口，这一轮对用户输入就**关闭**了 —— 用户下一句话属于
-         * 新的一轮。
-         *
-         * `replace` 表示这是完整文本（`session.input_transcript.done`），
-         * 要定稿。
-         */
-        private fun handleLiveTranscript(text: String, replace: Boolean) {
-            var turnId = currentTurnId
-            if (turnId == null || turnClosedForUser) {
-                turnId = beginTurn(null)
-                turnClosedForUser = false
-            }
-            if (replace) {
-                update(ChatEvent.UserFinal(turnId, text))
-            } else {
-                update(ChatEvent.UserPartial(turnId, text))
-            }
-        }
-
         override fun onOutputTranscript(delta: String) {
-            // AI 的字幕往**当前轮**里追加。
-            // 轮次决定了这条气泡在列表里的位置 —— 不需要「插到哪」这种
-            // 会过期的信息。
-            val turnId = currentTurnId ?: beginTurn(null)
-            update(ChatEvent.AssistantDelta(turnId, delta))
-            // AI 开口了 —— 这一轮对用户输入关闭。用户下一句话是新的一轮。
-            turnClosedForUser = true
+            // AI 开口了。字幕本身不显示（纯语音），但这个信号很重要：
+            // 要压回声、要暂停 F0 曲线、还要重置回合计时器。
+            //
+            // 顺带复位「本轮的音高摘要发过了吗」——
+            // 每一轮 AI 的话只附带一次音高摘要。
+            pitchSentThisTurn = false
             aiSpeaking = true
             if (aiSpeechStartNs == 0L) aiSpeechStartNs = engine.history.latestTimeNs
             update(ChatEvent.SetAiSpeaking(true))
@@ -532,17 +392,19 @@ class AiConversationController(
         }
 
         override fun onResponseCreated(responseId: String) {
-            // 把这次回复绑定到当前轮 —— 靠它把 AI 的话配对回用户的那一轮。
-            val turnId = currentTurnId ?: return
-            turnByResponseId[responseId] = turnId
+            // 纯语音模式不需要把回复配对到轮次 —— 用不上。
         }
 
         override fun onResponseDone(responseId: String?) {
-            // 一次回复彻底结束 —— 这一轮 AI 说完了。
-            val turnId = responseId?.let { turnByResponseId.remove(it) } ?: currentTurnId
-            turnId?.let { update(ChatEvent.AssistantDone(it)) }
-            // 服务端说完了 —— 但**本地可能还压着音频没播完**。
-            // 立刻开始排空，不要等静音超时。
+            // 服务端说这一次回复彻底结束了。
+            //
+            // 这个信号很关键：**它才是「这一轮说完了」的可靠依据**。
+            // 以前用「1.2 秒没声音」去猜，而 AI 句中本来就有停顿 ——
+            // 猜错会把一次连续回复切成好几段，每段重建一个播放器，
+            // 听感上就是「一顿一顿」。
+            //
+            // 但**本地可能还压着音频没播完**，所以立刻开始排空，
+            // 不要等静音超时。
             aiTurnFinished = true
             scheduleTurnEnd()
         }
@@ -780,30 +642,10 @@ class AiConversationController(
             utteranceStartNs = 0L
             aiSpeechStartNs = 0L
         }
-        // 这一轮 AI 说完了（文本在轮次里，这里只标记完成）。
-        currentTurnId?.let { update(ChatEvent.AssistantDone(it)) }
         aiSpeaking = false
         update(ChatEvent.SetAiSpeaking(false))
     }
 
-    /** 手动清掉提示（UI 上 4 秒后自动清）。 */
-    fun clearNotice() {
-        update(ChatEvent.SetNotice(null))
-    }
-
-    // ------------------------------------------------------------ 文字兜底
-
-    /** 用文字说一句话（键盘兜底）。 */
-    fun sendText(text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        val c = client
-        if (c == null || _state.value.phase != ChatPhase.Live) {
-            update(ChatEvent.SetNotice("先点麦克风连上会话。"))
-            return
-        }
-        c.sendText(trimmed)
-    }
 
     // ------------------------------------------------------------ 实时状态
 
@@ -813,25 +655,6 @@ class AiConversationController(
      * 只用于顶部读数；发给 AI 的是整轮说完后算出来的摘要
      * （另外，模型本身就直接听到了声音）。
      */
-    fun livePitch(): PitchSummary? {
-        val end = engine.history.latestTimeNs
-        if (end <= 0L) return null
-        // 这里每 100 ms 被 UI 调一次，不能走 summarize()（它要分配几个
-        // 4096 长的数组）。用 sampleAt + statsIn，够 UI 显示当前/平均音高。
-        val sample = engine.history.sampleAt(end) ?: return null
-        val stats = engine.history.statsIn(end - 2_000_000_000L, end)
-        val voiced = sample.hz > 0f && sample.clarity >= 0.3f
-        return PitchSummary(
-            avgHz = stats.avgHz,
-            minHz = null,
-            maxHz = null,
-            currentHz = if (voiced) sample.hz else null,
-            voicedRatio = stats.voicedRatio,
-            sampleCount = 1,
-            durationSec = 2f,
-        )
-    }
-
     /**
      * 本地「用户开始说话」的检测（UI 每 100 ms 调一次）。
      *
@@ -875,14 +698,8 @@ class AiConversationController(
 
     fun clearConversation() {
         stopSession(null)
-        update(ChatEvent.ClearMessages)
-        // 欢迎语是本地的，不属于任何一轮 —— 单独放回去。
-        _state.update { it.copy(localMessages = listOf(welcome), phase = ChatPhase.Idle) }
+        update(ChatEvent.SetPhase(ChatPhase.Idle))
         lastPitch = null
-        turnSeq = 0
-        turnByItemId.clear()
-        turnByResponseId.clear()
-        currentTurnId = null
     }
 
     /** 进入/离开对话页。离开时断开会话（实时会话一直挂着会一直计费）。 */

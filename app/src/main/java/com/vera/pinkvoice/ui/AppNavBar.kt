@@ -54,13 +54,10 @@ enum class AppTab(
 
     /** 第一、第二共振峰（频谱图 + F1/F2 轨迹）。 */
     FORMANTS("F1/F2", NavIcon.VOWEL),
-
-    /** 语音 AI 对话（仅 AI 版）。 */
-    AI("对话", NavIcon.CHAT),
 }
 
 /** 导航栏图标。 */
-enum class NavIcon { PITCH, VOWEL, CHAT }
+enum class NavIcon { PITCH, VOWEL }
 
 /**
  * 底部导航栏。
@@ -193,44 +190,6 @@ private fun NavIconCanvas(icon: NavIcon, tint: Color) {
                 drawPath(path = path, color = tint, style = Stroke(width = 1.8.dp.toPx()))
             }
 
-            // 对话：一个对话气泡 + 里面一段声波
-            //
-            // 不用 material-icons-extended（为了一个图标加一整个依赖不值得），
-            // 和 PITCH / VOWEL 一样用 Canvas 画，线条语言保持一致。
-            NavIcon.CHAT -> {
-                val left = w * 0.10f
-                val top = h * 0.14f
-                val right = w * 0.90f
-                val bottom = h * 0.68f
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(left, top),
-                    size = Size(right - left, bottom - top),
-                    cornerRadius = CornerRadius(4.5.dp.toPx()),
-                    style = Stroke(width = 1.8.dp.toPx()),
-                )
-                // 气泡尾巴
-                val tail = Path().apply {
-                    moveTo(w * 0.26f, bottom - 0.5f)
-                    lineTo(w * 0.22f, h * 0.86f)
-                    lineTo(w * 0.42f, bottom - 0.5f)
-                }
-                drawPath(tail, tint, style = Stroke(width = 1.8.dp.toPx()))
-                // 里面三根高低不同的声波竖线
-                val barTop = top + (bottom - top) * 0.36f
-                val barBottom = top + (bottom - top) * 0.64f
-                val heights = floatArrayOf(0.28f, 0.52f, 0.28f)
-                for (i in 0..2) {
-                    val cx = w * (0.36f + i * 0.14f)
-                    val half = (barBottom - barTop) * heights[i] * 0.5f
-                    drawLine(
-                        color = tint,
-                        start = Offset(cx, (barTop + barBottom) / 2f - half),
-                        end = Offset(cx, (barTop + barBottom) / 2f + half),
-                        strokeWidth = 1.7.dp.toPx(),
-                    )
-                }
-            }
         }
     }
 }
