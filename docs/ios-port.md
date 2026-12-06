@@ -839,6 +839,81 @@ Xcode 装在别处（或者 Xcode-beta）也对。
 （静态 framework 是**链进二进制**的，所以没有 `Frameworks/` 目录 ——
 这不是配置错了。）
 
+## 一个 App 只能链一个 Kotlin framework（否则启动就闪退）
+
+这条是**装上模拟器、第一次真机启动**才发现的，前面所有编译检查都看不出来。
+
+症状：App 装上模拟器，点开 —— **860 ms 后 SIGABRT**，还没进 `main`。
+崩溃栈不在 SwiftUI，在 Kotlin 运行时：
+
+```
+kotlin::internal::RuntimeAssertFailedPanic
+invocation function for block in injectToRuntime()
++[KotlinBase load]
+dyld_sim::load_images
+```
+
+### 原因
+
+Kotlin/Native 的**每个 framework 都自带一份 Kotlin 运行时**。
+
+而这个 App 之前链接了两个静态 framework（`PinkVoiceCore` + `PinkVoiceAI`），
+两份运行时都在 `dyld` 加载镜像时跑 `injectToRuntime`，第二次就断言失败。
+
+验证办法：数一数两个二进制里的符号
+
+```bash
+nm PinkVoiceCore.framework/PinkVoiceCore | grep -c "KotlinBase\|injectToRuntime"   # 26
+nm PinkVoiceAI.framework/PinkVoiceAI   | grep -c "KotlinBase\|injectToRuntime"   # 26
+```
+
+各 26 个 —— 确实是两份运行时。
+
+### 修法
+
+一个 App **只链接一个** Kotlin framework，其余模块用 `export(...)` 打进去。
+
+```kotlin
+// core/ai/build.gradle.kts
+listOf(iosX64(), iosArm64(), iosSimulatorArm64()).forEach {
+    it.binaries.framework {
+        isStatic = true
+        baseName = "PinkVoiceKit"          // 不再叫 PinkVoiceAI
+        export(project(":core:audio"))     // 把音频核心的 API 也装进来
+    }
+}
+```
+
+`export` 要求被导出的模块是 **api** 依赖 —— 用 `implementation` 会报
+「依赖未指定为 API-dependencies」。
+
+于是 App 只链接 `PinkVoiceKit`，Swift 侧统一 `import PinkVoiceKit`。
+（名字不叫 `PinkVoiceAI` 是因为它装的是**两块**的 API，
+叫 AI 会让人以为里面没有音频核心。）
+
+### 为什么编译期发现不了
+
+两段程序各自都是对的：两个 framework 都编得出来，App 也能链接成功
+（`ld` 会愉快地把两份运行时都塞进去），**只有真的跑起来才会崩**。
+
+所以「能编译」和「能运行」之间还隔着一段 —— 这段只能靠模拟器/真机。
+
+## `xcodebuild` 的成败要看退出码，不是看日志里的 `BUILD`
+
+我第一版验证脚本是：
+
+```bash
+xcodebuild build ... | grep -E "BUILD"
+```
+
+结果匹配到了 **环境变量导出**里的那一行 `export BUILD_DIR=...`，
+于是报了「BUILD SUCCESSFUL」—— 而真实结果是 `BUILD FAILED`（退出码 65）。
+
+现在一律看**退出码** + 匹配 `** BUILD SUCCEEDED **`（带星号的那个才是结论行）。
+
+这和之前 `Thread.holdsLock` 那个假绿是同一类问题：
+**验证手段本身也要被验证。**
+
 ## Kotlin/Native 工具链：走 Maven Central
 
 Kotlin Gradle 插件默认从 `download.jetbrains.com` 的 CDN 拉工具链，

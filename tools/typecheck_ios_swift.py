@@ -319,21 +319,22 @@ def main() -> int:
     if target:
         is_ios_sdk = True
 
-    # Kotlin 生成的头文件
-    fw_dirs = []
-    for module in ('audio', 'ai'):
-        d = (
-            root / 'core' / module / 'build' / 'bin' / 'iosSimulatorArm64'
-            / 'debugFramework'
-        )
-        if not d.exists():
-            print(f'找不到 {d}')
-            print('先跑：')
-            print('  ./gradlew :core:audio:linkDebugFrameworkIosSimulatorArm64 '
-                  ':core:ai:linkDebugFrameworkIosSimulatorArm64')
-            print('（没有完整 Xcode 时这个任务会失败，但**头文件已经生成好了**）')
-            return 2
-        fw_dirs.append(str(d))
+    # Kotlin 生成的 framework —— **只有一个**。
+    #
+    # `PinkVoiceKit` 由 core/ai 产出，但 `export` 了 core/audio，
+    # 所以音频核心的 API 也在里面。App 就只链接它。
+    #
+    # 类型检查要按**同样的一套**来做，否则「检查通过」不代表 App 能链上。
+    # （core/audio 自己也有个 PinkVoiceCore.framework，但那是给它单测用的；
+    #  App 链两个会让 Kotlin 运行时初始化两次 —— 一启动就 SIGABRT。）
+    fw_dir = root / 'core' / 'ai' / 'build' / 'bin' / 'iosSimulatorArm64' / 'debugFramework'
+    if not fw_dir.exists():
+        print(f'找不到 {fw_dir}')
+        print('先跑：')
+        print('  ./gradlew :core:ai:linkDebugFrameworkIosSimulatorArm64')
+        print('（没有完整 Xcode 时这个任务会失败，但**头文件已经生成好了**）')
+        return 2
+    fw_dirs = [str(fw_dir)]
 
     stubs = root / '.build-cache' / 'stubs'
     cache.mkdir(parents=True, exist_ok=True)
