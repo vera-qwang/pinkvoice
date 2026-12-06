@@ -32,8 +32,25 @@ final class RealtimeAudioSender {
     /// 正在发送。
     private(set) var isRunning = false
 
-    /// 送出去的音频块（16 kHz Float → PCM16）。
-    private var pending: [UInt8] = []
+    /// 攒帧缓冲 —— 凑够 100 ms 才发一条。
+    ///
+    /// ## 为什么要攒
+    ///
+    /// 分析域每块大约 20–40 ms，一块发一条的话是 **25–50 条/秒**，
+    /// 全是几十字节的小消息。而 Android 那边是**攒够 100 ms 发一条**
+    /// （`FRAME_BYTES = 3200`，16 kHz × 16 bit × 100 ms）。
+    ///
+    /// 两端应该给服务端一样的输入节奏，不然「同一个 App 两个平台」
+    /// 只是看起来一样。
+    ///
+    /// 3200 字节 = 1600 个样本 = 16 kHz 下 100 ms。
+    private static let frameBytes = 3200
+
+    /// 攒帧缓冲。
+    private var pending = [UInt8](repeating: 0, count: frameBytes)
+
+    /// 已经攒了多少字节。
+    private var filled = 0
 
     /// 发送回调（真正的网络发送交给调用方 —— 各平台传输层不同）。
     var onAudio: (([UInt8]) -> Void)?
@@ -42,13 +59,13 @@ final class RealtimeAudioSender {
     func start() {
         isRunning = true
         inputGain = 1.0
-        pending.removeAll()
+        filled = 0
     }
 
     /// 停止发送。
     func stop() {
         isRunning = false
-        pending.removeAll()
+        filled = 0
     }
 
     /// AI 正在说话吗（用来压低上行增益）。
@@ -77,13 +94,23 @@ final class RealtimeAudioSender {
             gain: inputGain
         )
 
-        // Kotlin 的 ByteArray → Swift 的 [UInt8]。
-        var bytes = [UInt8](repeating: 0, count: Int(pcm.size))
-        for i in 0..<Int(pcm.size) {
-            bytes[i] = UInt8(bitPattern: pcm.get(index: Int32(i)))
+        // 攒进 100 ms 的帧里；攒满就发一条。
+        //
+        // 逐字节拷进来（不做中间数组），少一次分配。
+        let n = Int(pcm.size)
+        var offset = 0
+        while offset < n {
+            let take = min(n - offset, Self.frameBytes - filled)
+            for i in 0..<take {
+                pending[filled + i] = UInt8(bitPattern: pcm.get(index: Int32(offset + i)))
+            }
+            offset += take
+            filled += take
+            if filled == Self.frameBytes {
+                onAudio?(pending)
+                filled = 0
+            }
         }
-
-        onAudio?(bytes)
     }
 }
 
