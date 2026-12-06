@@ -119,8 +119,8 @@ CI 的 `core` job（macos runner）会跑完整的
 
 | 位置 | 跑在哪 | 里面是什么 |
 |---|---|---|
-| `core/audio/src/commonTest` | **JVM 和 iOS 都跑** | 纯算法断言（198 个用例 / 33 个测试类） |
-| `core/ai/src/commonTest` | **JVM 和 iOS 都跑** | AI 协议断言（91 个用例）：JSON、base64、事件名、提示词、状态归约 |
+| `core/audio/src/commonTest` | **JVM 和 iOS 都跑** | 纯算法断言（201 个用例 / 33 个测试类） |
+| `core/ai/src/commonTest` | **JVM 和 iOS 都跑** | AI 协议断言（88 个用例）：JSON、base64、事件名、提示词、状态归约 |
 | `apps/android/src/test` | 仅 JVM | 文件 IO、反射（分配计数）、真线程并发、`VoiceEngine` |
 | `apps/android/src/testAi` | 仅 JVM（AI flavor） | Android 专属的 UI 映射 |
 | `apps/ios/PinkVoiceTests` | 仅 iOS | **互操作层**冒烟测试（不是算法测试） |
