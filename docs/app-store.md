@@ -103,6 +103,9 @@ App 内不含任何广告、内购、账号系统或统计 SDK。
 - [ ] `Info.plist` 里的 `NSMicrophoneUsageDescription` 文案与本文一致
 - [ ] 版本号 `CFBundleShortVersionString` / `CFBundleVersion` 递增
       （`Info.plist` 里写死了，改的时候记得同步）
+- [ ] **App 图标**：`apps/ios/PinkVoice/Assets.xcassets/AppIcon.appiconset/`
+      里是 1024×1024。**注意**：现在这张是从 `docs/logo.png`（512×512）
+      放大来的，会略软。如果有 1024 的原始图，替换掉更清楚。
 - [ ] 截图（6.9" 与 6.5" 各一组，至少 3 张）
 - [ ] 隐私政策 URL 可访问（用仓库里的 `docs/privacy.md` 发布成一页）
 - [ ] **App 内不能出现引导下载 Android 版的文案**
