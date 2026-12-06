@@ -65,6 +65,25 @@ class PitchPipeline(
     private val analysisBuffer = FloatArray(analysisRate / 8)
 
     /**
+     * 每一块**分析域数据**（16 kHz）的回调。
+     *
+     * ## 谁需要它
+     *
+     * AI 实时语音的上行音频要的是 **16 kHz PCM16** ——
+     * 而这正好就是抽取之后的那份数据。
+     *
+     * 所以 AI 那边不用自己再抽一次：
+     * **同一份信号**既用来分析，也用来上传。
+     * 这样「AI 听到的」和「App 分析的」必然是同一段声音。
+     *
+     * （Android 那边用 `VoiceEngine` 的 `AnalysisTap` 拿同一份数据。）
+     *
+     * @param samples 分析域样本（16 kHz，复用同一个缓冲）
+     * @param count 有效样本数
+     */
+    var onAnalysisSamples: ((samples: FloatArray, count: Int) -> Unit)? = null
+
+    /**
      * 每一帧的回调（在写入历史**之前**）。
      *
      * Android 用它给质量分析开门控：
@@ -110,8 +129,13 @@ class PitchPipeline(
      *
      * @return 抽取之后的样本数（16 kHz 域）
      */
-    fun decimate(capture: FloatArray, count: Int): Int =
-        decimator.process(capture, count, analysisBuffer)
+    fun decimate(capture: FloatArray, count: Int): Int {
+        val m = decimator.process(capture, count, analysisBuffer)
+        if (m > 0) {
+            onAnalysisSamples?.invoke(analysisBuffer, m)
+        }
+        return m
+    }
 
     /**
      * 检测音高并写入历史。

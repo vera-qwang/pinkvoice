@@ -90,6 +90,25 @@ class PitchAnalyzerBridge(
     }
 
     /**
+     * 每一块**分析域数据**（16 kHz）的回调。
+     *
+     * ## 谁需要它
+     *
+     * AI 实时语音的上行音频要 16 kHz PCM16 ——
+     * 而这正好就是抽取之后的那份数据。
+     *
+     * 所以 AI 那边不用自己再抽一次：
+     * **同一份信号**既用来分析，也用来上传。
+     * 这样「AI 听到的」和「App 分析的」必然是同一段声音。
+     *
+     * - Parameters:
+     *   - samples: 分析域样本（16 kHz，**复用同一个缓冲** ——
+     *     回调里要用就立刻拷走）
+     *   - count: 有效样本数
+     */
+    var onAnalysisSamples: ((samples: FloatArray, count: Int) -> Unit)? = null
+
+    /**
      * 处理一块采集数据。
      *
      * @param count 有效样本数（不超过 [inputCapacity]）
@@ -99,6 +118,19 @@ class PitchAnalyzerBridge(
         val n = count.coerceIn(0, input.size)
         if (n <= 0) return
         pipeline.process(input, n, timeNs)
+    }
+
+    /**
+     * 把「分析域数据」的回调接到共享流水线上。
+     *
+     * 单独一个方法而不是属性 —— 因为 Swift 侧要传一个带两个参数的闭包，
+     * Kotlin 的函数类型在 Swift 里是 `(KotlinFloatArray, KotlinInt) -> Void`，
+     * 用属性赋值反而绕。
+     */
+    fun setAnalysisSamplesListener(
+        listener: ((samples: FloatArray, count: Int) -> Unit)?,
+    ) {
+        pipeline.onAnalysisSamples = listener
     }
 
     /** 清空（停止监听时调用，避免上一段的残留影响下一段）。 */

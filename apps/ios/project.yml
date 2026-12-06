@@ -26,15 +26,16 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.vera.pinkvoice
         PRODUCT_NAME: PinkVoice
         INFOPLIST_FILE: PinkVoice/Info.plist
-        # 静态 framework（core/audio 的产物），不签入仓库 —— 由 Gradle 构建阶段生成
-        FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../../core/audio/build/bin/$(CONFIGURATION)/$(SDK_NAME)"
-        OTHER_LDFLAGS: "$(inherited) -framework PinkVoiceCore"
+        # 静态 framework（core/audio 与 core/ai 的产物），不签入仓库 ——
+        # 由 Gradle 构建阶段生成。
+        FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../../core/audio/build/bin/$(CONFIGURATION)/$(SDK_NAME) $(SRCROOT)/../../core/ai/build/bin/$(CONFIGURATION)/$(SDK_NAME)"
+        OTHER_LDFLAGS: "$(inherited) -framework PinkVoiceCore -framework PinkVoiceAI"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_OBJC_BRIDGING_HEADER: ""
         # 架构：真机 arm64 + 模拟器 arm64/x64
         ARCHS: "$(ARCHS_STANDARD)"
     preBuildScripts:
-      - name: 构建共享核心（Kotlin Multiplatform）
+      - name: 构建共享核心 · 音频（Kotlin Multiplatform）
         # core/audio 是一份 Kotlin 源码，编出 iOS framework。
         #
         # 为什么用 Gradle 而不是「预编译好的 framework」：
@@ -45,8 +46,8 @@ targets:
         # 「Xcode 集成」任务：它在 Xcode 的构建阶段被调用，
         # 把 framework 构出来、嵌进 App、并完成签名。
         #
-        # 输入 / 输出：靠 XCODE_XCODE_PRODUCT_FILE_PATH 等环境变量
-        # 拿 Xcode 的构建设置（这四个变量是 Kotlin 插件约定的）。
+        # 输入 / 输出：靠 XCODE_CONFIGURATION 等环境变量
+        # 拿 Xcode 的构建设置（这些变量是 Kotlin 插件约定的）。
         script: |
           set -euo pipefail
           cd "$SRCROOT/../.."
@@ -74,6 +75,44 @@ targets:
             -PXCODE_BUILD_DIR="$BUILD_DIR" \
             -PXCODE_PRODUCT_BUNDLE_IDENTIFIER="$PRODUCT_BUNDLE_IDENTIFIER" \
             -Pframework="$TARGET/$FRAMEWORK/PinkVoiceCore.framework"
+        basedOnDependencyAnalysis: false
+
+      - name: 构建共享核心 · AI（Kotlin Multiplatform）
+        # **另一个** build phase —— 不是上一个里加一行。
+        #
+        # Kotlin 插件的 embedAndSignAppleFrameworkForXcode 一次只能处理
+        # 一个 framework（`-Pframework=` 指定哪个就处理哪个）。
+        # 两个 framework 要两个 build phase、两次 Gradle 调用。
+        #
+        # 顺序有讲究：音频先、AI 后 ——
+        # AI 依赖 core/audio（音高摘要要读音高历史），
+        # 这样第二次调用时依赖已经编好了。
+        script: |
+          set -euo pipefail
+          cd "$SRCROOT/../.."
+
+          export KONAN_DATA_DIR="$PWD/.konan"
+          export GRADLE_USER_HOME="$PWD/.gradle-home"
+
+          CONFIGURATION="$CONFIGURATION"
+          case "$CONFIGURATION" in
+            Debug)   FRAMEWORK="debugFramework" ;;
+            Release) FRAMEWORK="releaseFramework" ;;
+            *) echo "未知的构建设置：$CONFIGURATION"; exit 1 ;;
+          esac
+
+          case "$PLATFORM_NAME" in
+            iphoneos)   TARGET="iosArm64" ;;
+            iphonesimulator) TARGET="iosSimulatorArm64" ;;
+            *) echo "未知的平台：$PLATFORM_NAME"; exit 1 ;;
+          esac
+
+          ./gradlew --no-daemon ":core:ai:embedAndSignAppleFrameworkForXcode" \
+            -PXCODE_CONFIGURATION="$CONFIGURATION" \
+            -PXCODE_TARGET_PLATFORM="$PLATFORM_NAME" \
+            -PXCODE_BUILD_DIR="$BUILD_DIR" \
+            -PXCODE_PRODUCT_BUNDLE_IDENTIFIER="$PRODUCT_BUNDLE_IDENTIFIER" \
+            -Pframework="$TARGET/$FRAMEWORK/PinkVoiceAI.framework"
         basedOnDependencyAnalysis: false
 
   PinkVoiceTests:

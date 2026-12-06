@@ -1,4 +1,4 @@
-package com.vera.pinkvoice.ai.speech
+package com.vera.pinkvoice.ai.audio
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

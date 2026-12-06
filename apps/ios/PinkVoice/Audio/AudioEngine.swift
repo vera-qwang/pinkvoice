@@ -31,6 +31,13 @@ final class AudioEngine {
     /// 引擎。
     private let engine = AVAudioEngine()
 
+    /// 给「别的播放器」用的引擎句柄。
+    ///
+    /// AI 的语音要从同一个引擎出来 ——
+    /// 两个 `AVAudioEngine` 抢音频会话会打架（第二个会报
+    /// 「AVAudioSession 在别的 App 里」或者直接没声音）。
+    var playerEngine: AVAudioEngine { engine }
+
     /// 返听播放器（与采集共用同一个引擎）。
     private(set) lazy var monitor = MonitorPlayer(engine: engine)
 
@@ -42,6 +49,20 @@ final class AudioEngine {
 
     /// 样本回调。
     var onSamples: SampleHandler?
+
+    /// 分析域数据回调（16 kHz）。
+    ///
+    /// AI 实时语音的上行音频要的就是这份数据 ——
+    /// 同一份信号既用来分析，也用来上传，
+    /// 所以「AI 听到的」和「App 分析的」必然是同一段声音。
+    ///
+    /// - Parameters:
+    ///   - samples: 分析域样本（16 kHz，**复用同一个缓冲**）
+    ///   - count: 有效样本数
+    typealias AnalysisHandler = (_ samples: KotlinFloatArray, _ count: Int) -> Void
+
+    /// 分析域数据回调。
+    var onAnalysisSamples: AnalysisHandler?
 
     /// 返听开关。
     ///
@@ -135,7 +156,7 @@ final class AudioEngine {
         //
         // 顺序很重要：先喂返听，再交给分析 ——
         // 这样分析看到的和耳朵听到的是同一段信号，
-        // 降噪（Phase 4）也只会影响播放，不会污染分析。
+        // 降噪也只会影响播放，不会污染分析。
         if monitoringEnabled {
             monitor.write(samples, count: frameCount)
         }
@@ -157,7 +178,6 @@ final class AudioEngine {
 
         handler(samples, frameCount, timeNs)
     }
-
     /// 把采集时刻换算成墙钟纳秒。
     private func captureTimeNs(buffer: AVAudioPCMBuffer, frameCount: Int) -> Int64 {
         guard let time = buffer.timestamp else {

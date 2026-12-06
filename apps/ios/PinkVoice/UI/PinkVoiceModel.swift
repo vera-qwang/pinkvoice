@@ -151,6 +151,22 @@ final class PinkVoiceModel: ObservableObject {
         engine.onSamples = { [weak self] samples, count, timeNs in
             self?.handleSamples(samples, count: count, timeNs: timeNs)
         }
+
+        // 分析域数据（16 kHz）转发给引擎 ——
+        // AI 实时语音的上行音频要的就是这份数据。
+        //
+        // 同一份信号既用来分析，也用来上传 ——
+        // 所以「AI 听到的」和「App 分析的」必然是同一段声音。
+        analyzer.setAnalysisSamplesListener { samples, count in
+            self.engine.onAnalysisSamples?(samples, count)
+        }
+
+        // AI 设置：从存储里读出来。
+        let ai = aiSettingsStore.load()
+        aiWorkspaceId = ai.workspaceId
+        aiApiKey = ai.apiKey
+        aiVoice = ai.voice
+
         engine.observeRouteChanges { [weak self] kind in
             Task { @MainActor in
                 guard let self else { return }
@@ -274,6 +290,47 @@ final class PinkVoiceModel: ObservableObject {
         didSet {
             engine.monitor.noiseReductionLevel = noiseReductionLevel
         }
+    }
+
+    // MARK: AI 设置
+
+    /// AI 对话是否开启。
+    @Published var aiEnabled: Bool = false
+
+    /// 业务空间 ID。
+    @Published var aiWorkspaceId: String = "" {
+        didSet { persistAiSettings() }
+    }
+
+    /// API Key。
+    @Published var aiApiKey: String = "" {
+        didSet { persistAiSettings() }
+    }
+
+    /// 音色。
+    @Published var aiVoice: String = "" {
+        didSet { persistAiSettings() }
+    }
+
+    /// 可选的音色（共享核心的清单）。
+    var aiVoices: [VoiceOption] {
+        Voices.shared.forEntry(entryModel: aiEntryModel)
+    }
+
+    /// 入口模型（决定用哪一族音色）。
+    private var aiEntryModel: String = "qwen-audio-3.1-realtime-flash"
+
+    /// AI 设置存储。
+    private let aiSettingsStore = AiSettingsStore(prefs: IosPrefs())
+
+    /// 把 AI 设置写回存储。
+    private func persistAiSettings() {
+        let settings = aiSettingsStore.load().updating(
+            workspaceId: aiWorkspaceId,
+            apiKey: aiApiKey,
+            voice: aiVoice
+        )
+        aiSettingsStore.save(settings: settings)
     }
 
     /// 开始回放最近 [windowSeconds] 秒。

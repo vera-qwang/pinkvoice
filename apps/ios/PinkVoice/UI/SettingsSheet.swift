@@ -82,6 +82,31 @@ struct SettingsSheet: View {
                         .foregroundStyle(palette.axisLabel)
                 }
 
+                // ---- AI ----
+                Section {
+                    Toggle("AI 语音对话", isOn: $model.aiEnabled)
+                    if model.aiEnabled {
+                        TextField("业务空间 ID", text: $model.aiWorkspaceId)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("API Key", text: $model.aiApiKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Picker("音色", selection: $model.aiVoice) {
+                            ForEach(model.aiVoices, id: \.id) { voice in
+                                Text(voice.label).tag(voice.id)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("AI 对话")
+                } footer: {
+                    // 隐私：iOS 没有「系统级禁止联网」，靠这几条可审计的承诺。
+                    // 与 Android 版的措辞一致。
+                    Text("只有你主动接通时，音频才会发往你填写的服务地址。API Key 存在系统钥匙串里，不进备份、不跨设备同步。")
+                        .font(.system(size: 11))
+                }
+
                 // ---- 隐私 ----
                 Section {
                     Text("麦克风音频只在设备内存中流转，不落盘、不上传。")

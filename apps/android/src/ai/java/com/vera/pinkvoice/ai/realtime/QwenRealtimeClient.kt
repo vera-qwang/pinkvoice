@@ -38,18 +38,28 @@ class QwenRealtimeClient(
     private val listener: Listener,
 ) {
 
+    /**
+     * 事件回调（Android 侧）。
+     *
+     * **不继承**共享核心的 [QwenSessionListener] ——
+     * 共享核心用「一个方法 + 事件类型」，这边用「多个方法」，
+     * 由 `QwenRealtimeClient` 内部做一次翻译。
+     *
+     * 为什么要分开：Android 侧的调用方已经是一堆具体方法了，
+     * 改成事件式要动的地方多；而**协议本身在两边是同一份**，
+     * 这才是要紧的。
+     */
     interface Listener {
-        /** WebSocket 已连接（还没配置会话）。 */
+        /**
+         * WebSocket 已连接（还没配置会话）。
+         *
+         * 这是**传输层**的事件（不是协议事件），所以留在平台侧 ——
+         * 共享核心只管协议。
+         */
         fun onOpen()
 
-        /** 服务端确认了会话配置，可以开始发音频。 */
+        /** 会话已配置好（收到 session.updated），可以开始发音频。 */
         fun onSessionReady()
-
-        /** 用户语音的转写增量。 */
-        // 用户转写**不往外发**了 —— 纯语音模式不显示文字。
-        //
-        // 解析层仍然认识这些事件（协议的一部分，见 docs/ai-conversation.md
-        // §3.4.1），只是 App 用不上：模型听的是**音频**，不是那段文字。
 
         /** AI 语音的字幕增量。 */
         fun onOutputTranscript(delta: String)
@@ -82,13 +92,7 @@ class QwenRealtimeClient(
         fun onError(message: String)
     }
 
-    /**
-     * 协议方言。
-     *
-     * 定义在**共享核心**（core/ai）——
-     * 它决定「发什么事件名」，而事件名就是协议本身，
-     * 两端各自判断必然漂移。这里只做传输。
-     */
+    /** 协议方言（定义在共享核心）。 */
     private val flavor = QwenFlavor.of(endpoint)
 
     /**
@@ -187,25 +191,6 @@ class QwenRealtimeClient(
      *
      * @return true = 已经用下一档重试了（调用方不要再上报错误）
      */
-    private fun tryNextTurnCandidate(errorMessage: String): Boolean {
-        // 只有当错误**确实跟轮次检测有关**时才退档。
-        // 别的错误（比如音色不对）退档也没用 —— 换个 turn_detection
-        // 照样被拒，只会连着报好几次错。
-        val mentionsTurn = errorMessage.contains("turn", ignoreCase = true) ||
-            errorMessage.contains("vad", ignoreCase = true) ||
-            errorMessage.contains("duplex", ignoreCase = true) ||
-            errorMessage.contains("轮次", ignoreCase = true)
-        if (!mentionsTurn) return false
-        val next = turnIndex + 1
-        if (next >= turnCandidates.size) return false
-        turnIndex = next
-        if (BuildConfig.DEBUG) {
-            Log.i(TAG, "配置被拒，退到第 ${next + 1} 档：${turnCandidates[next]?.toString() ?: "null"}")
-        }
-        sendSessionUpdate(turnCandidates[next])
-        return true
-    }
-
     /** 把错误事件里的 code 和 message 摘出来。 */
     private fun describeError(raw: String): String {
         return try {
@@ -234,9 +219,6 @@ class QwenRealtimeClient(
     private var socket: WebSocketClient? = null
     private var closed = false
 
-    /** 会话的基础配置（模型 / 音色 / 提示词）。 */
-    private var sessionBase: SessionBase? = null
-
     // 诊断：下行音频到达节奏。
     private var lastAudioAtMs = 0L
     private var maxAudioGapMs = 0L
@@ -244,22 +226,8 @@ class QwenRealtimeClient(
     private var audioBlocks = 0
     private var totalAudioGapMs = 0L
 
-    /** `turn_detection` 的候选（从最理想到保底）。 */
-    private var turnCandidates: List<Map<String, Any?>?> = listOf(null)
-
-    /** 当前试到第几档。 */
-    private var turnIndex = 0
-
-    private data class SessionBase(
-        val frontModel: String,
-        val voice: String,
-        val instructions: String,
-    )
-
     /** 会话是否已经配置好（收到 session.updated）。 */
-    @Volatile
-    var sessionReady: Boolean = false
-        private set
+    val sessionReady: Boolean get() = session.sessionReady
 
     // ------------------------------------------------------------ 连接
 
@@ -334,14 +302,12 @@ class QwenRealtimeClient(
 
             override fun onClose(code: Int, reason: String?, remote: Boolean) {
                 Log.i(TAG, "WebSocket 关闭：code=$code reason=$reason")
-                sessionReady = false
-                listener.onClosed(reason ?: "连接已关闭")
+                session.onTransportClosed(reason ?: "连接已关闭")
             }
 
             override fun onError(ex: Exception) {
                 Log.w(TAG, "WebSocket 出错：${ex.javaClass.simpleName}: ${ex.message}")
-                sessionReady = false
-                listener.onError(ex.message ?: "连接出错")
+                session.onTransportError(ex.message ?: "连接出错")
             }
         }
         socket = client
@@ -371,81 +337,12 @@ class QwenRealtimeClient(
         instructions: String,
         turnDetection: Map<String, Any?>?,
     ) {
-        sessionBase = SessionBase(frontModel, voice, instructions)
-        // 服务端不一定认全部参数（实测 live 会回 invalid_value）。
-        // 备好一串候选，从最想要的开始试，被拒了就退一档，
-        // 保证会话一定能建起来 —— 而不是卡在「连接失败」。
-        turnCandidates = fallbackChain(turnDetection)
-        turnIndex = 0
-        sendSessionUpdate(turnCandidates[0])
-    }
-
-    /**
-     * `turn_detection` 的候选配置，从最理想退到保底。
-     *
-     * `turn_detection` 只能在发送第一个音频之前改，所以这几档必须
-     * **一次会话里依次试** —— 第一次被拒后还能再发。
-     */
-    private fun fallbackChain(preferred: Map<String, Any?>?): List<Map<String, Any?>?> {
-        if (preferred == null) return listOf(null)
-        val type = preferred["type"] as? String ?: return listOf(preferred)
-        return when (type) {
-            "server_vad" -> listOf(
-                preferred,
-                mapOf("type" to "server_vad", "silence_duration_ms" to (preferred["silence_duration_ms"] ?: 1200)),
-                mapOf("type" to "server_vad"),
-            )
-            "smart_turn_v2" -> listOf(
-                preferred,
-                mapOf("type" to "smart_turn"),
-                mapOf("type" to "server_vad"),
-            )
-            else -> listOf(preferred)
-        }
-    }
-
-    /** 发一条 session.update（带指定的 turn_detection）。 */
-    private fun sendSessionUpdate(turnDetection: Map<String, Any?>?) {
-        val base = sessionBase ?: return
-        val session = LinkedHashMap<String, Any?>()
-        session["modalities"] = listOf("text", "audio")
-        session["instructions"] = base.instructions
-        session["voice"] = base.voice
-        session["input_audio_format"] = "pcm"
-        session["output_audio_format"] = "pcm"
-        session["turn_detection"] = turnDetection
-        if (flavor == QwenFlavor.LIVE) {
-            // live 的 session.update 要求指明前台模型和任务模式。
-            session["model"] = base.frontModel
-            session["delegation"] = mapOf("type" to "client")
-        }
-        if (BuildConfig.DEBUG) {
-            Log.i(TAG, "配置会话：turn_detection=${turnDetection?.toString() ?: "null"}")
-        }
-        send(
-            mapOf(
-                "type" to "session.update",
-                "event_id" to newEventId(),
-                "session" to session,
-            ),
-        )
+        session.updateSession(frontModel, voice, instructions, turnDetection)
     }
 
     /** 上行一帧音频（16 kHz PCM16 单声道）。 */
     fun appendInputAudio(pcm: ByteArray) {
-        if (pcm.isEmpty()) return
-        val type = if (flavor == QwenFlavor.LIVE) {
-            "session.input_audio.append"
-        } else {
-            "input_audio_buffer.append"
-        }
-        send(
-            mapOf(
-                "type" to type,
-                "event_id" to newEventId(),
-                "audio" to Base64Stream.encode(pcm),
-            ),
-        )
+        session.appendInputAudio(pcm)
     }
 
     /**
@@ -460,9 +357,7 @@ class QwenRealtimeClient(
      * @param content 补充说明。纯文本输入时不需要 `delegation_id`。
      */
     fun appendCommentary(content: String) {
-        for (event in QwenClientEvents.contextNote(flavor, content)) {
-            send(event)
-        }
+        session.appendCommentary(content)
     }
 
     /**
@@ -475,9 +370,7 @@ class QwenRealtimeClient(
      * 两个端点的事件名不一样，实现在 [QwenClientEvents.greeting]。
      */
     fun requestGreeting(instruction: String) {
-        for (event in QwenClientEvents.greeting(flavor, instruction)) {
-            send(event)
-        }
+        session.requestGreeting(instruction)
     }
 
     /** 发送一条文字消息（键盘兜底）。 */
@@ -485,80 +378,71 @@ class QwenRealtimeClient(
     fun close() {
         if (closed) return
         closed = true
-        sessionReady = false
-        runCatching {
-            send(mapOf("type" to "session.close", "event_id" to newEventId()))
-        }
-        runCatching { socket?.close() }
+        session.close()
         socket = null
     }
 
-    private fun newEventId(): String = QwenClientEvents.newEventId()
-
-    private fun send(event: Map<String, Any?>) {
-        val client = socket ?: return
-        if (!client.isOpen) return
-        val type = event["type"] as? String ?: "?"
-        // 音频是每秒几十条，只记非音频事件。
-        if (BuildConfig.DEBUG && !type.contains("audio")) {
-            Log.i(TAG, "发送事件：$type")
+    /**
+     * 传输层：把共享会话序列化好的 JSON 发出去。
+     *
+     * 协议相关的部分（发什么事件、怎么序列化）都在 [QwenSession] 里，
+     * 这里只管「怎么发」。
+     */
+    private val transport = object : QwenTransport {
+        override fun send(text: String) {
+            val client = socket ?: return
+            if (!client.isOpen) return
+            // 音频是每秒几十条，只记非音频事件。
+            val isAudio = text.contains("audio")
+            if (BuildConfig.DEBUG && !isAudio) {
+                Log.i(TAG, "发送事件：${text.take(120)}")
+            }
+            runCatching { client.send(text) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "发送失败：${it.message}") }
         }
-        runCatching { client.send(MiniJson.write(event)) }
-            .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "发送失败 $type：${it.message}") }
+
+        override fun close() {
+            runCatching { socket?.close() }
+            socket = null
+        }
     }
+
+    /**
+     * 共享的会话状态机（协议）。
+     *
+     * 共享核心用「一个方法 + 事件类型」，Android 侧用「多个方法」——
+     * 这里做一次翻译。
+     *
+     * 为什么不对齐成同一种：Android 侧的调用方（`AiConversationController`）
+     * 已经是一堆具体方法了，改它要动的地方多；
+     * 而 iOS 侧从零写，让它用事件式更省事。
+     * **协议本身在两边是同一份** —— 这才是要紧的。
+     */
+    /** 把共享核心的事件翻译成 Android 侧的回调。 */
+    private val listenerAdapter = object : QwenSessionListener {
+        override fun onEvent(event: QwenSessionEvent) {
+            when (event) {
+                is QwenSessionEvent.SessionReady -> listener.onSessionReady()
+                is QwenSessionEvent.OutputTranscript -> listener.onOutputTranscript(event.delta)
+                is QwenSessionEvent.OutputAudio -> listener.onOutputAudio(event.bytes)
+                is QwenSessionEvent.OutputAudioDone -> listener.onOutputAudioDone()
+                is QwenSessionEvent.ResponseCreated -> listener.onResponseCreated(event.responseId)
+                is QwenSessionEvent.ResponseDone -> listener.onResponseDone(event.responseId)
+                is QwenSessionEvent.SpeechStarted -> listener.onSpeechStarted()
+                is QwenSessionEvent.SpeechStopped -> listener.onSpeechStopped()
+                is QwenSessionEvent.Usage -> listener.onUsage(event.seconds)
+                is QwenSessionEvent.Closed -> listener.onClosed(event.reason)
+                is QwenSessionEvent.Error -> listener.onError(event.message)
+            }
+        }
+    }
+
+
+    private val session = QwenSession(flavor, transport, listenerAdapter)
 
     // ------------------------------------------------------------ 服务端事件
 
     private fun handleMessage(raw: String) {
-        val event = QwenEventParser.parse(raw)
-        if (event == null) {
-            listener.onError("收到无法解析的消息")
-            return
-        }
-        dispatch(event)
+        session.onMessage(raw)
     }
-
-    private fun dispatch(event: QwenEvent) {
-        when (event) {
-            is QwenEvent.SessionCreated -> Unit
-
-            is QwenEvent.SessionUpdated -> {
-                sessionReady = true
-                listener.onSessionReady()
-            }
-
-            is QwenEvent.Failure -> {
-                // 配置被拒不一定致命 —— 如果是轮次检测的问题，退一档重试。
-                if (tryNextTurnCandidate(event.message)) return
-                listener.onError(event.message)
-            }
-
-            is QwenEvent.Closed -> {
-                sessionReady = false
-                listener.onClosed(event.reason)
-            }
-
-            is QwenEvent.Usage -> listener.onUsage(event.seconds)
-
-            // 用户转写：纯语音模式不用，解析但不发。
-            is QwenEvent.InputTranscript -> Unit
-
-            is QwenEvent.OutputTranscript -> listener.onOutputTranscript(event.delta)
-
-            is QwenEvent.OutputAudio -> listener.onOutputAudio(event.bytes)
-
-            is QwenEvent.OutputAudioDone -> listener.onOutputAudioDone()
-
-            is QwenEvent.ResponseCreated -> listener.onResponseCreated(event.responseId)
-
-            is QwenEvent.ResponseDone -> listener.onResponseDone(event.responseId)
-
-            is QwenEvent.SpeechStarted -> listener.onSpeechStarted()
-
-            is QwenEvent.SpeechStopped -> listener.onSpeechStopped()
-
-            is QwenEvent.Other -> Unit
-        }
-    }
-
 }
