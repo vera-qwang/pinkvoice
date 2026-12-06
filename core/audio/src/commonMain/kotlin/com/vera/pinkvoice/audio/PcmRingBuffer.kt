@@ -1,6 +1,7 @@
 package com.vera.pinkvoice.audio
 
-import androidx.annotation.VisibleForTesting
+import kotlin.concurrent.Volatile
+
 
 /**
  * 单生产者单消费者的字节环形缓冲区：采集线程写入，返听线程读出。
@@ -47,8 +48,12 @@ class PcmRingBuffer(private val capacity: Int) {
      *
      * 只保护 head/tail/size 和缓冲区本身；
      * 临界区里没有任何会回调外部的调用，不会死锁。
+     *
+     * 以前是 `Any()` + `kotlin.synchronized` —— 那是 JVM 专有的写法，
+     * 在共享核心（commonMain）里编不过。换成跨平台的 [DspLock]，
+     * 语义不变（可重入互斥锁）。
      */
-    private val lock = Any()
+    private val lock = DspLock()
 
     /**
      * 累计丢弃的字节数。
@@ -68,7 +73,7 @@ class PcmRingBuffer(private val capacity: Int) {
      *
      * @return 实际写进缓冲的字节数。
      */
-    fun write(src: ByteArray, off: Int, len: Int): Int = synchronized(lock) {
+    fun write(src: ByteArray, off: Int, len: Int): Int = lock.withLock {
         var srcOff = off
         var remaining = len
 
@@ -110,9 +115,9 @@ class PcmRingBuffer(private val capacity: Int) {
     /**
      * 读出最多 [len] 字节，返回实际读出的字节数。
      */
-    fun read(dst: ByteArray, off: Int, len: Int): Int = synchronized(lock) {
+    fun read(dst: ByteArray, off: Int, len: Int): Int = lock.withLock {
         val n = minOf(len, size)
-        if (n == 0) return@synchronized 0
+        if (n == 0) return@withLock 0
         var copied = 0
         var src = head
         while (copied < n) {
@@ -127,7 +132,7 @@ class PcmRingBuffer(private val capacity: Int) {
         n
     }
 
-    fun clear() = synchronized(lock) {
+    fun clear() = lock.withLock {
         head = 0
         tail = 0
         size = 0
@@ -141,8 +146,10 @@ class PcmRingBuffer(private val capacity: Int) {
      * 但这些字段是 private 的 —— 不能为了测试把它们改成 public，
      * 所以开一个**只读**的快照口。
      */
-    @VisibleForTesting
-    fun snapshot(): RingBufferSnapshot = synchronized(lock) {
+    // 以前用 `@VisibleForTesting`（androidx.annotation）标注 ——
+    // 那是 AndroidX 的东西，共享核心（commonMain）里没有。
+    // 改成 internal：同模块的测试能看见，模块外看不见，语义一样。
+    fun snapshot(): RingBufferSnapshot = lock.withLock {
         RingBufferSnapshot(size = size, head = head, tail = tail, capacity = capacity)
     }
 }

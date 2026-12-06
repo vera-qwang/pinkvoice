@@ -25,6 +25,15 @@ package com.vera.pinkvoice.audio
  * 快照的拷贝是原子的：要么拿到完整的 N 秒，要么拿到现有的全部。
  */
 class AudioMemoryRecorder(private val capacityBytes: Int) {
+    /**
+     * 保护本类共享状态的锁。
+     *
+     * 以前用 `@Synchronized`（JVM 专有，在共享核心的 commonMain 里编不过），
+     * 现在换成跨平台的 [DspLock] —— 语义不变：可重入互斥锁，
+     * 临界区一样短（几次数组拷贝）。
+     */
+    private val lock = DspLock()
+
 
     private val buf = ByteArray(capacityBytes)
 
@@ -46,8 +55,7 @@ class AudioMemoryRecorder(private val capacityBytes: Int) {
      *
      * @return 实际写进缓冲的字节数。
      */
-    @Synchronized
-    fun write(src: ByteArray, off: Int, len: Int): Int {
+    fun write(src: ByteArray, off: Int, len: Int): Int = lock.withLock<Int> {
         var srcOff = off
         var remaining = len
         while (remaining > 0) {
@@ -71,8 +79,7 @@ class AudioMemoryRecorder(private val capacityBytes: Int) {
      *
      * @return 实际拷出的字节数。
      */
-    @Synchronized
-    fun snapshotRecent(dst: ByteArray, dstOff: Int, bytes: Int): Int {
+    fun snapshotRecent(dst: ByteArray, dstOff: Int, bytes: Int): Int = lock.withLock<Int> {
         val available = minOf(totalWritten, capacityBytes.toLong()).toInt()
         val n = minOf(bytes, available)
         if (n <= 0) return 0
@@ -91,13 +98,12 @@ class AudioMemoryRecorder(private val capacityBytes: Int) {
     }
 
     /** 当前缓冲里有多少字节可回放。 */
-    @Synchronized
-    fun availableBytes(): Int =
+    fun availableBytes(): Int = lock.withLock<Int> {
         minOf(totalWritten, capacityBytes.toLong()).toInt()
+    }
 
     /** 清空。 */
-    @Synchronized
-    fun clear() {
+    fun clear() = lock.withLock<Unit> {
         writePos = 0
         totalWritten = 0
         droppedBytes = 0

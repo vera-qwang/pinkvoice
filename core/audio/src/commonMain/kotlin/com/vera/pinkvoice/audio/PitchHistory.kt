@@ -13,6 +13,15 @@ class PitchHistory(
     private val capacity: Int = 4096,
     private val tracker: PitchTracker = PitchTracker(),
 ) {
+    /**
+     * 保护本类共享状态的锁。
+     *
+     * 以前用 `@Synchronized`（JVM 专有，在共享核心的 commonMain 里编不过），
+     * 现在换成跨平台的 [DspLock] —— 语义不变：可重入互斥锁，
+     * 临界区一样短（几次数组拷贝）。
+     */
+    private val lock = DspLock()
+
     private val times = LongArray(capacity)
     private val hz = FloatArray(capacity)
     private val clarity = FloatArray(capacity)
@@ -23,8 +32,7 @@ class PitchHistory(
     var latestTimeNs: Long = 0L
         private set
 
-    @Synchronized
-    fun add(timeNs: Long, frequency: Float, cl: Float, level: Float) {
+    fun add(timeNs: Long, frequency: Float, cl: Float, level: Float) = lock.withLock<Unit> {
         times[head] = timeNs
         hz[head] = tracker.accept(frequency, cl)
         clarity[head] = cl
@@ -62,7 +70,6 @@ class PitchHistory(
      * 取出 [tMinNs, tMaxNs] 区间内的记录，按时间升序写入输出数组。
      * @return 有效记录数
      */
-    @Synchronized
     fun copyRange(
         tMinNs: Long,
         tMaxNs: Long,
@@ -70,7 +77,7 @@ class PitchHistory(
         outHz: FloatArray,
         outClarity: FloatArray,
         outRms: FloatArray,
-    ): Int {
+    ): Int = lock.withLock<Int> {
         // 从最新一条往回扫，遇到早于窗口起点的就停。
         // 环内数据按时间递增排列，所以反向扫描可以提前退出；
         // 正向扫全环（最多 4096 条）每帧都是白费——窗口里通常只有 300 多条。
@@ -114,9 +121,11 @@ class PitchHistory(
      *
      * 这是 [copyRange] 优化前的朴素实现（正向扫全环），
      * 用来在测试里做等价性对照。
+     *
+     * 公开是因为用它的测试在**另一个模块**里（共享核心的测试将来挪到
+     * `core/audio` 的 commonTest），`internal` 跨模块看不见。
      */
-    @Synchronized
-    internal fun dump(): List<Pair<Long, Float>> {
+    fun dump(): List<Pair<Long, Float>> = lock.withLock<List<Pair<Long, Float>>> {
         val out = ArrayList<Pair<Long, Float>>(size)
         var idx = if (size < capacity) 0 else head
         repeat(size) {
@@ -151,8 +160,7 @@ class PitchHistory(
      * 走的是和 [copyRange] 一样的反向扫描：环内按时间递增排列，
      * 从最新一条往回扫，遇到早于窗口起点的就停。
      */
-    @Synchronized
-    fun statsIn(tMinNs: Long, tMaxNs: Long): WindowStats {
+    fun statsIn(tMinNs: Long, tMaxNs: Long): WindowStats = lock.withLock<WindowStats> {
         if (size == 0) return WindowStats(null, 0f, 0f, 0f)
 
         var idx = latestIndex()
@@ -195,8 +203,7 @@ class PitchHistory(
         )
     }
 
-    @Synchronized
-    fun clear() {
+    fun clear() = lock.withLock<Unit> {
         head = 0
         size = 0
         latestTimeNs = 0L
@@ -204,8 +211,7 @@ class PitchHistory(
     }
 
     /** 取不晚于 [timeNs] 的最近一条记录（用于"此刻听到的是哪个音"）。 */
-    @Synchronized
-    fun sampleAt(timeNs: Long): PitchSample? {
+    fun sampleAt(timeNs: Long): PitchSample? = lock.withLock<PitchSample?> {
         if (size == 0) return null
         var idx = if (head == 0) capacity - 1 else head - 1
         var checked = 0

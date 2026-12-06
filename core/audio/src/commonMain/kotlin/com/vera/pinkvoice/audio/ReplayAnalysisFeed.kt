@@ -33,6 +33,15 @@ class ReplayAnalysisFeed(
     /** 容量（字节）。 */
     capacityBytes: Int,
 ) {
+    /**
+     * 保护本类共享状态的锁。
+     *
+     * 以前用 `@Synchronized`（JVM 专有，在共享核心的 commonMain 里编不过），
+     * 现在换成跨平台的 [DspLock] —— 语义不变：可重入互斥锁，
+     * 临界区一样短（几次数组拷贝）。
+     */
+    private val lock = DspLock()
+
     private val buf = ByteArray(capacityBytes.coerceAtLeast(1024))
 
     /** 写指针。 */
@@ -50,8 +59,7 @@ class ReplayAnalysisFeed(
         private set
 
     /** 写入 [len] 个字节。 */
-    @Synchronized
-    fun write(src: ByteArray, len: Int) {
+    fun write(src: ByteArray, len: Int) = lock.withLock<Unit> {
         if (len <= 0) return
 
         // 一次写得比缓冲还大时，**只保留最新的那些** ——
@@ -91,8 +99,7 @@ class ReplayAnalysisFeed(
      *
      * @return 实际读到的字节数（0 表示暂时没有数据）。
      */
-    @Synchronized
-    fun read(dst: ByteArray, maxBytes: Int = dst.size): Int {
+    fun read(dst: ByteArray, maxBytes: Int = dst.size): Int = lock.withLock<Int> {
         if (count <= 0) return 0
         val n = minOf(count, maxBytes)
         val start = (head - count + buf.size) % buf.size
@@ -115,8 +122,7 @@ class ReplayAnalysisFeed(
     }
 
     /** 清空。 */
-    @Synchronized
-    fun clear() {
+    fun clear() = lock.withLock<Unit> {
         head = 0
         count = 0
     }

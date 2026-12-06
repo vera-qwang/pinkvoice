@@ -58,19 +58,51 @@ class FlushStreamingRaceTest {
      * `process()` 必须持有分析器的锁（和 `flushStreaming()` 同一把），
      * 否则另一个线程能在它推进到一半时改掉 `fill` / `rateFill`。
      *
-     * 用 `Thread.holdsLock()` 从 `process()` 内部看一眼就知道。
-     * 这个断言是**确定性**的 —— 不靠撞竞态窗口。
+     * ## 为什么不用「看锁是不是被持有」
+     *
+     * 以前这里是 `Thread.holdsLock(q)` —— 查的是 **JVM monitor**，
+     * 而 `@Synchronized` 恰好锁的是 `this`（也就是 `q`），所以查得到。
+     *
+     * 现在锁换成了跨平台的 [DspLock]（Android 上是 `ReentrantLock`），
+     * 它**不持有对象 monitor**，`Thread.holdsLock` 恒为 false ——
+     * 断言的是实现细节，不是要守的不变量。
+     *
+     * 改成**行为式**的断言：另一个线程调 `flushStreaming()`，
+     * 如果 `process()` 真的持着锁，它就**拿不到锁**（会被挡住）；
+     * 如果没锁，它会立刻完成。
+     *
+     * 这也是**确定性**的 —— 不靠撞竞态窗口。
      */
     @Test
-    fun processHoldsTheMonitorForTheWholeCall() {
+    fun processHoldsTheLockForTheWholeCall() {
         val q = VoiceQualityAnalyzer(sampleRate = 16000)
-        var holds = false
-        q.beforeCompaction = { holds = Thread.holdsLock(q) }
+        val done = java.util.concurrent.CountDownLatch(1)
+        // 另一个线程完成 flush 时置 true。
+        // 用 AtomicBoolean：跨线程可见性不能靠「恰好读到」。
+        val flushed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        q.beforeCompaction = {
+            val t = Thread {
+                q.flushStreaming()
+                flushed.set(true)
+                done.countDown()
+            }
+            t.start()
+            // 给它时间去拿锁。锁被 process() 持着 → 它拿不到 → done 不会计数。
+            done.await(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
         q.process(signal(4096), 4096)
         q.beforeCompaction = null
+
         assertTrue(
-            "process() 期间必须持有分析器的锁（和 flushStreaming 同一把）",
-            holds,
+            "process() 期间必须持有分析器的锁（和 flushStreaming 同一把）" +
+                "—— 另一个线程不该在 process() 还没走完时就把缓冲清掉",
+            !flushed.get(),
+        )
+        // 出了 process() 之后，锁释放，另一个线程应该能完成。
+        assertTrue(
+            "出了 process() 之后 flushStreaming 应该能完成",
+            done.await(5, java.util.concurrent.TimeUnit.SECONDS),
         )
     }
 

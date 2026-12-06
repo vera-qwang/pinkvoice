@@ -1,5 +1,7 @@
 package com.vera.pinkvoice.audio
 
+import kotlin.concurrent.Volatile
+
 /**
  * 嗓音质量分析：共振峰 + 频谱。
  *
@@ -66,6 +68,15 @@ class VoiceQualityAnalyzer(
     /** 输入采样率（分析支路的速率）。 */
     private val sampleRate: Int = 16000,
 ) {
+    /**
+     * 保护本类共享状态的锁。
+     *
+     * 以前用 `@Synchronized`（JVM 专有，在共享核心的 commonMain 里编不过），
+     * 现在换成跨平台的 [DspLock] —— 语义不变：可重入互斥锁，
+     * 临界区一样短（几次数组拷贝）。
+     */
+    private val lock = DspLock()
+
     /** LPC 分析用的速率。 */
     private val lpcRate: Int = LPC_RATE
 
@@ -176,9 +187,12 @@ class VoiceQualityAnalyzer(
      *
      * 只给单元测试用 —— 用来在「推进状态」的**中间**插入另一个线程的操作，
      * 确定性复现跨线程清缓冲的竞态。
+     *
+     * 公开是因为那个测试用 `Thread.holdsLock` 断言锁的行为，
+     * 只能在 JVM 上跑（留在 apps/android 的测试源集里），跨模块看不见 internal。
      */
     @Volatile
-    internal var beforeCompaction: (() -> Unit)? = null
+    var beforeCompaction: (() -> Unit)? = null
 
     /** 连续无效帧计数（不是语音 / 算不出共振峰）。 */
     private var invalidRun: Int = 0
@@ -285,8 +299,7 @@ class VoiceQualityAnalyzer(
      *
      * 只在诊断模式开着时才有意义（正式版不占内存）。
      */
-    @Synchronized
-    private fun appendAnalysis(src: FloatArray, count: Int) {
+    private fun appendAnalysis(src: FloatArray, count: Int) = lock.withLock<Unit> {
         if (count <= 0) return
         val cap = analysisRing.size
         var off = 0
@@ -321,8 +334,7 @@ class VoiceQualityAnalyzer(
      * 加锁的代价：采集线程每写一块要抢一次锁（一次 memcpy），
      * 导出时独占几十毫秒 —— 对实时分析没有影响。
      */
-    @Synchronized
-    fun snapshotAnalysis(out: FloatArray): Long {
+    fun snapshotAnalysis(out: FloatArray): Long = lock.withLock<Long> {
         val cap = analysisRing.size
         // 三重取小：环形容量、已写入总量、**输出缓冲大小**。
         // 少了最后一个，输出缓冲比环形短的时候就越界了。
@@ -408,14 +420,13 @@ class VoiceQualityAnalyzer(
      *
      * @return 帧数
      */
-    @Synchronized
     fun copyRawFrames(
         outPos: LongArray,
         outF1: FloatArray,
         outF2: FloatArray,
         outF3: FloatArray,
         outHead: IntArray,
-    ): Int {
+    ): Int = lock.withLock<Int> {
         val n = minOf(rawFrameTotal, RAW_FRAME_CAPACITY.toLong()).toInt()
         if (n <= 0) return 0
         val start = (rawFrameWrite - n + RAW_FRAME_CAPACITY) % RAW_FRAME_CAPACITY
@@ -485,8 +496,7 @@ class VoiceQualityAnalyzer(
      * @param samples 分析支路的样本
      * @param count 有效样本数
      */
-    @Synchronized
-    fun process(samples: FloatArray, count: Int, blockEndTimeNs: Long = 0L) {
+    fun process(samples: FloatArray, count: Int, blockEndTimeNs: Long = 0L) = lock.withLock<Unit> {
         if (count <= 0) return
 
         // ① 16 kHz → 11 kHz。一次处理整块，产出约 11/16 的样本数。
@@ -811,8 +821,7 @@ class VoiceQualityAnalyzer(
      *
      * 所以 [process] 和这个方法必须用**同一把锁**。
      */
-    @Synchronized
-    fun flushStreaming() {
+    fun flushStreaming() = lock.withLock<Unit> {
         fill = 0
         rateFill = 0
     }
@@ -846,8 +855,7 @@ class VoiceQualityAnalyzer(
      * - `invalidRun` 不清 → 连续无效帧的计数还是上一段的，
      *   新的一段可能刚开口就被判定成「已经沉默很久」而清空读数。
      */
-    @Synchronized
-    fun reset() {
+    fun reset() = lock.withLock<Unit> {
         // ---- 流式缓冲：半帧和重采样后的残留都要丢 ----
         fill = 0
         rateFill = 0

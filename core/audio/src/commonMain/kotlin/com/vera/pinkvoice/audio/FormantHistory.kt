@@ -14,6 +14,15 @@ package com.vera.pinkvoice.audio
 class FormantHistory(
     private val capacity: Int = 1024,
 ) {
+    /**
+     * 保护本类共享状态的锁。
+     *
+     * 以前用 `@Synchronized`（JVM 专有，在共享核心的 commonMain 里编不过），
+     * 现在换成跨平台的 [DspLock] —— 语义不变：可重入互斥锁，
+     * 临界区一样短（几次数组拷贝）。
+     */
+    private val lock = DspLock()
+
     private val times = LongArray(capacity)
     private val f1 = FloatArray(capacity)
     private val f2 = FloatArray(capacity)
@@ -27,8 +36,7 @@ class FormantHistory(
     /** 缓冲里有多少条记录（诊断和测试用）。 */
     val count: Int get() = size
 
-    @Synchronized
-    fun add(timeNs: Long, f1Value: Float, f2Value: Float) {
+    fun add(timeNs: Long, f1Value: Float, f2Value: Float) = lock.withLock<Unit> {
         times[head] = timeNs
         f1[head] = f1Value
         f2[head] = f2Value
@@ -42,14 +50,13 @@ class FormantHistory(
      *
      * @return 有效记录数
      */
-    @Synchronized
     fun copyRange(
         tMinNs: Long,
         tMaxNs: Long,
         outTime: LongArray,
         outF1: FloatArray,
         outF2: FloatArray,
-    ): Int {
+    ): Int = lock.withLock<Int> {
         var n = 0
         var visited = 0
         var idx = if (size == 0) -1 else {
@@ -85,8 +92,7 @@ class FormantHistory(
         return n
     }
 
-    @Synchronized
-    fun clear() {
+    fun clear() = lock.withLock<Unit> {
         head = 0
         size = 0
         latestTimeNs = 0L
