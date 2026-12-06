@@ -16,6 +16,11 @@ struct VoiceScreen: View {
     /// 设置面板是否展开。
     @State private var showSettings = false
 
+    /// 拖动开始时的频率范围（拖动过程中不改它）。
+    ///
+    /// 用它是为了**线性**平移 —— 见 `DragGesture` 那段注释。
+    @State private var dragBase: (Double, Double)?
+
     var body: some View {
         let palette = VoicePalette.of(colorScheme)
 
@@ -139,9 +144,33 @@ struct VoiceScreen: View {
             .gesture(
                 DragGesture(minimumDistance: 8)
                     .onChanged { value in
-                        // 上下滑动平移（内容跟着手指走）。
-                        model.rangeMin = clampRange(model.rangeMin - Double(value.translation.height) * 0.4)
-                        model.rangeMax = clampRange(model.rangeMax - Double(value.translation.height) * 0.4)
+                        // 上下滑动平移。
+                        //
+                        // ## 必须记「拖动开始时的范围」
+                        //
+                        // `value.translation` 是**从按下那一刻算起的累计位移**，
+                        // 不是每一帧的增量。
+                        //
+                        // 之前写成在**当前**范围上减 translation ——
+                        // 每一帧都把整段位移再叠一次，位移越大叠得越多，
+                        // 拖动会**指数级加速**，一下就飞出去了。
+                        let base = dragBase ?? (model.rangeMin, model.rangeMax)
+                        if dragBase == nil {
+                            dragBase = base
+                        }
+                        // 往下拖 → 露出更高的频率（内容跟着手指走）。
+                        let delta = Double(value.translation.height) * 0.4
+                        let span = base.1 - base.0
+                        var lo = base.0 + delta
+                        let hiLimit = 1000.0
+                        let loLimit = 40.0
+                        // 整个跨度平移，别让上下限撞到边界后把跨度压扁。
+                        lo = max(loLimit, min(hiLimit - span, lo))
+                        model.rangeMin = lo
+                        model.rangeMax = lo + span
+                    }
+                    .onEnded { _ in
+                        dragBase = nil
                     }
             )
 
@@ -161,11 +190,6 @@ struct VoiceScreen: View {
         }
         .padding(12)
         .background(card(palette))
-    }
-
-    /// 把频率限制在合法范围（40–1000 Hz，和 Android 版一致）。
-    private func clampRange(_ value: Double) -> Double {
-        max(40, min(1000, value))
     }
 
     // MARK: - 窗口统计
