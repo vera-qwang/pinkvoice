@@ -49,10 +49,24 @@ class ReplayBuffer(private val maxBytes: Int) {
      *
      * @return 读出的字节数；**0 表示已经播完**（此时应结束回放）。
      */
-    fun read(dst: ByteArray): Int {
+    /**
+     * 读一段回放数据。
+     *
+     * @param dst 目标缓冲
+     * @param maxBytes 最多读多少字节（默认读满 [dst]）
+     *
+     * ## 为什么要有上限
+     *
+     * 回放是**按采集的节奏**喂给播放器的：每来一块采集数据（48 kHz 下
+     * 2048 帧 ≈ 43 ms），就读同样多的回放数据播出去。
+     *
+     * 如果每次都「有多少读多少」，读的速度会远快于播放速度 ——
+     * 回放听起来就是**快进**，而且很快就会把缓冲读完。
+     */
+    fun read(dst: ByteArray, maxBytes: Int = dst.size): Int {
         val c = clip ?: return 0
         if (c.pos >= c.length) return 0
-        val n = minOf(dst.size, c.length - c.pos)
+        val n = minOf(dst.size, maxBytes, c.length - c.pos)
         copyArray(c.data, c.pos, dst, 0, n)
         c.pos += n
         return n

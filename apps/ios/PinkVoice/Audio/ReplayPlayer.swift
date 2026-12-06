@@ -159,7 +159,12 @@ final class ReplayPlayer {
         guard playing else { return 0 }
 
         // 读 + 解码都在 Kotlin 那边做完（见 `ReplayBridge.readReplaySamples`）。
-        let kotlinSamples = bridge.readReplaySamples()
+        //
+        // **要传 `frames`**：回放是按采集的节奏喂的 ——
+        // 每来一块采集数据就读同样多的回放数据。
+        // 不传的话 Kotlin 那边「有多少读多少」，
+        // 读的速度远快于播放速度，回放听起来就是**快进**。
+        let kotlinSamples = bridge.readReplaySamples(maxSamples: Int32(frames))
         let count = Int(kotlinSamples.size)
         guard count > 0 else {
             stop()

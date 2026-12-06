@@ -31,7 +31,7 @@ final class ReplayBridgeTests: XCTestCase {
         XCTAssertGreaterThan(size, 0, "应该能取到快照")
 
         // 读回来。
-        let played = bridge.readReplaySamples()
+        let played = bridge.readReplaySamples(maxSamples: Int32(4096))
         XCTAssertGreaterThan(Int(played.size), 0, "应该读得到数据")
     }
 
@@ -39,7 +39,7 @@ final class ReplayBridgeTests: XCTestCase {
     func testReplayWithoutRecordingFails() {
         let bridge = ReplayBridge()
         XCTAssertEqual(bridge.beginReplay(seconds: Int32(10)), 0)
-        XCTAssertEqual(Int(bridge.readReplaySamples().size), 0)
+        XCTAssertEqual(Int(bridge.readReplaySamples(maxSamples: Int32(4096)).size), 0)
     }
 
     /// 降噪强度为 0 时**完全透明**（原样返回）。

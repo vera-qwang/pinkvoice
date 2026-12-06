@@ -117,11 +117,12 @@ class ReplayBridge(
      *
      * @return 解码后的样本。**空数组 = 放完了**。
      */
-    fun readReplaySamples(): FloatArray {
+    fun readReplaySamples(maxSamples: Int = decodedSamples.size): FloatArray {
         if (!isPlaying) return FloatArray(0)
 
-        val byteCount = pcm16Bytes.size
-        val got = buffer.read(pcm16Bytes)
+        // 按调用方要的个数读 —— 见 `ReplayBuffer.read` 的说明。
+        val want = maxSamples.coerceIn(1, decodedSamples.size)
+        val got = buffer.read(pcm16Bytes, want * 2)
         if (got <= 0) {
             isPlaying = false
             return FloatArray(0)
