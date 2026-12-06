@@ -226,6 +226,13 @@ def main() -> int:
         print('找不到 SDK —— 跳过类型检查')
         return 0
 
+    # 这个 SDK 是 iOS 的还是 macOS 的？
+    #
+    # - macOS SDK（本地没有 Xcode 时的情况）：UIKit / AVAudioSession 用不了，
+    #   要上桩，还要关掉可用性检查；
+    # - iOS SDK（CI 有完整 Xcode）：什么都不用改，直接真刀真枪检查。
+    is_ios_sdk = 'iPhone' in sdk or 'iOS' in sdk or 'iOSSupport' in sdk
+
     # Kotlin 生成的头文件
     fw_dirs = []
     for module in ('audio', 'ai'):
@@ -259,14 +266,17 @@ def main() -> int:
     # 不能整文件替换 —— 所以直接把桩的源文件加进编译单元。
     extra_sources: list[pathlib.Path] = []
     av_stub = ios_dir / 'Tools' / 'TypeCheckStubs' / 'AVAudioApplicationStub.swift'
-    if av_stub.exists():
+    if av_stub.exists() and not is_ios_sdk:
         extra_sources.append(av_stub)
 
     # 桩模块：UIKit（macOS 没有）、XCTest（不在 SDK 里）
-    for module_name, stub_file in (
-        ('UIKit', 'UIKit.swift'),
-        ('XCTest', 'XCTestStub.swift'),
-    ):
+    #
+    # iOS SDK 下 UIKit 是真的，但 **XCTest 仍然不在 SDK 里**
+    # （它在 Xcode 的 Platforms 目录），所以 XCTest 桩两边都要。
+    stub_modules = [('XCTest', 'XCTestStub.swift')]
+    if not is_ios_sdk:
+        stub_modules.append(('UIKit', 'UIKit.swift'))
+    for module_name, stub_file in stub_modules:
         mod = stubs / f'{module_name}.swiftmodule'
         stub_src = ios_dir / 'Tools' / 'TypeCheckStubs' / stub_file
         if not stub_src.exists():
@@ -291,20 +301,21 @@ def main() -> int:
             print(r.stderr[:2000])
             return 2
 
-    # 桩有没有过期？
-    drift = check_stub_drift(ios_dir / 'Tools' / 'TypeCheckStubs', ios_dir)
-    if drift:
-        print('桩和真文件的 API 对不上：')
-        for d in drift:
-            print('  ', d)
-        return 1
+    if not is_ios_sdk:
+        # 桩有没有过期？
+        drift = check_stub_drift(ios_dir / 'Tools' / 'TypeCheckStubs', ios_dir)
+        if drift:
+            print('桩和真文件的 API 对不上：')
+            for d in drift:
+                print('  ', d)
+            return 1
 
     # 组装要检查的文件：用桩替换掉用不了 macOS API 的真文件。
     sources: list[pathlib.Path] = []
     stub_dir = ios_dir / 'Tools' / 'TypeCheckStubs'
     for src in sorted((ios_dir / 'PinkVoice').rglob('*.swift')):
         rel = src.relative_to(ios_dir).as_posix()
-        stub_name = STUB_SWAPS.get(rel)
+        stub_name = STUB_SWAPS.get(rel) if not is_ios_sdk else None
         if stub_name:
             stub_src = stub_dir / stub_name
             if not stub_src.exists():
@@ -328,11 +339,12 @@ def main() -> int:
     cmd = [
         swiftc, '-typecheck',
         '-sdk', sdk,
-        # AVAudioSession 在 macOS 上标了 unavailable ——
-        # 本地检查只是要「看见」这个 API，不是要真的跑。
-        '-Xfrontend', '-disable-availability-checking',
         '-module-cache-path', str(cache),
     ]
+    if not is_ios_sdk:
+        # AVAudioSession 在 macOS 上标了 unavailable ——
+        # 本地检查只是要「看见」这个 API，不是要真的跑。
+        cmd += ['-Xfrontend', '-disable-availability-checking']
     if stub_module.exists():
         cmd += ['-I', str(stubs)]
     cmd += ['-F', fw_dirs[0]]

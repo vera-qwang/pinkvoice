@@ -74,6 +74,37 @@ jobs:
       - name: 编译 iOS 真机产物
         run: ./gradlew --no-daemon --stacktrace :core:audio:compileKotlinIosArm64 :core:ai:compileKotlinIosArm64
 
+      - name: 生成 framework 头文件（给互操作检查用）
+        # `linkDebugFramework...` 在没有 Xcode 的机器上会失败，
+        # 但**头文件已经生成好了** —— 而互操作检查只需要头文件。
+        #
+        # 这里是在**有**完整 Xcode 的 CI 上，所以它会成功。
+        run: |
+          ./gradlew --no-daemon \
+            :core:audio:linkDebugFrameworkIosSimulatorArm64 \
+            :core:ai:linkDebugFrameworkIosSimulatorArm64
+
+      - name: Swift ↔ Kotlin 互操作检查
+        # 查 Swift 侧用到的每个 Kotlin 成员名和参数标签是否真的存在。
+        #
+        # 这一步在本机也能跑（不需要 Xcode 链接），
+        # 放在这里是为了让 PR 上也能看到结果。
+        run: python3 tools/check_kotlin_interop.py
+
+      - name: Kotlin 块注释配平检查
+        # Kotlin 的块注释是**嵌套**的：漏一个 */ 编译器会报在完全无关的行。
+        run: python3 tools/check_kotlin_comments.py .
+
+      - name: Swift 类型检查
+        # 用 swiftc -typecheck 对全部 Swift 源码做类型检查（不链接）。
+        #
+        # 和下面那一步 `xcodebuild build` 有重叠，但**失败信息清楚得多**：
+        # xcodebuild 报错会夹在一堆构建日志里，而这个只列错误行。
+        #
+        # 在 CI 上用的是**真正的 iOS SDK**，所以不走桩、不关可用性检查 ——
+        # 桩只在本地（只有 macOS SDK）时才会用到。
+        run: python3 tools/typecheck_ios_swift.py
+
       - name: 构建 iOS App（模拟器）
         # 这一步会把两个 Kotlin framework 也编出来（Xcode 的 build phase 调 Gradle），
         # 所以它同时验证了「Xcode ↔ Gradle 的集成」这条路是通的。
