@@ -74,4 +74,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // 共享核心的 androidMain 里有一处 `android.util.Log` 出口（[DspLog]），
+    // 单元测试跑在 JVM 上，android.jar 的方法默认是「没 mock 就抛异常」。
+    // apps/android 一直开着这个开关，这里保持一致，
+    // 否则任何调用到 VoiceQualityAnalyzer.process() 的用例都会炸在日志上。
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }

@@ -65,6 +65,32 @@ adb install -r apps/android/build/outputs/apk/ai/debug/android-ai-debug.apk
 —— 它们依赖 `wait`/`notify`、`Thread.isAlive` 这些 JVM 专有原语，
 Kotlin/Native 上没有对应物，所以各平台自持。
 
+### 单测分两处，界线是「能不能在 iOS 上跑」
+
+| 位置 | 跑在哪 | 里面是什么 |
+|---|---|---|
+| `core/audio/src/commonTest` | **JVM 和 iOS 都跑** | 纯算法的断言（音高、共振峰、频谱、缓冲、回放状态机…） |
+| `apps/android/src/test` | 仅 JVM | 文件 IO、反射（分配计数）、真线程并发、`VoiceEngine` |
+
+`core/audio` 的单测是 `kotlin.test`（不是 JUnit4）——
+`kotlin.test` 在两个平台上都能跑，而 JUnit4 的断言**参数顺序和 kotlin.test 相反**
+（JUnit 是「消息在前」，kotlin.test 是「消息在后」）。
+批量转换的脚本在 `tools/convert_junit_to_kotlin_test.py`。
+
+**改 `core/audio` 的代码，必须同时跑两边的测试**：
+
+```bash
+# JVM
+./gradlew :core:audio:testDebugUnitTest
+# iOS（需要 macOS + Xcode；CI 的 `core` job 已经在跑这个）
+./gradlew :core:audio:iosSimulatorArm64Test
+```
+
+> **JVM 上编得过不代表 iOS 上编得过。**
+> JVM 的 `commonMain` 照样能看见 `java.lang`（`Math`、`System` 是自动导入的），
+> 而 Kotlin/Native 看不见 —— 所以 `Math.PI` 在 JVM 上没报错，
+> 到 iOS 上才炸。**iOS 的编译检查不能省。**
+
 单测有几百个用例，横跨采集、分析、播放、并发、UI 逻辑和 AI 的纯逻辑
 （JSON/SSE/提示词/历史裁剪/错误映射）。**用例数还在长，别在文档里写死数字** ——
 以 `:apps:android:testOfflineDebugUnitTest` / `:apps:android:testAiDebugUnitTest` 的实际输出为准。

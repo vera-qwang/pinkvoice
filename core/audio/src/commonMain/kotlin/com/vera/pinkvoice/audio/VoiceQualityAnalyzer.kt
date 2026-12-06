@@ -612,7 +612,15 @@ class VoiceQualityAnalyzer(
         // 日志必须打在**限速之后** —— 这才是界面真正看到的数。
         // 之前打在 processWindow 里（限速前），一次 process() 跑多帧时
         // 会打出几个中间值，看上去像「138% 的跳变」，其实界面没跳。
-        if (formants.f1 > 0f) {
+        //
+        // ## 这里原来漏了 `Diagnostics.enabled` 判断
+        //
+        // 结果是**每一帧**都打一行（60 行/秒），正式版也一样 ——
+        // 而 [Diagnostics] 自己的文档写着「默认关闭：正常使用不该刷日志」。
+        // 同一个类里下面那段根列表/频谱的诊断是有开关的，只有这一行没有。
+        //
+        // 对 iOS 更要命：那边是 `NSLog`，每帧一行会把控制台刷爆。
+        if (Diagnostics.enabled && formants.f1 > 0f) {
             Diagnostics.log(
                 "SHOW f1=${formatHz(formants.f1)} f2=${formatHz(formants.f2)} " +
                     "f3=${formatHz(formants.f3)} valid=$validFrames",

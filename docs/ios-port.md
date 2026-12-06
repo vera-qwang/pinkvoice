@@ -90,7 +90,64 @@ voicetools/
 | 不用 `androidx.annotation.*` | AndroidX 不是 common 的 |
 | 不用 `android.util.Log` | 平台日志走 `DspLog`（expect/actual） |
 
-## 5. `copyArray`：为什么自己写一份 `System.arraycopy`
+### 4.1 「JVM 上编得过」不等于「iOS 上编得过」
+
+**这条踩过好几次，值得单列。**
+
+JVM 的 `commonMain` 照样能看见 `java.lang` —— `Math`、`System`、`Thread`
+在 JVM 上是**自动导入**的。所以：
+
+```kotlin
+Math.PI            // JVM 上没报错，iOS 上：Unresolved reference 'Math'
+System.arraycopy   // 同上
+```
+
+也就是说，**只跑 JVM 的单测是抓不到这类问题的**。
+改 `core/audio` 之后必须至少跑一次 iOS 编译：
+
+```bash
+./gradlew :core:audio:compileTestKotlinIosSimulatorArm64
+```
+
+CI 的 `core` job（macos runner）会跑完整的
+`:core:audio:iosSimulatorArm64Test` —— **真的在 iOS 上执行那些断言**，
+不是只编译。
+
+## 5. 单测分两处
+
+| 位置 | 跑在哪 | 里面是什么 |
+|---|---|---|
+| `core/audio/src/commonTest` | **JVM 和 iOS 都跑** | 纯算法断言（195 个用例 / 31 个测试类） |
+| `apps/android/src/test` | 仅 JVM | 文件 IO、反射（分配计数）、真线程并发、`VoiceEngine` |
+
+`core/audio` 的单测用 `kotlin.test`（不是 JUnit4）。
+批量转换的脚本在 `tools/convert_junit_to_kotlin_test.py`。
+
+**JUnit4 和 kotlin.test 的参数顺序是相反的**：
+
+| JUnit4 | kotlin.test |
+|---|---|
+| `assertEquals(msg, expected, actual)` | `assertEquals(expected, actual, msg)` |
+| `assertEquals(msg, expected, actual, delta)` | `assertEquals(expected, actual, delta, msg)` |
+| `assertTrue(msg, condition)` | `assertTrue(condition, msg)` |
+| `assertArrayEquals(msg, expected, actual)` | `assertContentEquals(expected, actual, msg)` |
+
+转换完**必须核对**：把迁移前后的断言规范化（去掉消息、比较 exp/act/delta）
+逐一对照，确认没有断言被改弱或改错位置。
+
+### 5.1 随机数：自己写一个 LCG
+
+`java.util.Random` 在 commonMain 里不存在；`kotlin.random.Random` 虽然跨平台，
+但**同一个种子在 JVM 和 Kotlin/Native 上产生不同的序列** ——
+那会让「同一份测试」在两个平台上跑出**不同的输入**，测的就不是同一件事了。
+
+所以 `core/audio/src/commonTest/.../TestRandom.kt` 里自己写了一个 LCG
+（Numerical Recipes 的参数），结果只取决于种子，**两个平台逐位一致**。
+
+顺带一条原则：测试里**尽量断言性质**（「白噪声不该产生高置信度音高」），
+而不是断言某个随机序列下的具体数字 —— 前者换平台、换种子都成立。
+
+## 6. `copyArray`：为什么自己写一份 `System.arraycopy`
 
 见 `core/audio/src/commonMain/kotlin/com/vera/pinkvoice/audio/ArrayCopy.kt`。
 
@@ -101,7 +158,7 @@ voicetools/
 
 所以 `copyArray` 自己实现，语义严格对齐 JDK，两个平台行为一致。
 
-## 6. 数值一致性
+## 7. 数值一致性
 
 `kotlin.math.exp/log/log10/sin/cos/atan2/pow` 在 Kotlin/Native 上落到 **Apple libm**，
 在 JVM 上是 `java.lang.Math` —— **非正确舍入，预期 1 ulp 差异**。
@@ -115,7 +172,7 @@ voicetools/
 2. iOS 侧 `iosSimulatorArm64Test` 读同一份向量并断言容差；
 3. 容差与偏差写进本文件；README 不承诺「逐位相同」，只承诺「在 X 容差内一致」。
 
-## 7. iOS 端的隐私边界（与 Android 不同，必须说清楚）
+## 8. iOS 端的隐私边界（与 Android 不同，必须说清楚）
 
 Android 主版的「**没有 INTERNET 权限**」是**系统级可验证**的承诺。
 **iOS 没有这个机制** —— 任何 App 都有网络能力，无法在系统层剥离。
@@ -221,3 +278,81 @@ Android 实际实现落 logcat，iOS 实际实现落 `NSLog`。
 注意：这和 `kotlin.math.roundToInt` **不一样** —— 后者是向 +∞ 取整，
 `-0.5.roundToInt()` 得到 0，而 Java 的 `%.0f` 给 -1。频率都是正数，
 理论上撞不上，但这份代码是给「对数字」用的，语义还是对齐 Java 比较好。
+
+## 锁模型：为什么是 `DspLock` 而不是「单写者 + 快照发布」
+
+共享核心里有 7 个类采集线程写、UI 线程读，原来靠 `@Synchronized` /
+`synchronized(lock)` 保护。这两个都是 **JVM 专有**：
+
+- `kotlin.jvm.Synchronized` 自 Kotlin 2.1 起在 commonMain **直接编译报错**；
+- `kotlin.synchronized(lock) { }` 只声明在 JVM 的 stdlib 里；
+- `kotlin.concurrent` 包里**没有** `Synchronized`（只有 `Volatile` 和 `atomics`）。
+
+初版方案是「单写者 + 不可变快照发布」（更「Kotlin/Native」）。
+最后没走这条路，理由是：
+
+- 那 7 个类的并发语义是**真机踩坑换来的**（回放与采集同时改环形缓冲、
+  采集线程推进到一半被 UI 线程清零……），重写它们等于把资产扔了；
+- `SpectrogramHistory` 一次快照要拷 ~98 KB，47 Hz 下发布快照不现实；
+- `VoiceQualityAnalyzer` 的 30 个 `@Synchronized` 方法体一行都不用动，
+  换成 `lock.withLock { }` 之后**行为逐位不变**。
+
+所以引入 `DspLock`（expect/actual）：
+
+| 平台 | 实现 | 为什么 |
+|---|---|---|
+| Android | `java.util.concurrent.locks.ReentrantLock` | 和 `@Synchronized` 一样**可重入** |
+| iOS | `NSRecursiveLock` | `NSLock` **不可重入**，同线程二次加锁会死锁 |
+
+「可重入」不是可有可无的：`SpectrogramHistory.copyNew` 有一对重载，
+外层原来也是 `@Synchronized`，靠可重入锁嵌套两次。
+
+## 一个假绿测试：`Thread.holdsLock`
+
+`FlushStreamingRaceTest` 原来用 `Thread.holdsLock(q)` 断言
+「`process()` 期间持有分析器的锁」。
+
+换锁之后它必然失败 —— `Thread.holdsLock` 查的是 **JVM monitor**，
+而新的 `DspLock` 不持有对象 monitor。断言的是**实现细节**，不是要守的不变量。
+
+改成行为式断言：另一个线程调 `flushStreaming()`，
+如果 `process()` 真的持锁，它就**拿不到锁**；没锁则立刻完成。
+
+**然后又踩了一次**：第一版把「有没有完成」的读取放在了 `process()` 返回
+**之后** —— 那时锁已经释放，线程随时可能完成，断言就变成随机的。
+平时绿、强制重跑就红。改成在 `beforeCompaction` 回调里（锁还握着的时候）采样。
+
+改完连跑三次稳定通过；再把 `flushStreaming` 的锁去掉验证过，测试会红 ——
+**不是空过的测试**。
+
+## 一个真 bug：`Diagnostics` 的「SHOW」那行没关
+
+`VoiceQualityAnalyzer.process()` 里有一行 `Diagnostics.log("SHOW f1=...")`，
+**没有** `Diagnostics.enabled` 判断 —— 而同一个类里下面那段根列表/频谱的
+诊断是有开关的。结果是**每一帧**都打一行（60 行/秒），正式版也一样。
+
+而 `Diagnostics` 自己的文档写着「默认关闭：正常使用不该刷日志」。
+
+对 iOS 更要命：那边是 `NSLog`，每帧一行会把控制台刷爆。
+补上开关后，共享核心的 JVM 单测也不再需要
+`testOptions { unitTests.isReturnDefaultValues = true }` 来兜住
+「Method d in android.util.Log not mocked」。
+
+## Kotlin/Native 工具链：走 Maven Central
+
+Kotlin Gradle 插件默认从 `download.jetbrains.com` 的 CDN 拉工具链，
+而那里的重定向链接经常指向已失效的签名地址（404），下载会**卡住**。
+
+`gradle.properties` 里设了：
+
+```properties
+kotlin.native.distribution.downloadFromMaven=true
+```
+
+走 Maven Central 上的 `org.jetbrains.kotlin:kotlin-native-prebuilt`，稳定得多。
+
+工具链有 1.3 GB，家目录常不可写，所以用 `KONAN_DATA_DIR` 指到仓库内：
+
+```bash
+export KONAN_DATA_DIR="$PWD/.konan"
+```
