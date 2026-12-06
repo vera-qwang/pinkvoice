@@ -1,5 +1,5 @@
 import Foundation
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// 把共享核心的**回调协议**接到 Swift 的闭包上。
 ///

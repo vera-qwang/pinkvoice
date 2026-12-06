@@ -1,5 +1,5 @@
 import Foundation
-import PinkVoiceAI
+import PinkVoiceKit
 
 /// 百炼实时语音（Qwen-Audio）的 WebSocket 客户端（iOS 版）。
 ///

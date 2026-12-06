@@ -1,4 +1,4 @@
-import PinkVoiceAI
+import PinkVoiceKit
 
 /// Kotlin 的 data class 在 Swift 侧的**构造便捷方法**。
 ///

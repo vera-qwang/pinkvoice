@@ -1,5 +1,5 @@
 import XCTest
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// 共享核心在 iOS 侧的冒烟测试。
 ///

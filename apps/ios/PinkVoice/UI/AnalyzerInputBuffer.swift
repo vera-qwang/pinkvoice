@@ -1,5 +1,5 @@
 import Foundation
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// 分析用的 Kotlin 数组缓冲（复用，容量只增不减）。
 ///

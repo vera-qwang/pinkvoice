@@ -1,5 +1,5 @@
 import Foundation
-import PinkVoiceAI
+import PinkVoiceKit
 
 /// [AiSettings] 的 Swift 侧便利方法。
 ///

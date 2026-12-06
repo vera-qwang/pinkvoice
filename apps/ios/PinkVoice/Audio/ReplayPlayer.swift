@@ -1,6 +1,6 @@
 import AVFoundation
 import Foundation
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// 回放播放器：把刚才录的那几秒再播一遍。
 ///

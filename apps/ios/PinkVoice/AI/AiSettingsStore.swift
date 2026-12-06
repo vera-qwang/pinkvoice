@@ -1,5 +1,5 @@
 import Foundation
-import PinkVoiceAI
+import PinkVoiceKit
 
 /// AI 设置的存储（iOS 版）。
 ///

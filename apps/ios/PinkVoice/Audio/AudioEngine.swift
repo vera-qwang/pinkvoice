@@ -1,6 +1,6 @@
 import AVFoundation
 import Foundation
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// 采集引擎：`AVAudioEngine` 的输入节点。
 ///

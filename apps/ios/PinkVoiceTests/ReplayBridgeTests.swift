@@ -1,5 +1,5 @@
 import XCTest
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// 回放与降噪门面的冒烟测试。
 ///

@@ -1,6 +1,6 @@
 import AVFoundation
 import Foundation
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// 实时语音的音频发送器（上行）。
 ///

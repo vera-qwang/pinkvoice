@@ -2,8 +2,7 @@ import AVFoundation
 import Foundation
 import SwiftUI
 import UIKit
-import PinkVoiceAI
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// 监听状态。
 enum ListenState: Equatable {

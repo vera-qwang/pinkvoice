@@ -1,8 +1,7 @@
 import AVFoundation
 import Foundation
 import SwiftUI
-import PinkVoiceAI
-import PinkVoiceCore
+import PinkVoiceKit
 
 /// AI 对话控制器（iOS 版）。
 ///

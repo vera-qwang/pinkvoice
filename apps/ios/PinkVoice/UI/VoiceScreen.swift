@@ -1,5 +1,5 @@
 import SwiftUI
-import PinkVoiceAI
+import PinkVoiceKit
 
 /// 主页面（F0 监测页）。
 ///
