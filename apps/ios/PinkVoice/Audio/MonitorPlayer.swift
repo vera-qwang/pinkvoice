@@ -1,0 +1,167 @@
+import AVFoundation
+import Foundation
+
+/// 返听播放器：把麦克风的声音**延迟一点点**播回去。
+///
+/// ## 为什么不能直接用扬声器返听
+///
+/// 用手机内置扬声器返听，麦克风会拾取自己的监听声，形成**正反馈啸叫**；
+/// 而且分析到的也是被延迟污染的声音（自己听到的已经不是自己的声音了）。
+///
+/// 所以**没有耳机就不返听** —— 只做音高监测。
+/// （Android 版是同一套逻辑：见 `VoiceEngine` 的 `liveMonitorOn`。）
+///
+/// ## 延迟有多大
+///
+/// 返听路径是：麦克风 → 缓冲 → 播放。目标是**几十毫秒**。
+/// Android 版实测是 30–80 ms。用户在耳机里听到自己的声音时，
+/// 那点延迟是「像自己」和「像机器人」的分界线。
+///
+/// ## 缓冲为什么用「池」而不是「队列」
+///
+/// `AVAudioPlayerNode.scheduleBuffer` 接管那个 buffer ——
+/// **播放没结束之前不能再拿它**（要等 completionHandler 回调）。
+/// 所以这里维护一个固定大小的池：写出去一个，播完还回来。
+/// 池空了说明播放线程跟不上了（调度卡顿），这时**丢掉这一块** ——
+/// 宁可少听到一点，也不能让延迟无限增长。
+///
+/// 这和 Android 版的环形缓冲语义一样：满了丢最旧的内容。
+final class MonitorPlayer {
+
+    /// 引擎（和采集共用一个 —— `AVAudioEngine` 的输入输出必须在同一个引擎里，
+    /// 否则两个引擎抢音频会话会打架）。
+    private let engine: AVAudioEngine
+
+    /// 播放器节点。
+    private let player = AVAudioPlayerNode()
+
+    /// 缓冲池（还没被播放的）。
+    private var pool: [AVAudioPCMBuffer] = []
+
+    /// 已经交给播放器、还在播的。
+    private var inFlight = 0
+
+    /// 池子的大小。
+    ///
+    /// 4 块 × 20 ms = 80 ms 的缓冲 ——
+    /// 够稳（调度抖动不会断流），又不至于延迟太大。
+    private let poolSize = 4
+
+    /// 每块的帧数。
+    private let framesPerBuffer: AVAudioFrameCount
+
+    /// 缓冲格式。
+    private let format: AVAudioFormat
+
+    /// 锁（采集线程写、播放线程回调都碰它）。
+    private let lock = NSLock()
+
+    /// 有没有在返听。
+    private(set) var isRunning = false
+
+    /// 初始化。
+    init(engine: AVAudioEngine) {
+        self.engine = engine
+        // 20 ms 一块 —— 和会话的 IO 缓冲时长一致。
+        self.framesPerBuffer = AVAudioFrameCount(AudioSession.sampleRate * 0.02)
+        self.format = AVAudioFormat(
+            standardFormatWithSampleRate: AudioSession.sampleRate,
+            channels: 1
+        )!
+
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+    }
+
+    /// 开始返听。
+    func start() {
+        guard !isRunning else { return }
+        lock.lock()
+        pool.removeAll()
+        inFlight = 0
+        lock.unlock()
+
+        player.play()
+        isRunning = true
+    }
+
+    /// 停止返听。
+    func stop() {
+        guard isRunning else { return }
+        player.stop()
+        lock.lock()
+        pool.removeAll()
+        inFlight = 0
+        lock.unlock()
+        isRunning = false
+    }
+
+    /// 静音（AI 说话时打开）。
+    ///
+    /// AI 的声音从耳机里出来，会被麦克风收回去 ——
+    /// 不静音的话，耳机里是「自己的声音 + 延迟的回声」。
+    var isMuted: Bool = false {
+        didSet { player.volume = isMuted ? 0 : volume }
+    }
+
+    /// 音量（0..1）。
+    var volume: Float = 1.0 {
+        didSet { player.volume = isMuted ? 0 : max(0, min(1, volume)) }
+    }
+
+    /// 写入一块采集数据（返听用）。
+    ///
+    /// - Note: 这里**不做任何滤波** ——
+    ///   返听走原始 PCM，滤波只加延迟。降噪是**播放时**做的（Phase 4）。
+    ///
+    /// - Parameters:
+    ///   - samples: 采集到的样本
+    ///   - count: 有效样本数
+    func write(_ samples: [Float], count: Int) {
+        guard isRunning, count > 0 else { return }
+
+        lock.lock()
+        // 池空 = 播放线程跟不上 → 丢这一块。
+        guard let buffer = pool.popLast() else {
+            lock.unlock()
+            return
+        }
+        inFlight += 1
+        lock.unlock()
+
+        guard let channelData = buffer.floatChannelData else { return }
+        let n = min(count, Int(buffer.frameCapacity))
+        buffer.frameLength = AVAudioFrameCount(n)
+        for i in 0..<n {
+            channelData[0][i] = samples[i]
+        }
+
+        // 播完还回池子。
+        player.scheduleBuffer(buffer) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.inFlight -= 1
+            self.pool.append(buffer)
+            self.lock.unlock()
+        }
+    }
+
+    /// 启动引擎前把池子填满。
+    ///
+    /// 必须在 `engine.start()` **之前**调用 ——
+    /// 引擎一起就可能有数据要写，池子是空的就得丢第一块。
+    func prepare() {
+        lock.lock()
+        pool.removeAll()
+        inFlight = 0
+        for _ in 0..<poolSize {
+            guard let buffer = AVAudioPCMBuffer(
+                pcmFormat: format,
+                frameCapacity: framesPerBuffer
+            ) else { continue }
+            buffer.frameLength = 0
+            pool.append(buffer)
+        }
+        lock.unlock()
+    }
+}

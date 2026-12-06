@@ -420,8 +420,14 @@ class VoiceEngine(
 
     private var activeRate = preferredRate
     private var activeAnalysisRate = preferredAnalysisRate
-    private var decimator: FirDecimator? = null
-    private var yin: YinPitchDetector? = null
+    /**
+     * 音高分析流水线（**与 iOS 共用同一份实现**）。
+     *
+     * 抽取、YIN 检测、音高历史全在里面 ——
+     * 两端必须走同一条链路，否则读数会不一样。
+     * 详见 `core/audio` 的 `PitchPipeline`。
+     */
+    private var pipeline: PitchPipeline? = null
     private var analysisDelayInputSamples = 0
 
     private var recorder: AudioRecord? = null
@@ -642,13 +648,12 @@ class VoiceEngine(
         // ---- 全部就绪，正式开跑 ----
         activeRate = rate
         activeAnalysisRate = analysisRate
-        decimator = FirDecimator(
-            decimation = decimation,
-            cutOffRatio = 6800.0 / rate,
+        pipeline = PitchPipeline(
+            captureRate = rate,
+            analysisRate = analysisRate,
+            history = history,
         )
-        yin = YinPitchDetector(sampleRate = analysisRate)
-        analysisDelayInputSamples = decimator!!.groupDelayInputSamples +
-            decimation * yin!!.analysisLagSamples
+        analysisDelayInputSamples = pipeline!!.analysisDelayInputSamples
 
         recorder = rec
         player = track
@@ -656,8 +661,7 @@ class VoiceEngine(
         ring.clear()
         noiseGate?.reset()
         monitorGate?.reset()
-        decimator!!.reset()
-        yin!!.reset()
+        pipeline!!.reset()
         history.clear()
         framesWritten.set(0)
         // 新会话从「不静音」开始；AI 朗读时会自己再置 true。
@@ -675,7 +679,7 @@ class VoiceEngine(
                 "trackBuf=${track?.bufferSizeInFrames ?: 0} " +
                 "monitor=${if (track != null) "on" else "off"}",
         )
-        captureThread = Thread({ captureLoop(rec, rate, decimator!!, yin!!) }, "voice-capture").apply {
+        captureThread = Thread({ captureLoop(rec, rate, pipeline!!) }, "voice-capture").apply {
             priority = Thread.MAX_PRIORITY
             start()
         }
@@ -1303,8 +1307,7 @@ class VoiceEngine(
     private fun captureLoop(
         rec: AudioRecord,
         rate: Int,
-        decim: FirDecimator,
-        detector: YinPitchDetector,
+        pipe: PitchPipeline,
     ) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
 
@@ -1315,7 +1318,6 @@ class VoiceEngine(
         val bytes = ByteArray(BLOCK_FRAMES * 2)
         val floatsFull = FloatArray(BLOCK_FRAMES)
         val floatsMonitor = FloatArray(BLOCK_FRAMES)
-        val floatsAnalysis = FloatArray(activeAnalysisRate / 8)
 
         // 回放期间用的缓冲（分析的数据源换成正在播放的音频）
         val replayBytes = ByteArray(BLOCK_FRAMES * 4)
@@ -1414,20 +1416,19 @@ class VoiceEngine(
                     replayConsumed += frames
                     val t = replayTimeline.consumedTimeNs(replayConsumed)
 
-                    val m = decim.process(replayFloats, frames, floatsAnalysis)
+                    val m = pipe.decimate(replayFloats, frames)
                     if (m > 0) {
-                        var lastHz = 0f
-                    var lastClarity = 0f
-                    detector.process(floatsAnalysis, m) { hz, clarity, rms ->
+                        // 回放支路**不受挂起影响**（和之前一样）：
+                        // 回放是用户主动发起的，AI 说话时的冻结只针对实时分析。
+                        pipe.onFrame = { hz, clarity, _ ->
                             quality?.voiced = hz > 0f && clarity >= 0.5f
-                            lastHz = hz
-                            lastClarity = clarity
-                            history.add(t, hz, clarity, rms)
                         }
-                        replayLastHz = lastHz
-                        replayLastClarity = lastClarity
+                        pipe.detect(m, t)
+                        pipe.onFrame = null
+                        replayLastHz = pipe.lastHz
+                        replayLastClarity = pipe.lastClarity
                         replayLastRms = rmsOf(replayFloats, frames)
-                        quality?.process(floatsAnalysis, m, t)
+                        quality?.process(pipe.analysis, m, t)
                     }
                 }
                 // 诊断：回放支路的消费进度、信号强度、音高判定。
@@ -1506,7 +1507,7 @@ class VoiceEngine(
             }
 
             // --- B. 分析支路 ---
-            val m = decim.process(floatsFull, n, floatsAnalysis)
+            val m = pipe.decimate(floatsFull, n)
             if (m > 0) {
                 // AI 版的 ASR 旁路。
                 //
@@ -1515,7 +1516,7 @@ class VoiceEngine(
                 // 回调异常绝不能冒到采集线程外面 —— 否则整条音频链路就断了。
                 analysisTap?.let { tap ->
                     try {
-                        tap.onSamples(floatsAnalysis, m)
+                        tap.onSamples(pipe.analysis, m)
                     } catch (_: Exception) {
                         // 丢一块音频比杀掉采集线程好；识别侧会自己超时/回退。
                     }
@@ -1543,20 +1544,16 @@ class VoiceEngine(
                 //
                 // captureNs 是本块最后一个样本的采集时刻 ——
                 // 共振峰历史用它给每一帧打时间戳（从块末尾倒推）。
-                detector.process(floatsAnalysis, m) { hz, clarity, rms ->
-                    // 用 YIN 的判定给共振峰分析做门控：
-                    // 不是语音帧就根本不跑 LPC，否则环境噪音会被
-                    // 拟合成「看起来很合理」的共振峰，界面在没人说话时乱跳。
-                    //
-                    // 阈值 0.5：实测语音段 clarity 中位 0.73–0.85（p10 ≥ 0.58），
-                    // 环境噪音段是 0.00。中间余量很大。
-                    // AI 说话期间暂停分析（见 [analysisSuspended]）。
-                    //
-                    // 不写 history → 曲线的「最新时刻」不动 → 画面冻结。
-                    // 检测器本身照跑，所以恢复时不会有滞后。
-                    if (analysisSuspended) return@process
+                //
+                // 门控的阈值 0.5：实测语音段 clarity 中位 0.73–0.85（p10 ≥ 0.58），
+                // 环境噪音段是 0.00。中间余量很大。
+                // 不是语音帧就根本不跑 LPC，否则环境噪音会被拟合成
+                // 「看起来很合理」的共振峰，界面在没人说话时乱跳。
+                //
+                // 挂起（[analysisSuspended]）时：检测器照跑，但**不写历史**
+                // → 曲线的「最新时刻」不动 → 画面冻结；恢复时不会有滞后。
+                pipe.onFrame = { hz, clarity, rms ->
                     quality?.voiced = hz > 0f && clarity >= 0.5f
-                    history.add(captureNs, hz, clarity, rms)
                     if (++frameCount % 32 == 0) {
                         // 诊断日志：原始检测值 vs 跟踪器输出，便于现场调参
                         val stable = history.sampleAt(captureNs)?.hz ?: 0f
@@ -1568,9 +1565,11 @@ class VoiceEngine(
                         )
                     }
                 }
+                pipe.detect(m, captureNs, analysisSuspended)
+                pipe.onFrame = null
 
                 // 放在 detector 之后：门控用的是**本块**的判定，不是上一块的。
-                quality?.process(floatsAnalysis, m, captureNs)
+                quality?.process(pipe.analysis, m, captureNs)
             }
 
             if (n == BLOCK_FRAMES) updateLatency(rec, rate, totalRead)

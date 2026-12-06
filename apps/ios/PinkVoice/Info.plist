@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>PinkVoice</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.2.1</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<!-- 麦克风用途说明。
+	     这段文案会显示在 iOS 首次申请麦克风时的系统弹窗里，
+	     用户必须能看懂为什么要这个权限 —— 不写清楚会被 App Store 拒。
+	     文案口径照搬 Android 版（README 与设置面板里的说法一致）。 -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于实时分析你唱歌时的音高，并在耳机里同步返听。录音只在本机内存里流转，不落盘、不上传（除非你主动开启 AI 对话）。</string>
+	<!-- 屏幕常亮：练声时要一直看着曲线，不能中途息屏。
+	     Android 版靠 FLAG_KEEP_SCREEN_ON，iOS 这边用 UIApplication.shared.isIdleTimerDisabled。 -->
+	<key>UIRequiresPersistentWiFi</key>
+	<false/>
+	<!-- 后台音频：这个 App 不做后台监听（Android 版也没有），
+	     所以不声明后台模式 —— 少一个权限，少一段审核解释。 -->
+</dict>
+</plist>

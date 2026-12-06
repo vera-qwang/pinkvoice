@@ -1,0 +1,103 @@
+name: PinkVoice
+options:
+  bundleIdPrefix: com.vera
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    # 中文界面：Info.plist 里的文案要按中文本地化
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  PinkVoice:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: PinkVoice
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vera.pinkvoice
+        PRODUCT_NAME: PinkVoice
+        INFOPLIST_FILE: PinkVoice/Info.plist
+        # 静态 framework（core/audio 的产物），不签入仓库 —— 由 Gradle 构建阶段生成
+        FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../../core/audio/build/bin/$(CONFIGURATION)/$(SDK_NAME)"
+        OTHER_LDFLAGS: "$(inherited) -framework PinkVoiceCore"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_OBJC_BRIDGING_HEADER: ""
+        # 架构：真机 arm64 + 模拟器 arm64/x64
+        ARCHS: "$(ARCHS_STANDARD)"
+    preBuildScripts:
+      - name: 构建共享核心（Kotlin Multiplatform）
+        # core/audio 是一份 Kotlin 源码，编出 iOS framework。
+        #
+        # 为什么用 Gradle 而不是「预编译好的 framework」：
+        # 预编译就意味着算法改了要重新发版才能进 iOS ——
+        # 而这个项目的算法还在活跃调整（共振峰、音高跟踪）。
+        #
+        # embedAndSignAppleFrameworkForXcode 是 Kotlin Gradle 插件提供的
+        # 「Xcode 集成」任务：它在 Xcode 的构建阶段被调用，
+        # 把 framework 构出来、嵌进 App、并完成签名。
+        #
+        # 输入 / 输出：靠 XCODE_XCODE_PRODUCT_FILE_PATH 等环境变量
+        # 拿 Xcode 的构建设置（这四个变量是 Kotlin 插件约定的）。
+        script: |
+          set -euo pipefail
+          cd "$SRCROOT/../.."
+
+          export KONAN_DATA_DIR="$PWD/.konan"
+          export GRADLE_USER_HOME="$PWD/.gradle-home"
+
+          # framework 的名字要和 core/audio/build.gradle.kts 里的 baseName 对上
+          CONFIGURATION="$CONFIGURATION"
+          case "$CONFIGURATION" in
+            Debug)   FRAMEWORK="debugFramework" ;;
+            Release) FRAMEWORK="releaseFramework" ;;
+            *) echo "未知的构建设置：$CONFIGURATION"; exit 1 ;;
+          esac
+
+          case "$PLATFORM_NAME" in
+            iphoneos)   TARGET="iosArm64" ;;
+            iphonesimulator) TARGET="iosSimulatorArm64" ;;
+            *) echo "未知的平台：$PLATFORM_NAME"; exit 1 ;;
+          esac
+
+          ./gradlew --no-daemon ":core:audio:embedAndSignAppleFrameworkForXcode" \
+            -PXCODE_CONFIGURATION="$CONFIGURATION" \
+            -PXCODE_TARGET_PLATFORM="$PLATFORM_NAME" \
+            -PXCODE_BUILD_DIR="$BUILD_DIR" \
+            -PXCODE_PRODUCT_BUNDLE_IDENTIFIER="$PRODUCT_BUNDLE_IDENTIFIER" \
+            -Pframework="$TARGET/$FRAMEWORK/PinkVoiceCore.framework"
+        basedOnDependencyAnalysis: false
+
+  PinkVoiceTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: PinkVoiceTests
+    dependencies:
+      - target: PinkVoice
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vera.pinkvoice.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  PinkVoice:
+    build:
+      targets:
+        PinkVoice: all
+    test:
+      targets:
+        - PinkVoiceTests
+    run:
+      config: Debug
+    archive:
+      config: Release
