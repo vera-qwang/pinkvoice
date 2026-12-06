@@ -172,6 +172,83 @@ CI 的 `core` job（macos runner）会跑完整的
 2. iOS 侧 `iosSimulatorArm64Test` 读同一份向量并断言容差；
 3. 容差与偏差写进本文件；README 不承诺「逐位相同」，只承诺「在 X 容差内一致」。
 
+### 7.1 黄金向量是怎么做的
+
+| 文件 | 谁写 | 内容 |
+|---|---|---|
+| `GoldenVectorSpec.kt` | 手写 | **输入规格**（怎么合成信号、什么速率） |
+| `GoldenVectorCases.kt` | 手写 | **计算**（生成器与测试共用这一份，避免自证） |
+| `GoldenVectorData.kt` | **生成** | 期望值（由 JVM 跑出来） |
+| `GoldenVectorTest.kt` | 手写 | 在两个平台上重算，与期望值比对 |
+| `GoldenVectorGenerator.kt` | 手写 | 生成器（JVM 专属，在 `androidUnitTest`） |
+
+重新生成：
+
+```bash
+./gradlew :core:audio:testDebugUnitTest \
+  -PregenerateGolden=true --tests '*GoldenVectorGenerator*' --rerun-tasks
+```
+
+> 用 **Gradle 属性**（`-P`）而不是 `-D`：Gradle 的 `-D` 只设到
+> **Gradle 自己的 JVM**，测试 JVM 看不到 —— 这一点也踩过。
+
+覆盖的用例（都在 **11 kHz 分析域**，和生产链路一致）：
+
+| 用例 | 测什么 |
+|---|---|
+| `pitch_220hz` / `pitch_131hz` | YIN 的检出频率 |
+| `lpc_vowel_a` | LPC 系数（order=10 → 11 个） |
+| `formants_vowel_a` | F1 / F2 / F3 |
+| `roots_vowel_a` | 多项式根（频率 + 带宽） |
+| `fft_1khz` | FFT 峰值幅度 |
+| `spectrum_1khz` | 频谱图上的 dB |
+| `resampler_16k_11k` | 16 kHz → 11 kHz 重采样（长度 + RMS） |
+
+### 7.2 容差怎么定的
+
+底层差异是 1 ulp（≈1e-16 相对），但它会经过几层放大：
+
+- LPC 的 10×10 Toeplitz 求解**接近奇异** → 条件数大，误差被放大；
+- Durand-Kerner 求根是**迭代**的 → 每轮的 1 ulp 会累积；
+- 抛物线插值（YIN 的峰值定位）会放大相邻两点的微小差异。
+
+所以容差不能是 1 ulp，也不能大到失去意义。取值原则：
+「**比现有单测紧一个数量级以上，但给得出 1 ulp 的传播留够空间**」。
+
+| 用例 | 容差 | 参照 |
+|---|---|---|
+| 音高 | 1e-3 Hz（≈0.003 cent） | 现有单测是 30 cent —— 紧 10000 倍 |
+| LPC 系数 | 1e-6 | 现有单测是 0.01 |
+| 共振峰 | 0.05 Hz | 对 Praat 的标定误差是 1.4 / 2.3 Hz —— 紧 30 倍 |
+| 多项式根 | 0.5 Hz | 求根是迭代的，容差必须宽一些 |
+| FFT 幅度 | 1e-6 | |
+| 频谱 dB | 0.01 dB | |
+| 重采样 | 1e-6 | |
+
+**CI 上 macos runner 跑 `iosSimulatorArm64Test` 时，
+这些容差就是「两端差多少」的第一手数据。**
+如果实测差异比容差小很多，就把容差收紧 —— 收紧的依据是实测，不是猜。
+
+### 7.3 合成元音信号的两个坑
+
+**第一个**：共振器的冲激响应是 `exp(-π·bw·t)·sin(2π·f·t)` ——
+带宽 80 Hz 的话衰减时间常数只有 `1/(π·80) ≈ 4 ms`。
+直接拿三个衰减正弦相加，几十毫秒后信号就没了；
+而 LPC 的分析窗是 50 ms —— 窗里全是静音，`analyze` 会因能量为 0 直接失败，
+算出来的系数**全是 0**。
+
+真实的元音是**每 10 ms（基频 100 Hz）重新激励一次**共振器。
+所以 `vowelA()` 是「声门脉冲串激励三个共振器」，信号才是持续的。
+
+**第二个**：`LpcAnalyzer.analyze()` 之前必须先调 `prepare(frameSize)` ——
+`work` 缓冲初始是空数组，不 prepare 的话**第一次** analyze 一定返回 false。
+
+### 7.4 `Spectrogram.analyze` 的 offset 是窗中心
+
+`analyze(samples, offset, count)` 的窗以 `offset` 为中心，
+`offset < fftSize/2` 的话窗放不下，整列返回 `-120`（全黑）。
+测频谱时 offset 要给 `fftSize/2`。
+
 ## 8. iOS 端的隐私边界（与 Android 不同，必须说清楚）
 
 Android 主版的「**没有 INTERNET 权限**」是**系统级可验证**的承诺。

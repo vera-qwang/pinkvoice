@@ -83,3 +83,14 @@ android {
         unitTests.isReturnDefaultValues = true
     }
 }
+
+// 黄金向量的生成器需要「一个开关」：平时不跑，只有显式要求时才重新生成期望值。
+//
+// 用 Gradle 属性（`-PregenerateGolden=true`）而不是 `-D`：
+// Gradle 的 `-D` 只设到**Gradle 自己的 JVM**，测试 JVM 看不到。
+tasks.withType<Test>().configureEach {
+    systemProperty(
+        "pinkvoice.regenerate.golden",
+        providers.gradleProperty("regenerateGolden").orNull ?: "false",
+    )
+}
