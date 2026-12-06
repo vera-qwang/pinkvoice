@@ -447,10 +447,15 @@ final class PinkVoiceModel: ObservableObject {
         }
         analyzerBridge.submit(samples: kotlinArray, count: Int32(feedCount), timeNs: timeNs)
 
-        // 读数刷新放到主线程（每帧 20–30 次，不算多）。
-        Task { @MainActor [weak self] in
-            self?.refreshReadouts()
-        }
+        // **不在这里刷新界面。**
+        //
+        // 之前每个音频块都 `Task { @MainActor in refreshReadouts() }` ——
+        // 50 块/秒就是 50 个 Task、50 次主线程跳转，
+        // 而且和 30 Hz 的定时器重复干活。
+        //
+        // 现在界面统一由定时器刷（见 `startRefreshTimer`）：
+        // 音频线程只做分析，不碰 UI，也不制造 Task。
+        // 这对避免音频爆音是实打实的（主线程忙的时候不会反压到音频线程）。
     }
 
     /// 分析用的 Kotlin 数组（复用，容量只增不减）。
@@ -521,8 +526,9 @@ final class PinkVoiceModel: ObservableObject {
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.state.isRunning else { return }
-                // 音频回调已经更新了读数，这里只需要刷新曲线。
-                self.refreshCurve()
+                // 读数 + 曲线都在这儿刷。30 Hz 足够 ——
+                // 人眼分辨不出更快的刷新，而曲线上一次才 15 ms 的位移。
+                self.refreshReadouts()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
