@@ -1,0 +1,232 @@
+name: iOS
+
+# iOS 版的构建与测试。
+#
+# 分两件事：
+# 1. **每次提交**：生成 Xcode 工程 → 构建 → 跑单测。
+#    这条不能省 —— iOS 侧有一堆 Kotlin/Native ↔ Swift 的互操作细节，
+#    光靠「Swift 语法检查」发现不了（方法名对不上、枚举大小写不对、
+#    data class 的 copy() 少了默认值……）。
+# 2. **打标签时**：归档 + 上传到 TestFlight。
+#
+# 与 Android 的 release.yml 分开：两个平台的签名、密钥、发布节奏都不一样，
+# 混在一个 workflow 里会让两边都难改。
+
+on:
+  push:
+    branches: [ main, 'feature/**' ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: '是否上传到 TestFlight'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: iOS 构建与单测
+    runs-on: macos-15
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Kotlin/Native 工具链放仓库内
+        # ~/.konan 在 CI 上偶尔不可写；放仓库内更稳。
+        run: echo "KONAN_DATA_DIR=$PWD/.konan" >> "$GITHUB_ENV"
+
+      - name: 装 XcodeGen
+        # 工程定义是**文本**（project.yml），用 XcodeGen 生成 .xcodeproj ——
+        # 不提交 pbxproj，避免多人改工程时的合并冲突。
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          cd apps/ios
+          xcodegen generate
+
+      - name: 共享核心单测（iOS 模拟器）
+        # 真的在 iOS 上跑一遍那些断言 —— 不是只编译。
+        run: ./gradlew --no-daemon --stacktrace :core:audio:iosSimulatorArm64Test
+
+      - name: AI 核心单测（iOS 模拟器）
+        run: ./gradlew --no-daemon --stacktrace :core:ai:iosSimulatorArm64Test
+
+      - name: 编译 iOS 真机产物
+        run: ./gradlew --no-daemon --stacktrace :core:audio:compileKotlinIosArm64 :core:ai:compileKotlinIosArm64
+
+      - name: 构建 iOS App（模拟器）
+        # 这一步会把两个 Kotlin framework 也编出来（Xcode 的 build phase 调 Gradle），
+        # 所以它同时验证了「Xcode ↔ Gradle 的集成」这条路是通的。
+        run: |
+          cd apps/ios
+          set -o pipefail
+          xcodebuild build \
+            -project PinkVoice.xcodeproj \
+            -scheme PinkVoice \
+            -destination 'platform=iOS Simulator,name=iPhone 15' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcbeautify
+
+      - name: iOS App 单测
+        run: |
+          cd apps/ios
+          set -o pipefail
+          xcodebuild test \
+            -project PinkVoice.xcodeproj \
+            -scheme PinkVoice \
+            -destination 'platform=iOS Simulator,name=iPhone 15' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcbeautify
+
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-test-reports
+          path: |
+            apps/ios/build/
+            core/*/build/test-results/**
+          retention-days: 7
+
+  # ---------------------------------------------------------------
+  # 上传到 TestFlight。
+  #
+  # 只有**打标签**时才跑 —— 平时上传会把 TestFlight 的构建列表冲得很乱。
+  # ---------------------------------------------------------------
+  testflight:
+    name: 上传 TestFlight
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Kotlin/Native 工具链放仓库内
+        run: echo "KONAN_DATA_DIR=$PWD/.konan" >> "$GITHUB_ENV"
+
+      - name: 装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          cd apps/ios
+          xcodegen generate
+
+      - name: 准备签名配置
+        # 证书与描述文件从 Apple Developer 门户导出的 p12 + provisioning profile。
+        #
+        # **为什么不放在仓库里**：
+        # 证书是私钥，泄露了任何人都能签你的 App。
+        # 所以走 GitHub Secrets（加密存储），CI 里临时解开用完即弃。
+        run: |
+          if [ -z "${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}" ]; then
+            echo "::notice::没配 IOS_CERTIFICATE_P12_BASE64，跳过上传（只构建不传）"
+            echo "SKIP_UPLOAD=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          echo "${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}" | base64 -d > "$RUNNER_TEMP/certificate.p12"
+          echo "${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/PinkVoice.mobileprovision"
+
+          # 证书导入钥匙串（CI 上是一次性的）。
+          security create-keychain -p "${{ secrets.IOS_KEYCHAIN_PASSWORD }}" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "${{ secrets.IOS_KEYCHAIN_PASSWORD }}" build.keychain
+          security import "$RUNNER_TEMP/certificate.p12" -k build.keychain \
+            -P "${{ secrets.IOS_CERTIFICATE_PASSWORD }}" \
+            -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "${{ secrets.IOS_KEYCHAIN_PASSWORD }}" build.keychain
+
+          # 描述文件装到系统里（Xcode 按 UUID 找它）。
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$RUNNER_TEMP/PinkVoice.mobileprovision" \
+            "$HOME/Library/MobileDevice/Provisioning Profiles/"
+
+      - name: 归档
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.IOS_DEVELOPMENT_TEAM }}
+          CODE_SIGN_IDENTITY: ${{ secrets.IOS_CODE_SIGN_IDENTITY }}
+          PROVISIONING_PROFILE_SPECIFIER: PinkVoice
+        run: |
+          cd apps/ios
+          set -o pipefail
+          # 签名参数走命令行 —— 不改 project.yml。
+          #
+          # 为什么不写进 project.yml：
+          # 1. 那个文件在**版本库里**，不能塞 CI 专属的签名设置；
+          # 2. XcodeGen 的 `settings` 只能有一块，追加第二块会让 YAML 重复键；
+          # 3. 命令行传参最直白 —— 签名配置全在 secrets 里，不落盘。
+          xcodebuild archive \
+            -project PinkVoice.xcodeproj \
+            -scheme PinkVoice \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/PinkVoice.xcarchive" \
+            DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
+            CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROVISIONING_PROFILE_SPECIFIER" \
+            | xcbeautify
+
+      - name: 上传到 TestFlight
+        if: env.SKIP_UPLOAD != '1'
+        env:
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+        run: |
+          # 用 App Store Connect API 密钥上传 —— 不用 Apple ID 密码，
+          # 也不用「应用专用密码」（那个只能用于分发，不能用于上传）。
+          #
+          # `--apiKey` 传的是 **.p8 文件的路径**（不是密钥本身）。
+          #
+          # 顺带说明：`xcrun altool --upload-app` 还在用；
+          # 被 Apple 弃用的是用它做**公证**（notarization），
+          # 那个换成了 `xcrun notarytool`。上传到 App Store 仍是 altool。
+          printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+
+          xcrun altool --upload-app \
+            -f "$RUNNER_TEMP/PinkVoice.xcarchive/Products/Applications/PinkVoice.ipa" \
+            -t ios \
+            --apiKey "$RUNNER_TEMP/AuthKey.p8" \
+            --verbose
+
+      - name: 归档产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-archive
+          path: ${{ runner.temp }}/PinkVoice.xcarchive
+          retention-days: 7

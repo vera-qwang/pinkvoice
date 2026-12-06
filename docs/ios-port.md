@@ -41,6 +41,8 @@ voicetools/
 | 能力 | 归属 | 理由 |
 |---|---|---|
 | DSP 算法、缓冲区、历史曲线、质量判定 | `core/audio` | 唯一实现，两端共用 |
+| **音高分析流水线**（抽取 → YIN → 历史） | `core/audio` | 见 §9：**必须**共用，否则两端读数会漂 |
+| **AI 会话状态机**（发什么事件、降级重试） | `core/ai` | 事件名就是协议本身，抄一份必然漂 |
 | 回放/延迟对齐的**状态** | `core/audio` | 逻辑微妙易错，必须共享 + 被单测守住 |
 | 回放/延迟对齐的**线程编排** | 各平台自持 | `wait/notify`、`Thread.isAlive` 无 Kotlin/Native 对应物 |
 | 采集/播放/设备路由 | 各平台自持 | Android=AudioRecord/AudioTrack，iOS=AVAudioEngine |
@@ -249,7 +251,74 @@ CI 的 `core` job（macos runner）会跑完整的
 `offset < fftSize/2` 的话窗放不下，整列返回 `-120`（全黑）。
 测频谱时 offset 要给 `fftSize/2`。
 
-## 8. iOS 端的隐私边界（与 Android 不同，必须说清楚）
+## 8. 分析流水线：为什么必须共用，而不是「照着写一遍」
+
+采集（48 kHz）→ FIR 抽取（16 kHz）→ YIN 音高检测 → 音高历史
+
+这条链路上**每一环的参数都会影响结果**：
+FIR 的截止频率与抽头数、YIN 的窗口与跳距、历史的平滑方式。
+哪怕只差一个参数，读数就不一样。
+
+而这个 App 的价值是「看着自己的音高曲线练」——
+用户在两个平台之间切换，「同一个声音，读数应该一样」这个最基本的信任就没了。
+
+所以它是 `core/audio` 的 `PitchPipeline`，两端**同一个对象**：
+
+```kotlin
+class PitchPipeline(
+    captureRate: Int = 48000,
+    analysisRate: Int = 16000,
+    val history: PitchHistory = PitchHistory(),
+)
+```
+
+Android 那边把 `history` 注入进去（界面直接读同一个对象），
+iOS 那边通过 `PitchAnalyzerBridge` 访问。
+
+### 门面：`PitchAnalyzerBridge`
+
+Kotlin/Native 导出到 Swift 时，有些类型用起来很别扭：
+
+- `FloatArray` → `KotlinFloatArray`（不是 Swift 的 `[Float]`）；
+- `List<T>` → `KotlinMutableList`；
+- `data class` 的 `copy()` **默认值没了** —— 13 个参数全得写。
+
+所以包了一层门面，**只暴露 Swift 友好的简单类型**。
+
+## 9. iOS 端的三个「必须不一样」的地方
+
+### 9.1 音频会话：`.measurement` 模式
+
+iOS 默认会做一些「友好」的信号处理：自动增益（AGC）和一些滤波。
+它们对**录音**是好事，对**音高分析**是灾难 ——
+系统增益会改变信号的幅度包络，而 YIN 靠包络找周期，增益一漂，检出的频率就跟着漂。
+
+`.measurement` 模式是 Apple 文档写明的「不做自动增益调整」的会话模式。
+
+**不做这一步的症状**：iOS 上偶尔偏高半个档位。
+看着像算法问题，其实是系统在动手 —— 这种 bug 最难查。
+
+对应 Android 侧显式关掉 `AutomaticGainControl` 和 `NoiseSuppressor`。
+
+### 9.2 返听：没有耳机就不返听
+
+用手机内置扬声器返听，麦克风会拾取自己的监听声，形成**正反馈啸叫**；
+而且分析到的也是被延迟污染的声音。
+
+所以**没接耳机就只做监测**。插拔耳机要立刻反映到返听开关上。
+
+### 9.3 延迟：iOS 没有 `AudioTimestamp` 的等价物
+
+Android 版用 `AudioTimestamp` 测采集延迟、用 `AudioTrack.getTimestamp()`
+测播放延迟，能自动补偿「视觉对齐」。
+
+iOS 只有 `AVAudioSession.inputLatency` / `outputLatency` 的**估算值**。
+蓝牙耳机的延迟尤其大（Android 实测 378–410 ms）。
+
+所以 iOS 版的「视觉对齐 X ms」是**估计值**，界面上要如实标注 ——
+不能写成 Android 那个精确数字。
+
+## 10. iOS 端的隐私边界（与 Android 不同，必须说清楚）
 
 Android 主版的「**没有 INTERNET 权限**」是**系统级可验证**的承诺。
 **iOS 没有这个机制** —— 任何 App 都有网络能力，无法在系统层剥离。
@@ -414,6 +483,101 @@ Android 实际实现落 logcat，iOS 实际实现落 `NSLog`。
 补上开关后，共享核心的 JVM 单测也不再需要
 `testOptions { unitTests.isReturnDefaultValues = true }` 来兜住
 「Method d in android.util.Log not mocked」。
+
+## Kotlin 的块注释是**嵌套**的
+
+漏一个 `*/` 的话，编译器报的错在**完全无关的行**。
+
+实测：KDoc 结尾漏了 `*/`，编译器报
+
+```
+e: .../QwenSessionEvent.kt:75:1 Syntax error: Unclosed comment.
+```
+
+而真正的问题在文件开头第 27 行（离报错位置 48 行）。
+
+原因：Kotlin 的块注释可以嵌套（`/* /* */ */` 合法），
+所以 KDoc 里如果再出现 `/*`，就会多开一层。
+
+**对策**：`tools/check_kotlin_comments.py` 扫一遍所有 `.kt` 文件。
+
+```
+$ python3 tools/check_kotlin_comments.py .
+所有 Kotlin 文件的块注释都配平
+```
+
+写这个脚本是因为踩了两次同样的坑，每次都要翻半天。
+
+## `java.util.Base64` 和 `kotlin.io.encoding.Base64` 行为不一样
+
+换到共享核心时踩的。
+
+Java 的解码器对「填充位不是零」是**宽容**的：
+
+```
+"bG==" → "l"（丢掉最后 4 个冗余位）
+```
+
+Kotlin 的是**严格**的：
+
+```
+"bG==" → IllegalArgumentException: The pad bits must be zeros
+```
+
+原实现靠 Java 的宽容才「能用」：
+`flush()` 把剩下的 1–3 个字符补 `=` 再解。
+
+直接换成标准库的后果：**截断的音频尾组会整段丢掉**
+（不是丢掉不完整的那半个字节，是连完好的字节一起丢）。
+
+正确做法是自己算清楚能解出几个完整字节：
+
+| 剩几个字符 | 位数 | 完整字节数 |
+|---|---|---|
+| 1 | 6 | 0 |
+| 2 | 12 | 1 |
+| 3 | 18 | 2 |
+
+补 `'A'`（值 0，全零位）凑够 4 个字符，
+这样严格解码器也满意（填充位是零）。
+解完只取前面那几个**完整**字节 —— 凑出来的最后一个字节是假的，必须丢掉。
+
+## Kotlin/Native 的命名规矩（iOS 侧第一次接 AI 时踩的）
+
+| Kotlin | Swift |
+|---|---|
+| `object Foo` | `Foo.shared` |
+| `enum class Foo { BAR }` | `Foo.bar`（**首字母小写**） |
+| `sealed interface Foo` | protocol + **顶层**类（`FooBar(x:)`） |
+| `sealed class Foo` | **嵌套**类（`Foo.Bar`） |
+| `data class` 的 `copy()` | **默认值没了** —— 全部参数必填 |
+| `fun edit(block: Editor.() -> Unit)` | `func edit(block: (Editor) -> Void)` |
+
+最后两条最容易踩：
+- `copy()` 要写 13 个参数 → 加了个 `updating(...)` 扩展；
+- `Editor.() -> Unit`（带接收者）在 Swift 里是**普通闭包**。
+
+## Swift 的尾逗号是 6.1+ 的语法
+
+`f(a, b,)` 在 Swift 6.1 之前是**语法错误**。
+
+本机的 Swift 5.7 不认，写代码时要注意 ——
+或者统一写 `f(a, b)`。
+
+## XcodeGen：两个 framework 要两个 build phase
+
+Kotlin 插件的 `embedAndSignAppleFrameworkForXcode` 一次只能处理一个 framework
+（`-Pframework=` 指定哪个就处理哪个）。
+
+所以 `core/audio` 和 `core/ai` 要**两个 build phase**、两次 Gradle 调用，
+不能在一个脚本里写两行。
+
+顺序有讲究：音频先、AI 后 —— AI 依赖 core/audio（音高摘要要读音高历史）。
+
+签名配置**不要**写进 `project.yml`：
+1. 那个文件在版本库里，不能塞 CI 专属的签名设置；
+2. XcodeGen 的 `settings` 只能有一块，追加第二块会让 YAML 重复键；
+3. 命令行传参最直白：`xcodebuild ... DEVELOPMENT_TEAM=... CODE_SIGN_IDENTITY=...`。
 
 ## Kotlin/Native 工具链：走 Maven Central
 

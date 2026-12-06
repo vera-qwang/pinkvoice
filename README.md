@@ -112,11 +112,43 @@ adb install -r apps/android/build/outputs/apk/ai/debug/android-ai-debug.apk
 
 # 两套单测
 ./gradlew :apps:android:testOfflineDebugUnitTest :apps:android:testAiDebugUnitTest
+
+# 共享核心的跨平台单测（JVM + iOS 模拟器）
+./gradlew :core:audio:testDebugUnitTest :core:ai:testDebugUnitTest
 ```
 
 需要 JDK 17+ 与 Android SDK（compileSdk 36）。`local.properties` 已被 gitignore
 （里面是本机的 SDK 路径），用 Android Studio 打开会自动生成；
 命令行环境请自行写入 `sdk.dir=/path/to/android/sdk` 或设置 `ANDROID_HOME`。
+
+### iOS 版怎么构建
+
+需要 **完整 Xcode**（不只是 Command Line Tools —— 链接 framework 要用 `xcodebuild`）、
+XcodeGen，以及 JDK 17（Kotlin/Native 那部分要 Gradle 跑）。
+
+```bash
+brew install xcodegen
+
+# 生成 Xcode 工程（工程定义是文本，不提交 pbxproj —— 避免合并冲突）
+cd apps/ios && xcodegen generate && cd ../..
+
+# 用 Xcode 打开
+open apps/ios/PinkVoice.xcodeproj
+```
+
+Xcode 的构建阶段会自动调 Gradle 把 Kotlin 共享核心编成 framework
+（两个 build phase：音频一个、AI 一个）。
+
+命令行构建：
+
+```bash
+cd apps/ios
+xcodebuild build \
+  -project PinkVoice.xcodeproj \
+  -scheme PinkVoice \
+  -destination 'platform=iOS Simulator,name=iPhone 15' \
+  CODE_SIGNING_ALLOWED=NO
+```
 
 装好后授予麦克风权限，点「开始监听」即可（接了耳机就同时返听）。
 AI 版第一次填配置：右上角齿轮 → **「AI 对话设置」** → 填业务空间 ID、模型和 Key，
@@ -203,6 +235,8 @@ AI 说完曲线自动恢复，中间留一段干净的断口。
 - AI 可能出错，不构成医疗、心理或语音治疗建议。
 
 ## 隐私
+
+完整的隐私说明见 [`docs/privacy.md`](docs/privacy.md)（iOS 与 Android 同一份承诺）。
 
 分两个版本说。**主版**保持原来的强承诺；**AI 版**是单独构建的 APK，边界不同，但同样可审计。
 
@@ -319,19 +353,43 @@ AI 版的下一步：
 4. **实时音高校正播放**（Auto-Tune）：需要做 formant correction；
 5. **前台服务 + 息屏继续测量**。
 
-### iOS 版（进行中）
+### iOS 版
 
-iOS 版用**原生 SwiftUI** 写 UI，但**分析核心与 Android 共用同一份实现**
-（`core/audio`，Kotlin Multiplatform）—— 两端读数必须一致，
-否则「用音分指针表练声」这个前提就塌了。移植的边界、踩坑与数值一致性口径见
-[`docs/ios-port.md`](docs/ios-port.md)。
+iOS 版用**原生 SwiftUI** 写 UI，但**分析核心与 AI 大脑都与 Android 共用同一份实现**
+（`core/audio` 与 `core/ai`，Kotlin Multiplatform）。
+
+共用不是「省事」，是**产品前提**：
+
+- **分析核心**：两端的读数必须一致，否则「用音分指针表练声」这个前提就塌了。
+  抽取、YIN 检测、音高历史全在共享的 `PitchPipeline` 里 ——
+  这条链路上每个参数都会影响结果，抄一份必然漂。
+- **AI 大脑**：手写的 JSON 解析与事件解析、提示词、状态机，
+  以及「发什么事件名、`turn_detection` 怎么降级重试」。
+  这些**就是协议本身**，抄错一个字符的后果不是崩溃，
+  而是「AI 莫名其妙不回话」—— 最难查的一类 bug。
+
+只有**传输层**和**采集/播放**是各平台自持的：
+
+| | Android | iOS |
+|---|---|---|
+| 采集 | `AudioRecord` | `AVAudioEngine` |
+| 播放 | `AudioTrack` | `AVAudioPlayerNode` |
+| AI 传输 | `org.java_websocket` | `URLSessionWebSocketTask`（系统自带） |
 
 首版范围：F0 曲线、音分指针表、读数与统计、同步返听（含蓝牙自动启停）、
 内存回放、频率范围缩放、降噪、三档外观、设置面板、AI 实时语音对话。
 **不做**共振峰页与元音训练页。
 
+三个平台差异**必须不一样**的地方（细节见 [`docs/ios-port.md`](docs/ios-port.md)）：
+
+1. 音频会话用 **`.measurement` 模式** —— 不做这一步，系统增益会污染音高检测，
+   症状是「偶尔偏高半个档位」，看着像算法问题；
+2. **没接耳机就不返听** —— 扬声器返听会啸叫，而且分析到的也是被延迟污染的声音；
+3. **延迟对齐是估计值** —— iOS 没有 `AudioTimestamp` 的等价物，
+   界面上的「对齐 X ms」不能写成 Android 那个精确数字。
+
 注意 iOS 没有「没有 INTERNET 权限」这种系统级承诺，隐私边界只能靠可审计的
-等价物（见 `docs/ios-port.md` §7）。
+等价物（见 [`docs/privacy.md`](docs/privacy.md)）。
 
 ### 仓库结构
 

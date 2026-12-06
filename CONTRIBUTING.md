@@ -164,11 +164,48 @@ Android 库与 iOS framework，**Android 与 iOS 的读数因此必然一致** �
 | `java.util.Arrays.sort(a, from, to)` | commonMain 没有区间排序 | 填尾部 + 整表排序（`FormantSmoother` 里是做法与理由） |
 | `System.arraycopy` | JVM 专有 | `copyArray`（语义严格对齐 JDK，见 `ArrayCopy.kt`） |
 | `androidx.annotation.*` / `android.util.Log` | AndroidX / Android 专有 | `DspLog`（expect/actual） |
+| `java.util.Base64` | JVM 专有 | `kotlin.io.encoding.Base64`（**行为不一样**，见下） |
+| `java.util.Locale` + `String.format` | JVM 专有，且 locale 敏感 | `core/audio` 的 `formatFixed` |
+| `java.util.UUID` | JVM 专有 | `kotlin.uuid.Uuid`（`toHexString()` 正好是「不带横线的十六进制」） |
+| `String.toByteArray()` | JVM 专有 | `String.encodeToByteArray()`（common 版） |
+| `java.io.ByteArrayOutputStream` | JVM 专有 | 自己攒 `ArrayList<Byte>` |
+| `StringBuilder.delete(0, n)` | JVM 专有 | `StringBuilder(substring(n))` 重建一个 |
+| `value::class.java.name` | JVM 专有（`java` 在 Native 上不存在） | `value::class.simpleName` |
 
 `@Synchronized` 怎么办见 `docs/ios-port.md` §3。
 
 **平台胶水不进 `core/`**：采集、播放、设备路由、线程编排，各平台自持
 （Android 用 `AudioRecord`/`AudioTrack`，iOS 用 `AVAudioEngine`）。
+
+**Kotlin 的块注释是嵌套的** —— KDoc 里再出现 `/*` 会多开一层，
+漏一个 `*/` 的话编译器会报在**完全无关的行**（实测离报错位置 48 行）。
+
+改完 Kotlin 跑一下：
+
+```bash
+python3 tools/check_kotlin_comments.py .
+```
+
+## iOS 侧（`apps/ios/`）
+
+- **UI 用原生 SwiftUI**，不要为了「跟 Android 长得一样」去引 Compose Multiplatform。
+  两端配色、布局的**数值**要对齐（同一个设计规范里的色值），
+  但组件实现各写各的。
+- **共享核心只通过门面访问**（`PitchAnalyzerBridge` / `ReplayBridge` / `NoiseGateBridge`）。
+  Kotlin 的 `FloatArray` 在 Swift 里是 `KotlinFloatArray`、逐个元素读写，
+  所以门面上要提供**批量**接口，别让 Swift 一个个 `set(index:value:)`。
+- **Kotlin/Native 的命名规矩**（第一次接 iOS 时踩的）：
+  `object` → `.shared`；`enum class` → 首字母**小写**的静态属性；
+  `sealed interface` → 顶层类；`sealed class` → 嵌套类；
+  `data class` 的 `copy()` **默认值没了**（要写全所有参数）。
+- **别用尾逗号**（Swift 6.1+ 的语法，本机 5.7 不认）。
+- 改工程用 `project.yml`（XcodeGen），**不要**手改 `.xcodeproj` ——
+  `.xcodeproj` 不进版本库（合并冲突的经典来源）。
+- iOS 的音频会话必须用 **`.measurement` 模式**，
+  不然系统自动增益会污染音高检测。
+- **没接耳机不返听**（扬声器返听会啸叫，而且分析到的也是被污染的声音）。
+- iOS **不能**出现引导下载 Android 版的文案（App Store 审核红线 3.1.1 / 4.2）。
+  跨平台的说明只放仓库 README。
 
 ## 代码约定
 
@@ -191,8 +228,10 @@ Android 库与 iOS framework，**Android 与 iOS 的读数因此必然一致** �
   WebSocket API（`java.net.http.WebSocket` 不在 `android.jar` 里），
   而百炼实时语音只有 WebSocket 入口。它也是阿里云自家 Android Demo 用的同一个库。
   **必须用 flavor 级依赖**，别改成 `implementation` —— 主版 APK 里不能有它。
-- **网络代码只能放 `apps/android/src/ai`**；主版不能编译到任何网络类，`INTERNET` 权限只能出现在
-  `apps/android/src/ai/AndroidManifest.xml`。`scripts/verify-apk-permissions.sh` 会检查这一点
+- **网络代码只能放 `apps/android/src/ai`** 与 `core/ai`；主版不能编译到任何网络类，
+  `INTERNET` 权限只能出现在 `apps/android/src/ai/AndroidManifest.xml`。
+  `scripts/verify-apk-permissions.sh` 会检查这一点。
+  （`core/ai` 里的是**协议**——JSON 解析、事件名、提示词，不含任何传输代码。）
 - AI 版密码学/隐私相关的改动（API Key、提示词、对话内容）要特别注意：
   **不要把 Key、对话正文、音频写进日志**；不要把 Key 放进 `savedInstanceState`
 

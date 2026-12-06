@@ -25,6 +25,15 @@ release.keystore
 # 本地发布签名密钥（绝不能提交）
 .release-secrets/
 
+# iOS 签名材料（证书、描述文件、API 密钥）
+#
+# 证书里是**私钥** —— 泄露了任何人都能签你的 App。
+# 所以它们只能走 GitHub Secrets（见 scripts/setup-ios-secrets.sh）。
+.ios-secrets/
+*.p12
+*.mobileprovision
+AuthKey*.p8
+
 # 发布产物（APK / 源码包），走 GitHub Release 上传，不进仓库
 dist/
 
