@@ -32,8 +32,8 @@ settings:
     # 跟 Xcode 的 `$(CONFIGURATION)` / `$(SDK_NAME)` 对不上，
     # 链接时会找不到 framework。
     FRAMEWORK_SEARCH_PATHS:
-      "$(SRCROOT)/../../core/ai/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
-    OTHER_LDFLAGS: "$(inherited) -framework PinkVoiceKit"
+      "$(SRCROOT)/../../core/audio/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+    OTHER_LDFLAGS: "$(inherited) -framework PinkVoiceCore"
     # ---- SwiftUI 的宏插件路径 ----
     #
     # Xcode 26+ 里 `@State` / `@Observable` 这些是**宏**，实现放在
@@ -71,23 +71,19 @@ targets:
         ARCHS: "$(ARCHS_STANDARD)"
     preBuildScripts:
       - name: 构建共享核心（Kotlin Multiplatform）
-        # 只编**一个** framework：`PinkVoiceKit`。
+        # 只编**一个** framework：`PinkVoiceCore`（由 `core/audio` 产出）。
         #
-        # 它由 `core/ai` 产出，但里面 `export` 了 `core/audio` ——
-        # 所以音频核心的 API 也在里面。
+        # iOS 版不做 AI 对话，所以 `core/ai` 根本没有 iOS 目标 ——
+        # 这里只可能有一个 framework。
         #
-        # ## 为什么不能编两个
+        # ## 万一以后要把 AI 加回来
         #
-        # Kotlin/Native 的每个 framework 都自带一份 Kotlin 运行时。
-        # App 同时链接两个的话，运行时会被初始化两次，
-        # `KotlinBase.load` 里的 `injectToRuntime` 第二次就 panic：
+        # **不要**再加第二个 framework 一起链接。Kotlin/Native 的每个
+        # framework 都自带一份 Kotlin 运行时，两个一起链接会让运行时
+        # 初始化两次，`KotlinBase.load` 里的 `injectToRuntime` 第二次就 panic，
+        # App 一启动就 SIGABRT（还没进 main）。
         #
-        #     kotlin::internal::RuntimeAssertFailedPanic
-        #     +[KotlinBase load] → dyld load_images → SIGABRT
-        #
-        # 表现是 **App 一启动就闪退**（还没进 main）。
-        #
-        # 所以：一个 App 只链接一个 framework，其余模块用 `export` 打进来。
+        # 正确做法：一个 App 只链接一个 framework，另一个用 `export` 打进来。
         script: |
           set -euo pipefail
 
@@ -101,7 +97,7 @@ targets:
           export KONAN_DATA_DIR="$PWD/.konan"
           export GRADLE_USER_HOME="$PWD/.gradle-home"
 
-          ./gradlew --no-daemon ":core:ai:embedAndSignAppleFrameworkForXcode"
+          ./gradlew --no-daemon ":core:audio:embedAndSignAppleFrameworkForXcode"
         basedOnDependencyAnalysis: false
 
   PinkVoiceTests:

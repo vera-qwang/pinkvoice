@@ -32,46 +32,37 @@ kotlin {
         }
     }
 
-    // iOS 侧的 framework —— **整个 App 只链接这一个**。
+    // iOS **没有**目标 —— 这个模块不进 iOS 版。
     //
-    // ## 为什么必须只有一个
+    // ## 为什么
     //
-    // Kotlin/Native 的每个 framework 都自带一份 **Kotlin 运行时**。
-    // 如果 App 同时链接两个（比如 PinkVoiceCore + PinkVoiceAI），
-    // 运行时会被初始化两次 —— `KotlinBase.load` 里的
-    // `injectToRuntime` 第二次就 panic：
+    // iOS 版不做 AI 对话（2026-12），所以 iOS 侧一行 AI 代码都不该有：
+    // 二进制里没有网络层、没有密钥存储、隐私申报可以写「不收集数据」。
+    //
+    // 于是 iOS 的 framework 由 `core/audio` 直接产出（`PinkVoiceCore`），
+    // 本模块只服务 Android 的 AI flavor。
+    //
+    // ## 如果哪天 iOS 要把 AI 加回来
+    //
+    // **不要**给本模块加一个独立的 framework 然后和 `PinkVoiceCore` 一起链接 ——
+    // Kotlin/Native 的每个 framework 都自带一份 Kotlin 运行时，
+    // 两个一起链接会让运行时初始化两次：
     //
     //     kotlin::internal::RuntimeAssertFailedPanic
-    //     +[KotlinBase load] → dyld load_images
+    //     +[KotlinBase load] → dyld load_images → SIGABRT
     //
-    // 表现是 **App 一启动就 SIGABRT**（还没来得及进 `main`）。
-    // 这个坑踩过一次，症状很像「SwiftUI 崩了」，其实是 Kotlin 运行时。
+    // 表现是 App 一启动就闪退（还没进 main）。这个坑踩过一次，
+    // 详见 docs/ios-port.md §B。
     //
-    // 正确做法（Kotlin 官方说法）：一个 App 只链接**一个** framework，
-    // 其余模块通过 `export(...)` 一起打包进来。
-    //
-    // 所以这里 baseName 改叫 `PinkVoiceKit` —— 它装的是
-    // 「core/audio + core/ai」两块的 API，不只是 AI 那部分。
-    // （名字叫 PinkVoiceAI 会让人以为里面没有音频核心。）
-    listOf(iosX64(), iosArm64(), iosSimulatorArm64()).forEach {
-        it.binaries.framework {
-            isStatic = true
-            baseName = "PinkVoiceKit"
-            // 把 core/audio 的 API 一起暴露出去。
-            // 要求 core/audio 是 **api** 依赖（见下面的 sourceSets）。
-            export(project(":core:audio"))
-        }
-    }
+    // 正确做法：一个 App 只链接一个 framework，把本模块 `export` 进去 ——
+    // 就像这次删掉之前那样（framework 由本模块产出、export core/audio）。
 
     sourceSets {
         commonMain.dependencies {
             // 依赖 core/audio：音高摘要要读音高历史，
             // 还要用同一份「男女声分界线」和数字格式化 ——
             // 这些数字两端必须一致（不然图上画的和 AI 说的会打架）。
-            // **api** 不是 implementation —— 因为 framework 要 `export` 它。
-            // 用 implementation 的话 `export()` 会报
-            // 「依赖未指定为 API-dependencies」。
-            api(project(":core:audio"))
+            implementation(project(":core:audio"))
 
             // 刻意保持零第三方依赖：只用 Kotlin 标准库。
             // WebSocket 客户端属于传输层，各平台自持。

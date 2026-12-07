@@ -1,6 +1,6 @@
 import AVFoundation
 import Foundation
-import PinkVoiceKit
+import PinkVoiceCore
 
 /// 采集引擎：`AVAudioEngine` 的输入节点。
 ///
@@ -60,11 +60,6 @@ final class AudioEngine {
     /// - Parameters:
     ///   - samples: 分析域样本（16 kHz，**复用同一个缓冲**）
     ///   - count: 有效样本数
-    typealias AnalysisHandler = (_ samples: KFloatArray, _ count: Int) -> Void
-
-    /// 分析域数据回调。
-    var onAnalysisSamples: AnalysisHandler?
-
     /// 返听开关。
     ///
     /// 关掉之后采集到的样本**不再**送给返听通道 ——

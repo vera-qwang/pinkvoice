@@ -3,7 +3,7 @@
 
 ## 为什么需要这个
 
-Kotlin/Native 导出的 ObjC 头文件（`PinkVoiceCore.h` / `PinkVoiceAI.h`）
+Kotlin/Native 导出的 ObjC 头文件（`PinkVoiceCore.h`）
 里带着 `swift_name(...)` 注解 —— 那就是 Swift 侧看到的名字。
 
 Swift 调 Kotlin 的 API 时，**方法名、参数标签、枚举大小写**

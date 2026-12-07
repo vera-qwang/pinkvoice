@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import SwiftUI
 import UIKit
-import PinkVoiceKit
+import PinkVoiceCore
 
 /// 监听状态。
 enum ListenState: Equatable {
@@ -122,12 +122,19 @@ final class PinkVoiceModel: ObservableObject {
     }
 
     /// 频率范围下限（Hz）。
-    @Published var rangeMin: Double = 80 {
+    /// 默认频率范围。**和 Android 的 `rememberFrequencyRange(defaultMin, defaultMax)` 一致**。
+    ///
+    /// 这几个数字以前在界面里抄了 5 份（复位、判「有没有改过」、持久化默认值……），
+    /// 任何一处改漏都会让「复位」和「改过没有」对不上。现在只有这一份。
+    static let defaultRangeMin: Double = 80
+    static let defaultRangeMax: Double = 270
+
+    @Published var rangeMin: Double = PinkVoiceModel.defaultRangeMin {
         didSet { UserDefaults.standard.set(rangeMin, forKey: Keys.rangeMin) }
     }
 
     /// 频率范围上限（Hz）。
-    @Published var rangeMax: Double = 270 {
+    @Published var rangeMax: Double = PinkVoiceModel.defaultRangeMax {
         didSet { UserDefaults.standard.set(rangeMax, forKey: Keys.rangeMax) }
     }
 
@@ -162,12 +169,12 @@ final class PinkVoiceModel: ObservableObject {
         analyzer.noteName(hz: hz)
     }
 
-    /// 这个频率在女声区吗（分界线 E3 归女声区）。
+    /// 男女声分界线（Hz，= E3）。
     ///
-    /// 和曲线上色带的边界是**同一个判定**（`VoiceBands`），
-    /// 所以读数卡的颜色和曲线的色带永远对得上。
-    func isFemaleBand(_ hz: Double) -> Bool {
-        hz >= analyzer.femaleBandBoundaryHz
+    /// 取自共享核心的 `VoiceBands.BOUNDARY_HZ` —— 曲线画色带、
+    /// 读数上色都用这一个数，不会再出现「曲线说粉色、读数说蓝色」。
+    var bandBoundaryHz: Double {
+        analyzer.femaleBandBoundaryHz
     }
 
     /// 采集 + 播放的固有延迟（毫秒）—— **估计值**。
@@ -185,33 +192,16 @@ final class PinkVoiceModel: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         windowSeconds = defaults.object(forKey: Keys.windowSeconds) as? Int ?? 10
-        rangeMin = defaults.object(forKey: Keys.rangeMin) as? Double ?? 80
-        rangeMax = defaults.object(forKey: Keys.rangeMax) as? Double ?? 270
+        rangeMin = defaults.object(forKey: Keys.rangeMin) as? Double
+            ?? PinkVoiceModel.defaultRangeMin
+        rangeMax = defaults.object(forKey: Keys.rangeMax) as? Double
+            ?? PinkVoiceModel.defaultRangeMax
         analyzer.windowSeconds = Int32(windowSeconds)
         updateCurvePointCount()
 
         engine.onSamples = { [weak self] samples, count, timeNs in
             self?.handleSamples(samples, count: count, timeNs: timeNs)
         }
-
-        // 分析域数据（16 kHz）转发给引擎 ——
-        // AI 实时语音的上行音频要的就是这份数据。
-        //
-        // 同一份信号既用来分析，也用来上传 ——
-        // 所以「AI 听到的」和「App 分析的」必然是同一段声音。
-        // `[weak self]` —— 这个闭包会被 `analyzer` 持有，
-        // 而 `analyzer` 又是 self 的属性。捕获强 self 就是环。
-        analyzer.setAnalysisSamplesListener(
-            listener: AnalysisSamplesForwarder { [weak self] samples, count in
-                self?.engine.onAnalysisSamples?(samples, count)
-            }
-        )
-
-        // AI 设置：从存储里读出来。
-        let ai = aiSettingsStore.load()
-        aiWorkspaceId = ai.workspaceId
-        aiApiKey = ai.apiKey
-        aiVoice = ai.voice
 
         engine.observeRouteChanges { [weak self] kind in
             Task { @MainActor in
@@ -336,70 +326,6 @@ final class PinkVoiceModel: ObservableObject {
         didSet {
             engine.monitor.noiseReductionLevel = noiseReductionLevel
         }
-    }
-
-    // MARK: AI 设置
-
-    /// AI 对话是否开启。
-    @Published var aiEnabled: Bool = false
-
-    /// 业务空间 ID。
-    @Published var aiWorkspaceId: String = "" {
-        didSet { persistAiSettings() }
-    }
-
-    /// API Key。
-    @Published var aiApiKey: String = "" {
-        didSet { persistAiSettings() }
-    }
-
-    /// 音色。
-    @Published var aiVoice: String = "" {
-        didSet { persistAiSettings() }
-    }
-
-    /// AI 配置齐了没有（有服务地址 + API Key）。
-    ///
-    /// 没配齐就只显示「去配置」，不让人点一个必然失败的接通。
-    var isAiConfigured: Bool {
-        aiSettingsStore.load().endpoint != nil
-            && !aiSettingsStore.load().trimmedKey.isEmpty
-    }
-
-    /// 可选的音色（共享核心的清单）。
-    var aiVoices: [VoiceOption] {
-        Voices.shared.forEntry(entryModel: aiEntryModel)
-    }
-
-    /// 入口模型（决定用哪一族音色）。
-    private var aiEntryModel: String = "qwen-audio-3.1-realtime-flash"
-
-    /// AI 设置存储。
-    private let aiSettingsStore = AiSettingsStore(prefs: IosPrefs())
-
-    /// AI 对话控制器。
-    ///
-    /// 懒加载 —— 用户没开 AI 对话时不建它
-    /// （省掉 `AVAudioEngine` 的额外连接）。
-    private(set) lazy var ai: AiConversationController = {
-        let controller = AiConversationController(engine: engine)
-        // 上行音频从「分析域数据」里拿 —— 那正是 16 kHz，AI 要的就是这个。
-        engine.onAnalysisSamples = { samples, count in
-            // `count` 在 AnalysisHandler 里是 Int（Swift 的）——
-            // `feedAnalysis` 要 Int32（Kotlin 的 Int）。这里对齐。
-            controller.feedAnalysis(samples: samples, count: Int32(count))
-        }
-        return controller
-    }()
-
-    /// 把 AI 设置写回存储。
-    private func persistAiSettings() {
-        let settings = aiSettingsStore.load().updating(
-            workspaceId: aiWorkspaceId,
-            apiKey: aiApiKey,
-            voice: aiVoice
-        )
-        aiSettingsStore.save(settings: settings)
     }
 
     /// 开始回放最近 [windowSeconds] 秒。

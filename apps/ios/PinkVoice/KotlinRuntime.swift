@@ -1,4 +1,4 @@
-import PinkVoiceKit
+import PinkVoiceCore
 
 /// Kotlin 运行时类型的**统一别名**。
 ///
@@ -12,7 +12,7 @@ import PinkVoiceKit
 ///
 /// ## 怎么消歧
 ///
-/// Swift 允许用**模块名**限定：`PinkVoiceKit.KotlinFloatArray`。
+/// Swift 允许用**模块名**限定：`PinkVoiceCore.KotlinFloatArray`。
 /// 但那到处都要写一遍，太啰嗦。
 ///
 /// 所以这里统一给别名，模块内所有文件都能用：
@@ -23,7 +23,7 @@ import PinkVoiceKit
 ///
 /// ## 现在的状态
 ///
-/// App 只链接**一个** framework（`PinkVoiceKit`，它 export 了 core/audio），
+/// App 只链接**一个** framework（`PinkVoiceCore`，它 export 了 core/audio），
 /// 所以 `KotlinFloatArray` / `KotlinByteArray` 都只有一份，不会歧义。
 ///
 /// 别名保留着是为了**表明意图**：Swift 侧只该用这些数组类型，
@@ -32,10 +32,10 @@ import PinkVoiceKit
 /// **别忘了**：Kotlin/Native 的每个 framework 都自带一份 Kotlin 运行时。
 /// 同时链接两个会让运行时初始化两次 —— 一启动就 SIGABRT。
 /// 详见 `core/ai/build.gradle.kts` 里的说明。
-public typealias KFloatArray = PinkVoiceKit.KotlinFloatArray
+public typealias KFloatArray = PinkVoiceCore.KotlinFloatArray
 
 /// Kotlin 的 `ByteArray`（见 [KFloatArray] 的说明）。
-public typealias KByteArray = PinkVoiceKit.KotlinByteArray
+public typealias KByteArray = PinkVoiceCore.KotlinByteArray
 
 /// Kotlin 的 `ByteArray` → Swift 的 `[UInt8]`。
 ///

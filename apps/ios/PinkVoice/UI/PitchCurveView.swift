@@ -37,11 +37,16 @@ struct PitchCurveView: View {
     /// 当前音高（Hz）。0 = 没检出。
     let currentHz: Double
 
+    /// 男女声分界线（Hz，= E3）。由模型从共享核心的 `VoiceBands` 取来。
+    ///
+    /// 不在这个文件里写死 —— 之前这里有个 `164.81` 字面量，
+    /// 而核心里有 `VoiceBands.BOUNDARY_HZ`，两个数字各改各的迟早对不上。
+    let bandBoundaryHz: Double
+
     /// 主色板。
     let palette: VoicePalette
 
-    /// 男女声分界（E3 = 164.81 Hz）。
-    static let bandBoundaryHz: Double = 164.81
+
 
     var body: some View {
         Canvas { context, size in
@@ -73,7 +78,7 @@ struct PitchCurveView: View {
 
     /// 男女声参考区。
     private func drawBands(context: GraphicsContext, size: CGSize) {
-        let boundaryY = y(for: Self.bandBoundaryHz, height: size.height)
+        let boundaryY = y(for: bandBoundaryHz, height: size.height)
         guard boundaryY.isFinite else { return }
 
         // 下面（y > boundaryY）是男声区，上面是女声区。

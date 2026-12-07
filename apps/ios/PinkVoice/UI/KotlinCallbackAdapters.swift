@@ -1,5 +1,5 @@
 import Foundation
-import PinkVoiceKit
+import PinkVoiceCore
 
 /// 把共享核心的**回调协议**接到 Swift 的闭包上。
 ///
@@ -21,20 +21,6 @@ import PinkVoiceKit
 ///
 /// 这层适配很薄，但省掉了每个调用点都写一遍装箱转换的麻烦。
 
-/// 分析域数据的转发器。
-final class AnalysisSamplesForwarder: PitchAnalyzerBridgeAnalysisListener {
-
-    /// 要转给谁。
-    let handler: (KFloatArray, Int) -> Void
-
-    init(handler: @escaping (KFloatArray, Int) -> Void) {
-        self.handler = handler
-    }
-
-    func onSamples(samples: KFloatArray, count: Int32) {
-        handler(samples, Int(count))
-    }
-}
 
 /// 曲线点的收集器。
 final class CurvePointCollector: PitchAnalyzerBridgeCurveListener {

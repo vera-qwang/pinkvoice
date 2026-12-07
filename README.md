@@ -4,7 +4,7 @@
   <h1>PinkVoice</h1>
   <p><b>边唱边看自己的音高曲线，同时在耳机里听到自己的声音。</b></p>
   <p>跨性别声音训练用的实时音高（F0）监测 + 同步返听 App</p>
-  <p><sub>主版 Android 8.0+ · AI 实时语音对话版 Android 8.0+（单独 APK）</sub></p>
+  <p><sub>Android 8.0+（主版 / AI 实时语音对话版，单独 APK） · iOS 17+（无 AI 对话）</sub></p>
 
   <p>
     <a href="https://github.com/vera-qwang/pinkvoice/actions/workflows/build.yml"><img alt="CI" src="https://github.com/vera-qwang/pinkvoice/actions/workflows/build.yml/badge.svg"></a>
@@ -137,7 +137,7 @@ open apps/ios/PinkVoice.xcodeproj
 ```
 
 Xcode 的构建阶段会自动调 Gradle 把 Kotlin 共享核心编成 framework
-（两个 build phase：音频一个、AI 一个）。
+（**一个** build phase，产出 `PinkVoiceCore`）。
 
 命令行构建：
 
@@ -146,13 +146,13 @@ cd apps/ios
 xcodebuild build \
   -project PinkVoice.xcodeproj \
   -scheme PinkVoice \
-  -destination 'platform=iOS Simulator,name=iPhone 15' \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   CODE_SIGNING_ALLOWED=NO
 ```
 
 装好后授予麦克风权限，点「开始监听」即可（接了耳机就同时返听）。
-AI 版第一次填配置：右上角齿轮 → **「AI 对话设置」** → 填业务空间 ID、模型和 Key，
-点「保存并开始」。
+
+（iOS 版没有 AI 对话，所以没有需要填 Key 的步骤。）
 
 ## 使用指南
 
@@ -190,7 +190,7 @@ AI 版第一次填配置：右上角齿轮 → **「AI 对话设置」** → 填
 
 **8. 换外观。** 设置面板顶部可切「跟随系统 / 浅色 / 深色」，立即生效。
 
-**9. 用 AI 练日常对话（仅 AI 版）。**
+**9. 用 AI 练日常对话（仅 Android AI 版；iOS 版没有这个功能）。**
 
 在 **F0 页**点控制条上的**麦克风图标**就能接通，没有单独的「对话」页。
 
@@ -355,30 +355,28 @@ AI 版的下一步：
 
 ### iOS 版
 
-iOS 版用**原生 SwiftUI** 写 UI，但**分析核心与 AI 大脑都与 Android 共用同一份实现**
-（`core/audio` 与 `core/ai`，Kotlin Multiplatform）。
+iOS 版用**原生 SwiftUI** 写 UI，但**分析核心与 Android 共用同一份实现**
+（`core/audio`，Kotlin Multiplatform）。
 
 共用不是「省事」，是**产品前提**：
 
 - **分析核心**：两端的读数必须一致，否则「用音分指针表练声」这个前提就塌了。
   抽取、YIN 检测、音高历史全在共享的 `PitchPipeline` 里 ——
   这条链路上每个参数都会影响结果，抄一份必然漂。
-- **AI 大脑**：手写的 JSON 解析与事件解析、提示词、状态机，
-  以及「发什么事件名、`turn_detection` 怎么降级重试」。
-  这些**就是协议本身**，抄错一个字符的后果不是崩溃，
-  而是「AI 莫名其妙不回话」—— 最难查的一类 bug。
-
-只有**传输层**和**采集/播放**是各平台自持的：
+只有**采集/播放**是各平台自持的：
 
 | | Android | iOS |
 |---|---|---|
 | 采集 | `AudioRecord` | `AVAudioEngine` |
 | 播放 | `AudioTrack` | `AVAudioPlayerNode` |
-| AI 传输 | `org.java_websocket` | `URLSessionWebSocketTask`（系统自带） |
+
+> **iOS 版没有 AI 对话。** 2026-12 起 iOS 侧删掉了这个功能，
+> `core/ai` 也不再编进 iOS —— 二进制里不含任何网络代码。
+> 想做 AI 对话用 Android 的 AI 版。
 
 首版范围：F0 曲线、音分指针表、读数与统计、同步返听（含蓝牙自动启停）、
-内存回放、频率范围缩放、降噪、三档外观、设置面板、AI 实时语音对话。
-**不做**共振峰页与元音训练页。
+内存回放、频率范围缩放、降噪、三档外观、设置面板。
+**不做**共振峰页、元音训练页和 AI 对话。
 
 三个平台差异**必须不一样**的地方（细节见 [`docs/ios-port.md`](docs/ios-port.md)）：
 
@@ -388,8 +386,9 @@ iOS 版用**原生 SwiftUI** 写 UI，但**分析核心与 AI 大脑都与 Andro
 3. **延迟对齐是估计值** —— iOS 没有 `AudioTimestamp` 的等价物，
    界面上的「对齐 X ms」不能写成 Android 那个精确数字。
 
-注意 iOS 没有「没有 INTERNET 权限」这种系统级承诺，隐私边界只能靠可审计的
-等价物（见 [`docs/privacy.md`](docs/privacy.md)）。
+隐私边界（见 [`docs/privacy.md`](docs/privacy.md)）：iOS 版**不联网** ——
+没有 AI 对话，也没有任何网络代码，`otool -L` 里看不到 CFNetwork。
+App Store 隐私标签可以填「不收集数据」，而且有代码依据。
 
 上架材料（描述、隐私标签、审核备注、截图清单）见
 [`docs/app-store.md`](docs/app-store.md)。

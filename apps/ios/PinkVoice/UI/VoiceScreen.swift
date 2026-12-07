@@ -1,5 +1,5 @@
 import AVFoundation
-import PinkVoiceKit
+import PinkVoiceCore
 import SwiftUI
 
 /// 主页面（F0 监测页）。
@@ -262,6 +262,7 @@ struct VoiceScreen: View {
                 windowSeconds: model.windowSecondsDouble,
                 range: model.frequencyRange,
                 currentHz: model.currentHz,
+                bandBoundaryHz: model.bandBoundaryHz,
                 palette: palette
             )
             // 下边距给最下面那条音名标签留位（和 Android 一样只留 2）。
@@ -310,7 +311,8 @@ struct VoiceScreen: View {
 
     /// 频率范围芯片。改过范围时变成「⟲ 80–270 Hz」并可点复位。
     private func rangeChip(_ palette: VoicePalette) -> some View {
-        let changed = !(abs(model.rangeMin - 80) < 0.5 && abs(model.rangeMax - 270) < 0.5)
+        let changed = !(abs(model.rangeMin - PinkVoiceModel.defaultRangeMin) < 0.5
+                        && abs(model.rangeMax - PinkVoiceModel.defaultRangeMax) < 0.5)
         let lo = Int(model.rangeMin.rounded())
         let hi = Int(model.rangeMax.rounded())
         return Text(changed ? "⟲ \(lo)–\(hi) Hz" : "\(lo)–\(hi) Hz")
@@ -321,18 +323,17 @@ struct VoiceScreen: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 guard changed else { return }
-                model.rangeMin = 80
-                model.rangeMax = 270
+                model.rangeMin = PinkVoiceModel.defaultRangeMin
+                model.rangeMax = PinkVoiceModel.defaultRangeMax
             }
     }
 
     // MARK: - 控制条
 
-    /// 控制条：监听 / 回放 / AI —— 一行。
+    /// 控制条：监听 / 回放 —— 一行。
     ///
-    /// 和 Android 版一样，**AI 是这一行里的一个图标**，
-    /// 不是单独一条横栏：语音对话是「边练边说」的事，
-    /// 界面上的位置也该在同一个操作区里。
+    /// iOS 版（2026-12）**没有 AI 对话**，所以这一行只有两个按钮。
+    /// Android 那边 AI 是这一行里的第三个图标；这边不适用。
     private func controlBar(_ palette: VoicePalette) -> some View {
         HStack(spacing: 8) {
             // 开始 / 停止监听。
@@ -382,32 +383,6 @@ struct VoiceScreen: View {
                 }
             }
 
-            // AI 对话：图标 + 一行状态小字。
-            VStack(spacing: 2) {
-                Button {
-                    if model.isAiConfigured {
-                        model.ai.toggleSession()
-                    } else {
-                        showSettings = true
-                    }
-                } label: {
-                    Image(systemName: model.ai.phase == ChatPhase.live
-                          ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(
-                            model.ai.phase == ChatPhase.live
-                                ? palette.primaryInk : palette.axisLabel
-                        )
-                        .frame(width: 54, height: 54)
-                }
-                .accessibilityLabel(model.ai.phase == ChatPhase.live
-                                    ? "结束 AI 对话" : "开始 AI 对话")
-
-                Text(aiStatusText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(palette.axisLabel)
-                    .lineLimit(1)
-            }
         }
     }
 
@@ -416,16 +391,6 @@ struct VoiceScreen: View {
         if model.state.isRunning { return "停止监听" }
         if model.micPermission != .granted { return "授予麦克风权限" }
         return "开始监听"
-    }
-
-    /// AI 那一格下面的状态小字。
-    private var aiStatusText: String {
-        if !model.isAiConfigured { return "去配置" }
-        switch model.ai.phase {
-        case ChatPhase.live: return model.ai.aiSpeaking ? "说话中" : "对话中"
-        case ChatPhase.connecting: return "接通中"
-        default: return "AI 对话"
-        }
     }
 
     // MARK: - 小工具
@@ -440,15 +405,24 @@ struct VoiceScreen: View {
             )
     }
 
-    /// 频率所在的音域颜色。
+    /// 男声区 / 女声区（Hz）。
     ///
-    /// **女声区优先**：E3（164.81 Hz）本身归粉色区 ——
-    /// 和曲线上色带的边界是同一个判定（`VoiceBands.isFemaleBand`）。
+    /// 与 Android 的 `MaleRange` / `FemaleRange`（`ui/Theme.kt`）逐字一致。
+    ///
+    /// 注意这和**画出来的色带**不完全一样：
+    /// 曲线上是「以 E3 分界、整片铺满」（分界线以上全粉、以下全蓝）；
+    /// 而读数颜色只在 82–255 Hz 之间算「有音域」，之外是中性灰。
+    ///
+    /// 这是 Android 版原本的行为，iOS 照抄 —— 两端得长得一样。
+    private static let maleRange: ClosedRange<Double> = 82...164.81
+    private static let femaleRange: ClosedRange<Double> = 164.81...255
+
+    /// 频率所在的音域颜色。**女声区优先判定**，所以 E3 本身算粉色。
     private func bandColor(_ hz: Double, _ palette: VoicePalette) -> Color {
-        if model.isFemaleBand(hz) {
+        if Self.femaleRange.contains(hz) {
             return palette.trace
         }
-        if hz >= 80 {
+        if Self.maleRange.contains(hz) {
             return palette.primaryInk
         }
         return palette.axisLabel

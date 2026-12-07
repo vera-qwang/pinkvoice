@@ -1,6 +1,6 @@
 import AVFoundation
 import Foundation
-import PinkVoiceKit
+import PinkVoiceCore
 
 /// 返听播放器：把麦克风的声音**延迟一点点**播回去。
 ///

@@ -14,6 +14,25 @@ PinkVoice 的 iOS 版与 Android 版**共用同一套分析核心**。
 
 # §A 当前实现（以此为准）
 
+## 0. 现状：iOS 版没有 AI
+
+> 2026-12-07 起，**iOS 版删掉了 AI 实时语音对话**。
+
+原因和后果：
+
+- iOS 侧的 7 个 AI Swift 文件（Qwen 客户端、设置存储、钥匙串、上行桥……）全部删除；
+- `core/ai` **不再有 iOS 目标** —— 它只服务 Android 的 AI flavor；
+- iOS 的 framework 由 `core/audio` 直接产出（`PinkVoiceCore`），App 只链接这一个；
+- **二进制里不含任何网络代码**：`otool -L` 看不到 CFNetwork / Network.framework，
+  符号表里没有 `QwenSession` / `SecItemAdd`。App Store 隐私标签可以填
+  「不收集数据」，而且有代码依据。
+
+所以下面凡是提到 AI 的地方，基本都是**历史记录**（§B 那几节），不再是现状。
+
+仍然成立的一条：**一个 App 只能链一个 Kotlin framework**。
+现在天然只有一个，但那条规矩别忘 —— 见 §B 里那次 SIGABRT。
+
+
 ## 1. 仓库布局
 
 ```
@@ -42,12 +61,12 @@ voicetools/
 |---|---|---|
 | DSP 算法、缓冲区、历史曲线、质量判定 | `core/audio` | 唯一实现，两端共用 |
 | **音高分析流水线**（抽取 → YIN → 历史） | `core/audio` | 见 §9：**必须**共用，否则两端读数会漂 |
-| **AI 会话状态机**（发什么事件、降级重试） | `core/ai` | 事件名就是协议本身，抄一份必然漂 |
+| ~~AI 会话状态机~~ | ~~`core/ai`~~ | **已移除** |
 | 回放/延迟对齐的**状态** | `core/audio` | 逻辑微妙易错，必须共享 + 被单测守住 |
 | 回放/延迟对齐的**线程编排** | 各平台自持 | `wait/notify`、`Thread.isAlive` 无 Kotlin/Native 对应物 |
 | 采集/播放/设备路由 | 各平台自持 | Android=AudioRecord/AudioTrack，iOS=AVAudioEngine |
-| AI 协议/事件解析/提示词/状态归约 | `core/ai` | 避免 Swift 侧重写一遍手写的 JSON/SSE 解析 |
-| AI 传输层（WebSocket） | 各平台自持 | Android=Java-WebSocket，iOS=URLSessionWebSocketTask |
+| ~~AI 协议/事件解析/提示词/状态归约~~ | ~~`core/ai`~~ | **2026-12 已从 iOS 移除** —— iOS 版不做 AI 对话 |
+| ~~AI 传输层（WebSocket）~~ | ~~各平台自持~~ | **已随 AI 一起移除**（iOS 侧） |
 | 设置持久化 | 各平台自持 | Android=SharedPreferences，iOS=UserDefaults / Keychain |
 | UI | 各平台自持 | Android=Compose，iOS=SwiftUI |
 
@@ -120,7 +139,7 @@ CI 的 `core` job（macos runner）会跑完整的
 | 位置 | 跑在哪 | 里面是什么 |
 |---|---|---|
 | `core/audio/src/commonTest` | **JVM 和 iOS 都跑** | 纯算法断言（201 个用例 / 33 个测试类） |
-| `core/ai/src/commonTest` | **JVM 和 iOS 都跑** | AI 协议断言（88 个用例）：JSON、base64、事件名、提示词、状态归约 |
+| `core/ai/src/commonTest` | **仅 JVM** | AI 协议断言（88 个用例）。`core/ai` 已无 iOS 目标 |
 | `apps/android/src/test` | 仅 JVM | 文件 IO、反射（分配计数）、真线程并发、`VoiceEngine` |
 | `apps/android/src/testAi` | 仅 JVM（AI flavor） | Android 专属的 UI 映射 |
 | `apps/ios/PinkVoiceTests` | 仅 iOS | **互操作层**冒烟测试（不是算法测试） |
@@ -339,7 +358,7 @@ Android 主版的「**没有 INTERNET 权限**」是**系统级可验证**的承
 所以 iOS 端只能承诺可审计的等价物：
 
 - 二进制内无广告/统计/追踪 SDK；音频只存在于内存，不落盘；
-- 仅在用户主动接通 AI 会话时，才把音频发往**用户自己配置的**百炼端点；
+- （已不适用）原先的 AI 上行已随 AI 功能一起移除；
 - API Key 存在 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`），
   比 Android 的「应用私有 prefs」更强。
 

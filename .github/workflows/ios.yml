@@ -86,11 +86,9 @@ jobs:
         # 真的在 iOS 上跑一遍那些断言 —— 不是只编译。
         run: ./gradlew --no-daemon --stacktrace :core:audio:iosSimulatorArm64Test
 
-      - name: AI 核心单测（iOS 模拟器）
-        run: ./gradlew --no-daemon --stacktrace :core:ai:iosSimulatorArm64Test
-
       - name: 编译 iOS 真机产物
-        run: ./gradlew --no-daemon --stacktrace :core:audio:compileKotlinIosArm64 :core:ai:compileKotlinIosArm64
+        # iOS 版没有 AI，`core/ai` 也没有 iOS 目标 —— 这里只编音频核心。
+        run: ./gradlew --no-daemon --stacktrace :core:audio:compileKotlinIosArm64
 
       - name: 生成 framework 头文件（给互操作检查用）
         # `linkDebugFramework...` 在没有 Xcode 的机器上会失败，
@@ -99,8 +97,7 @@ jobs:
         # 这里是在**有**完整 Xcode 的 CI 上，所以它会成功。
         run: |
           ./gradlew --no-daemon \
-            :core:audio:linkDebugFrameworkIosSimulatorArm64 \
-            :core:ai:linkDebugFrameworkIosSimulatorArm64
+            :core:audio:linkDebugFrameworkIosSimulatorArm64
 
       - name: Swift ↔ Kotlin 互操作检查
         # 查 Swift 侧用到的每个 Kotlin 成员名和参数标签是否真的存在。
