@@ -13,8 +13,21 @@ import PinkVoiceCore
 /// **这里不重复测算法**，只测「Swift 能不能正确地用这个 API」。
 final class BridgeTests: XCTestCase {
 
-    /// 造一个 220 Hz 的纯音（11 kHz 分析域，与核心的测试用同一套规格）。
-    private func tone(hz: Double, seconds: Double, sampleRate: Int = 11000) -> [Float] {
+    /// 造一个纯音，采样率默认为 **48 kHz（采集域）**。
+    ///
+    /// ## 为什么必须是 48000 而不是分析域的 16000
+    ///
+    /// `PitchAnalyzerBridge.submit` 收的是**采集域**样本 ——
+    /// 桥内部会先过 `FirDecimator` 降到 16 kHz 再送 YIN。
+    ///
+    /// 这里以前写的是 11000（那是「分析域 11 kHz」时代的遗留），
+    /// 却把桥构造成 `captureRate: 48000` ——
+    /// 等于告诉桥「这是 48 kHz 的信号」，实际是 11 kHz。
+    /// 结果 220 Hz 被算成 **480 Hz**、音名从 A3 变成 B4。
+    ///
+    /// 这个错误只有**真的跑起来**才看得见（XCTest 要真机/模拟器），
+    /// 所以本地一直没发现，第一次在 CI 上跑就暴了。
+    private func tone(hz: Double, seconds: Double, sampleRate: Int = 48000) -> [Float] {
         let n = Int(seconds * Double(sampleRate))
         return (0..<n).map { i in
             let t = Double(i) / Double(sampleRate)
@@ -34,7 +47,10 @@ final class BridgeTests: XCTestCase {
         bridge.curvePoints = Int32(5)
         XCTAssertEqual(bridge.curvePoints, 16, "太少的点数应该被抬到下限")
         bridge.curvePoints = Int32(99999)
-        XCTAssertEqual(bridge.curvePoints, 1024, "太多的点数应该被压到上限")
+        // 上限是 **4096**，不是 1024。
+        // 30 秒窗口需要 62.5 帧/秒 × 30 ≈ 1875 个点，
+        // 夹到 1024 的话曲线只覆盖窗口的一部分（这个 bug 修过一次）。
+        XCTAssertEqual(bridge.curvePoints, 4096, "太多的点数应该被压到上限")
     }
 
     /// 喂一段 220 Hz 的纯音，应该能检出接近 220 Hz 的音高。
@@ -51,7 +67,7 @@ final class BridgeTests: XCTestCase {
         for start in stride(from: 0, to: samples.count, by: chunk) {
             let end = min(start + chunk, samples.count)
             let piece = Array(samples[start..<end])
-            timeNs += Int64(piece.count) * 1_000_000_000 / 11_000
+            timeNs += Int64(piece.count) * 1_000_000_000 / 48_000
             // 共享核心要的是 Kotlin 的数组 —— Swift 侧逐个拷过去。
             let kotlin = KotlinFloatArray(size: Int32(piece.count))
             for i in 0..<piece.count {
@@ -74,7 +90,7 @@ final class BridgeTests: XCTestCase {
         for start in stride(from: 0, to: samples.count, by: chunk) {
             let end = min(start + chunk, samples.count)
             let piece = Array(samples[start..<end])
-            timeNs += Int64(piece.count) * 1_000_000_000 / 11_000
+            timeNs += Int64(piece.count) * 1_000_000_000 / 48_000
             // 共享核心要的是 Kotlin 的数组 —— Swift 侧逐个拷过去。
             let kotlin = KotlinFloatArray(size: Int32(piece.count))
             for i in 0..<piece.count {
@@ -99,7 +115,7 @@ final class BridgeTests: XCTestCase {
         for start in stride(from: 0, to: samples.count, by: chunk) {
             let end = min(start + chunk, samples.count)
             let piece = Array(samples[start..<end])
-            timeNs += Int64(piece.count) * 1_000_000_000 / 11_000
+            timeNs += Int64(piece.count) * 1_000_000_000 / 48_000
             // 共享核心要的是 Kotlin 的数组 —— Swift 侧逐个拷过去。
             let kotlin = KotlinFloatArray(size: Int32(piece.count))
             for i in 0..<piece.count {

@@ -132,17 +132,18 @@ jobs:
 
       - name: 共享核心单测（iOS 模拟器）
         # 真的在 iOS 上跑一遍那些断言 —— 不是只编译。
+        #
+        # 只有 `core:audio` —— iOS 版没有 AI，`core:ai` 没有 iOS 目标。
+        # （`core:ai` 的 88 个用例仍在 JVM 上跑，见上一步。）
         run: |
           ./gradlew --no-daemon --stacktrace \
-            :core:audio:iosSimulatorArm64Test \
-            :core:ai:iosSimulatorArm64Test
+            :core:audio:iosSimulatorArm64Test
 
       - name: 编译 iOS 真机产物
         # 真机（arm64）和模拟器的编译产物都要能出。
         run: |
           ./gradlew --no-daemon --stacktrace \
-            :core:audio:compileKotlinIosArm64 \
-            :core:ai:compileKotlinIosArm64
+            :core:audio:compileKotlinIosArm64
 
       - name: 上传测试报告
         if: always()

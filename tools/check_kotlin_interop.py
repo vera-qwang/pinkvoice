@@ -451,21 +451,23 @@ def main() -> int:
     ios_dir = root / 'apps' / 'ios'
 
     headers: list[pathlib.Path] = []
-    for module in ('audio', 'ai'):
-        base = (
-            root / 'core' / module / 'build' / 'bin' / 'iosSimulatorArm64'
-            / 'debugFramework'
+
+    # iOS 侧只有**一个** framework：`PinkVoiceCore`（core/audio）。
+    #
+    # iOS 版没有 AI，`core/ai` 也没有 iOS 目标 —— 所以这里不能再去要它的头文件。
+    base = (
+        root / 'core' / 'audio' / 'build' / 'bin' / 'iosSimulatorArm64'
+        / 'debugFramework'
+    )
+    if not base.exists():
+        print(
+            f'找不到 {base}\n'
+            '先跑一次：\n'
+            '  ./gradlew :core:audio:linkDebugFrameworkIosSimulatorArm64\n'
+            '（没有完整 Xcode 时这个任务会失败，但**头文件已经生成好了**）'
         )
-        if not base.exists():
-            print(
-                f'找不到 {base}\n'
-                '先跑一次：\n'
-                '  ./gradlew :core:audio:linkDebugFrameworkIosSimulatorArm64 '
-                ':core:ai:linkDebugFrameworkIosSimulatorArm64\n'
-                '（没有完整 Xcode 时这个任务会失败，但**头文件已经生成好了**）'
-            )
-            return 2
-        headers.extend(sorted(base.glob('*.framework/Headers/*.h')))
+        return 2
+    headers.extend(sorted(base.glob('*.framework/Headers/*.h')))
 
     if not headers:
         print('没找到 Kotlin 生成的头文件')
