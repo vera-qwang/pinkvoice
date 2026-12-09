@@ -7,7 +7,8 @@ import SwiftUI
 /// | Android | iOS |
 /// |---|---|
 /// | 外观（跟随系统/浅色/深色） | ✓ |
-/// | 降噪滑块 | Phase 4（iOS v1 先不做 —— 返听降噪要动播放链路） |
+/// | 降噪滑块 | ✓ |
+/// | 人声增强滑块 | ✓ |
 /// | 回放窗口（10/20/30 秒） | ✓ |
 /// | 高级（视觉对齐 + 诊断值） | Phase 4 |
 /// | AI 对话设置 | Phase 5 |
@@ -68,6 +69,22 @@ struct SettingsSheet: View {
                             in: 0...1
                         )
                         Text("降噪只影响耳朵里听到的声音，曲线和读数仍是真实声音。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.axisLabel)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("人声增强")
+                            Spacer()
+                            Text("\(Int(model.voiceEnhanceLevel * 100))%")
+                                .foregroundStyle(palette.axisLabel)
+                        }
+                        Slider(
+                            value: $model.voiceEnhanceLevel,
+                            in: 0...1
+                        )
+                        Text("把人声自动提到舒服的音量，再补一点清晰度。同样只影响耳朵，曲线和读数不变。")
                             .font(.system(size: 11))
                             .foregroundStyle(palette.axisLabel)
                     }

@@ -13,6 +13,7 @@ object Prefs {
     private const val FILE = "pinkvoice_prefs"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_REPLAY_WINDOW = "replay_window_seconds"
+    private const val KEY_VOICE_ENHANCE = "voice_enhance_level"
 
     fun themeMode(context: Context): ThemeMode {
         val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -44,6 +45,28 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_REPLAY_WINDOW, seconds)
+            .apply()
+    }
+
+    /**
+     * 人声增强强度（0..1）。
+     *
+     * 存下来是因为它是**耳朵里的手感**：用户调过一次，
+     * 下次开 App 不该又变回默认。
+     *
+     * @param fallback 存的值不合法时用这个。
+     */
+    fun voiceEnhanceLevel(context: Context, fallback: Float): Float {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val v = prefs.getFloat(KEY_VOICE_ENHANCE, fallback)
+        // 存的值可能被旧版本写坏过，越界就退回默认
+        return if (v.isFinite() && v in 0f..1f) v else fallback
+    }
+
+    fun setVoiceEnhanceLevel(context: Context, level: Float) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_VOICE_ENHANCE, level.coerceIn(0f, 1f))
             .apply()
     }
 }

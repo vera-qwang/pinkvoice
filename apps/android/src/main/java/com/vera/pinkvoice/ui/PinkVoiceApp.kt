@@ -188,6 +188,13 @@ fun PinkVoiceApp(
     var gain by remember { mutableFloatStateOf(1.0f) }
     // 返听降噪强度：只影响耳朵里听到的，不影响曲线
     var noiseLevel by remember { mutableFloatStateOf(DEFAULT_NOISE_LEVEL) }
+    // 人声增强强度：自动把人声提到舒服的音量，并补一点清晰度。
+    // 存进偏好里 —— 耳朵里的手感不该每次开 App 都重置。
+    var voiceEnhance by remember {
+        mutableFloatStateOf(
+            Prefs.voiceEnhanceLevel(context, VoiceEngine.DEFAULT_VOICE_ENHANCE_LEVEL)
+        )
+    }
     // 回放窗口长度（秒）。存进偏好里——用户明确选过的选项，
     // 不该每次开 App 都退回默认。
     var replayWindow by remember {
@@ -210,6 +217,10 @@ fun PinkVoiceApp(
 
     LaunchedEffect(gain) { engine.monitorGain = gain }
     LaunchedEffect(noiseLevel) { engine.noiseReductionLevel = noiseLevel }
+    LaunchedEffect(voiceEnhance) {
+        engine.voiceEnhanceLevel = voiceEnhance
+        Prefs.setVoiceEnhanceLevel(context, voiceEnhance)
+    }
     LaunchedEffect(replayWindow) {
         engine.replayWindowSeconds = replayWindow
         Prefs.setReplayWindowSeconds(context, replayWindow)
@@ -293,6 +304,8 @@ fun PinkVoiceApp(
             },
             noiseLevel = noiseLevel,
             onNoiseLevelChange = { noiseLevel = it },
+            voiceEnhance = voiceEnhance,
+            onVoiceEnhanceChange = { voiceEnhance = it },
             gain = gain,
             onGainChange = { gain = it },
             replayWindow = replayWindow,

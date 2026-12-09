@@ -116,8 +116,8 @@ final class MonitorPlayer {
 
     /// 写入一块采集数据（返听用）。
     ///
-    /// - Note: 降噪在这里做 —— **只影响耳朵里听到的**。
-    ///   分析走的是另一条路（原始信号），所以读数不受降噪影响。
+    /// - Note: 降噪和增强都在这里做 —— **只影响耳朵里听到的**。
+    ///   分析走的是另一条路（原始信号），所以读数不受影响。
     ///   （Android 版是同一套逻辑：见 `VoiceEngine` 的采集循环。）
     ///
     /// - Parameters:
@@ -140,8 +140,8 @@ final class MonitorPlayer {
         // 要播的数据与它的长度。
         //
         // 不再复制到新数组 —— 直接指向 `outputBuffer` 或原始 `samples`。
-        let source: [Float]
-        let sourceCount: Int
+        var source: [Float]
+        var sourceCount: Int
         if noiseGate.level > 0 {
             let kotlinArray = inputBuffer(count: count)
             for i in 0..<count {
@@ -160,6 +160,31 @@ final class MonitorPlayer {
         } else {
             source = samples
             sourceCount = count
+        }
+
+        // 人声增强（共享实现，参数与 Android 版一致）。
+        //
+        // 真机实测：麦克风采到的电平在 -45 dBFS 左右，
+        // 耳机里听着就是「嗯…？听不见」。增强器会自动把人声提到
+        // 舒服的音量，再补一点清晰度。
+        //
+        // 放在降噪**之后**：先去掉环境底噪，剩下的才是人声，
+        // 自动增益才不会把房间的嗡嗡声也一起抬起来。
+        if voiceEnhancer.strength > 0 {
+            let kotlinArray = enhanceInputBuffer(count: sourceCount)
+            for i in 0..<sourceCount {
+                kotlinArray.set(index: Int32(i), value: source[i])
+            }
+            let processed = voiceEnhancer.process(samples: kotlinArray, count: Int32(sourceCount))
+            let n = Int(processed.size)
+            if enhanceOutputBuffer.count < n {
+                enhanceOutputBuffer = [Float](repeating: 0, count: n)
+            }
+            for i in 0..<n {
+                enhanceOutputBuffer[i] = processed.get(index: Int32(i))
+            }
+            source = enhanceOutputBuffer
+            sourceCount = n
         }
 
         let n = min(count, sourceCount)
@@ -207,6 +232,12 @@ final class MonitorPlayer {
     /// 降噪用的输出缓冲（复用）。
     private var outputBuffer: [Float] = []
 
+    /// 增强用的输入缓冲（复用）。
+    private var enhanceInputStore: KotlinFloatArray?
+
+    /// 增强用的输出缓冲（复用）。
+    private var enhanceOutputBuffer: [Float] = []
+
     /// 拿到（必要时扩容）降噪用的 Kotlin 数组。
     private func inputBuffer(count: Int) -> KotlinFloatArray {
         if let existing = inputBufferStore, Int(existing.size) >= count {
@@ -217,12 +248,32 @@ final class MonitorPlayer {
         return created
     }
 
+    /// 拿到（必要时扩容）增强用的 Kotlin 数组。
+    private func enhanceInputBuffer(count: Int) -> KotlinFloatArray {
+        if let existing = enhanceInputStore, Int(existing.size) >= count {
+            return existing
+        }
+        let created = KotlinFloatArray(size: Int32(count))
+        enhanceInputStore = created
+        return created
+    }
+
     /// 降噪（共享实现）。
     private let noiseGate = NoiseGateBridge(sampleRate: 48000)
 
     /// 降噪强度（0..1）。
     var noiseReductionLevel: Double = 0 {
         didSet { noiseGate.level = Float(noiseReductionLevel) }
+    }
+
+    /// 人声增强（共享实现）。
+    private let voiceEnhancer = VoiceEnhancerBridge(sampleRate: 48000)
+
+    /// 人声增强强度（0..1）。
+    ///
+    /// 0 = 关闭（完全透明），1 = 最强。
+    var voiceEnhanceLevel: Double = 0 {
+        didSet { voiceEnhancer.strength = Float(voiceEnhanceLevel) }
     }
 
     /// 启动引擎前把池子填满。

@@ -85,6 +85,8 @@ internal fun SettingsSheet(
     onThemeModeChange: (ThemeMode) -> Unit,
     noiseLevel: Float,
     onNoiseLevelChange: (Float) -> Unit,
+    voiceEnhance: Float,
+    onVoiceEnhanceChange: (Float) -> Unit,
     replayWindow: Int,
     onReplayWindowChange: (Int) -> Unit,
     gain: Float,
@@ -214,6 +216,24 @@ internal fun SettingsSheet(
                 )
                 Text(
                     text = "降噪只影响耳朵里听到的声音，曲线和读数仍是真实声音。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                SectionLabel("人声增强")
+                LabeledSlider(
+                    value = voiceEnhance,
+                    onValueChange = onVoiceEnhanceChange,
+                    enabled = true,
+                    valueText = if (voiceEnhance <= 0f) {
+                        "关闭"
+                    } else {
+                        "${(voiceEnhance * 100).roundToInt()}%"
+                    },
+                )
+                Text(
+                    text = "把人声自动提到舒服的音量，再补一点清晰度。" +
+                        "关掉就是原来的声音。同样只影响耳朵，曲线和读数不变。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

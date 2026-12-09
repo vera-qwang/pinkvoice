@@ -166,6 +166,21 @@ class VoiceEngine(
         /** 回放窗口的默认值（秒）。 */
         const val DEFAULT_REPLAY_SECONDS = 10
 
+        /**
+         * 人声增强的默认强度（0..1）。
+         *
+         * 0.5 = 中等：清晰度 EQ 抬 +3 dB，自动增益最多补 +9 dB。
+         *
+         * 为什么不是 0：真机反馈里最常见的一条是「返听的声音太小」——
+         * 手机麦克风的电平本来就保守，不主动补的话，
+         * 用户永远得自己把手机凑到嘴边才能听见。
+         *
+         * 为什么不是 1：太强的自动增益在停顿里容易抽动，
+         * 而且会盖掉用户自己对音量的判断。0.5 是个「明显听得出来、但不折腾」的起点，
+         * 用户可以在设置里往两边调。
+         */
+        const val DEFAULT_VOICE_ENHANCE_LEVEL = 0.5f
+
         /** 回放窗口的下限（秒）。太短了听不出什么。 */
         const val MIN_REPLAY_SECONDS = 3
 
@@ -479,6 +494,24 @@ class VoiceEngine(
 
     /** 返听降噪器（噪声门 + 高通）。 */
     private var noiseGate: NoiseGate? = null
+
+    /**
+     * 人声增强器（清晰度 EQ + 自动增益 + 软限幅）——**实时返听**用。
+     *
+     * 跑在**采集线程**上：采集线程算出来的 `floatsMonitor`
+     * 就是返听要播出去的那一份。
+     */
+    private var voiceEnhancer: VoiceEnhancer? = null
+
+    /**
+     * 人声增强器——**回放播放**用。
+     *
+     * 和 [voiceEnhancer] 分开是因为它们跑在**不同的线程**上
+     * （实时返听在采集线程，回放在返听线程），
+     * 而增强器里有滤波器状态和增益状态，一个实例只能给一个线程用。
+     */
+    private var monitorEnhancer: VoiceEnhancer? = null
+
     private var captureThread: Thread? = null
 
     @Volatile
@@ -523,6 +556,31 @@ class VoiceEngine(
                 // 开始监听之后才把降噪拉起来 → 实时返听有降噪、回放没有；
                 // 把降噪关掉 → 回放里反而还在降噪。
                 monitorGate?.level = c
+            }
+        }
+
+    /**
+     * 人声增强强度，0..1。
+     *
+     * 0 = 关闭（完全透明），1 = 最强。
+     *
+     * 解决的是「返听里声音太小、听着发闷」：
+     * 自动把人声提到舒服的音量，再补一点清晰度。
+     *
+     * **只作用于返听通路**——分析支路保持原样：
+     * 曲线和读数永远反映真实的声音，增强只影响"耳朵里听到什么"。
+     */
+    @Volatile
+    var voiceEnhanceLevel: Float = 0f
+        set(value) {
+            val c = value.coerceIn(0f, 1f)
+            if (c != field) {
+                field = c
+                voiceEnhancer?.strength = c
+                // **两个增强器都要更新**（理由同 [noiseReductionLevel]）：
+                // 实时返听在采集线程上，回放在返听线程上，
+                // 只更新一个的话，回放里就没有增强。
+                monitorEnhancer?.strength = c
             }
         }
 
@@ -639,6 +697,9 @@ class VoiceEngine(
         // 也从根本上杜绝了"内置扬声器拾取自己"的正反馈。
         noiseGate = NoiseGate(rate).also { it.level = noiseReductionLevel }
         monitorGate = NoiseGate(rate).also { it.level = noiseReductionLevel }
+        // 两个增强器分属两条线程（采集线程 / 返听线程），状态不能共用。
+        voiceEnhancer = VoiceEnhancer(rate).also { it.strength = voiceEnhanceLevel }
+        monitorEnhancer = VoiceEnhancer(rate).also { it.strength = voiceEnhanceLevel }
         val track = if (monitoringEnabled) createTrack(rate) else null
         if (monitoringEnabled && track == null) {
             rec.release()
@@ -661,6 +722,8 @@ class VoiceEngine(
         ring.clear()
         noiseGate?.reset()
         monitorGate?.reset()
+        voiceEnhancer?.reset()
+        monitorEnhancer?.reset()
         pipeline!!.reset()
         history.clear()
         framesWritten.set(0)
@@ -1451,7 +1514,7 @@ class VoiceEngine(
             // 浮点化——返听和分析共用这一份，省一次转换
             for (i in 0 until n) floatsFull[i] = pcm[i] / 32768f
 
-            // --- A. 降噪 + 转字节 ---
+            // --- A. 降噪 + 增强 + 转字节 ---
             // 返听和录音共用这一份：录的是**降噪之后**的信号，
             // 回放时听到的应该和当时实时返听里听到的一致，
             // 否则"回放"没法拿来对比。
@@ -1460,6 +1523,17 @@ class VoiceEngine(
                 gate.process(floatsFull, n, floatsMonitor)
             } else {
                 System.arraycopy(floatsFull, 0, floatsMonitor, 0, n)
+            }
+            // 人声增强（自动增益 + 清晰度 EQ + 软限幅）。
+            //
+            // 放在降噪**之后**：先去掉环境底噪，剩下的才是人声，
+            // 自动增益才不会把房间的嗡嗡声也一起抬起来。
+            //
+            // **只作用于返听**：`floatsFull` 才是分析支路用的那份，
+            // 这里改的是 `floatsMonitor`（环形缓冲 → 返听线程 → 耳机）。
+            val enhancer = voiceEnhancer
+            if (enhancer != null && voiceEnhanceLevel > 0f) {
+                enhancer.process(floatsMonitor, n, floatsMonitor)
             }
             for (i in 0 until n) {
                 val v = (floatsMonitor[i] * 32768f).toInt().coerceIn(-32768, 32767)
@@ -1998,14 +2072,35 @@ class VoiceEngine(
                     replayFeed.write(buf, got)
 
                     // 播放的那一份降噪（和实时返听用同一个门限）。
+                    val frames = got / 2
                     if (gate != null && noiseReductionLevel > 0f) {
-                        val frames = got / 2
                         for (i in 0 until frames) {
                             val lo = buf[i * 2].toInt() and 0xFF
                             val hi = buf[i * 2 + 1].toInt()
                             playFloats[i] = ((hi shl 8) or lo).toShort() / 32768f
                         }
                         gate.process(playFloats, frames, playFloats)
+                        for (i in 0 until frames) {
+                            val v = (playFloats[i] * 32768f).toInt().coerceIn(-32768, 32767)
+                            playBuf[i * 2] = (v and 0xFF).toByte()
+                            playBuf[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+                        }
+                        System.arraycopy(playBuf, 0, buf, 0, got)
+                    }
+                    // 人声增强 —— 和实时返听用**同一套参数**，
+                    // 这样「回放里听到的」和「当时实时听到的」是同一个声音。
+                    //
+                    // （增强器是另一个实例：它跑在返听线程上，
+                    //   而实时那个跑在采集线程上 —— 状态不能共用。
+                    //   参数（强度）由 [voiceEnhanceLevel] 同步给两边。）
+                    val enhancer = monitorEnhancer
+                    if (enhancer != null && voiceEnhanceLevel > 0f) {
+                        for (i in 0 until frames) {
+                            val lo = buf[i * 2].toInt() and 0xFF
+                            val hi = buf[i * 2 + 1].toInt()
+                            playFloats[i] = ((hi shl 8) or lo).toShort() / 32768f
+                        }
+                        enhancer.process(playFloats, frames, playFloats)
                         for (i in 0 until frames) {
                             val v = (playFloats[i] * 32768f).toInt().coerceIn(-32768, 32767)
                             playBuf[i * 2] = (v and 0xFF).toByte()

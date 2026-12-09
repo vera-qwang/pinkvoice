@@ -266,6 +266,10 @@ final class PinkVoiceModel: ObservableObject {
             output = engine.outputKind
             // 返听：没耳机就只监测。
             engine.monitor.volume = Float(monitorVolume)
+            // 人声增强的初值也要在这里推下去 ——
+            // `@Published` 的初始赋值**不会**触发 didSet，
+            // 所以不推的话，用户第一次听到的就是「没增强」。
+            engine.monitor.voiceEnhanceLevel = voiceEnhanceLevel
             applyMonitoring()
             state = .running
             // 练声时不能息屏 —— 息屏就看不到曲线了。
@@ -325,6 +329,18 @@ final class PinkVoiceModel: ObservableObject {
     @Published var noiseReductionLevel: Double = 0 {
         didSet {
             engine.monitor.noiseReductionLevel = noiseReductionLevel
+        }
+    }
+
+    /// 人声增强强度（0..1）。
+    ///
+    /// 把麦克风采到的很小的人声自动提到舒服的音量，再补一点清晰度。
+    ///
+    /// **只影响耳朵里听到的** —— 曲线和读数仍然是真实声音。
+    /// （分析走原始信号；见 `VoiceEnhancerBridge` 的说明。）
+    @Published var voiceEnhanceLevel: Double = 0.5 {
+        didSet {
+            engine.monitor.voiceEnhanceLevel = voiceEnhanceLevel
         }
     }
 
