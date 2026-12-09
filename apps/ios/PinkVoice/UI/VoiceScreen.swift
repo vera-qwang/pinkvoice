@@ -405,27 +405,22 @@ struct VoiceScreen: View {
             )
     }
 
-    /// 男声区 / 女声区（Hz）。
+    /// 频率所在的音域颜色。**只按分界线判**。
     ///
-    /// 与 Android 的 `MaleRange` / `FemaleRange`（`ui/Theme.kt`）逐字一致。
+    /// 分界线以上是女声区（粉色），以下是男声区（蓝色）——
+    /// 和曲线上画出来的色带完全一致。
     ///
-    /// 注意这和**画出来的色带**不完全一样：
-    /// 曲线上是「以 E3 分界、整片铺满」（分界线以上全粉、以下全蓝）；
-    /// 而读数颜色只在 82–255 Hz 之间算「有音域」，之外是中性灰。
+    /// 早先这里还有个"中性灰"的档：只有 82–255 Hz 之间才算有音域，
+    /// 之外是灰色。但**画出来的色带不是这么画的**（分界线以下整片蓝、
+    /// 以上整片粉，一直铺到画布边缘），于是 C4 往上的音名全是灰色的，
+    /// 却画在粉色带上 —— 用户反馈"B3 以上的音阶不是粉色而是灰色"。
     ///
-    /// 这是 Android 版原本的行为，iOS 照抄 —— 两端得长得一样。
-    private static let maleRange: ClosedRange<Double> = 82...164.81
-    private static let femaleRange: ClosedRange<Double> = 164.81...255
-
-    /// 频率所在的音域颜色。**女声区优先判定**，所以 E3 本身算粉色。
+    /// 与 Android 版同源：两边都按共享核心的 `VoiceBands.isFemaleBand` 判。
     private func bandColor(_ hz: Double, _ palette: VoicePalette) -> Color {
-        if Self.femaleRange.contains(hz) {
+        if hz >= model.bandBoundaryHz {
             return palette.trace
         }
-        if Self.maleRange.contains(hz) {
-            return palette.primaryInk
-        }
-        return palette.axisLabel
+        return palette.primaryInk
     }
 
     /// 音分的颜色（±10 绿、±25 黄、再往外红）。

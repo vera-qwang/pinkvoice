@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import com.vera.pinkvoice.audio.VoiceBands
 
 /**
  * MTF（Male to Female，跨性别声音训练）品牌色。
@@ -53,16 +54,23 @@ enum class ThemeMode(val storageKey: String) {
 }
 
 /**
- * 男声 / 女声参考音域。
+ * 男女声参考音域的**分界线**。
  *
- * **两个区间不重叠**：原先男声 85–180、女声 165–255 重叠了 165–180，
- * 带来两个问题——
+ * **只有一个分界，没有两个区间。**
  *
- * 1. 重叠区画色带时男声压在女声上面，蓝粉两层混在一起，颜色不干净；
- * 2. 音名着色按"先判男声区"的规则走，于是 165–180 的音名（E3/F3）
- *    显示成蓝色，可它们明明画在粉色带上，看着别扭。
+ * 早先还定义过 `MaleRange = 82f..164.81f` 和 `FemaleRange = 164.81f..255f`，
+ * 也就是"只在 82–255 Hz 之间算有音域，之外是中性灰"。
  *
- * **分界点定在 164.81 Hz（E3）**。
+ * 但**画出来的色带不是这么画的**：分界线以下整片男声区浅蓝、
+ * 以上整片女声区浅粉，一直铺到画布边缘。
+ * 于是 C4（261.6 Hz）往上的音名全是灰色的，**画在粉色带上**——
+ * 用户反馈"B3 以上的音阶不是粉色而是灰色"，看着像配色坏了。
+ *
+ * 现在的规矩：**颜色只按分界线判**，和色带、和共享核心的
+ * `VoiceBands.isFemaleBand` 三处一致 ——
+ * 分界线以上全是女声色，以下全是男声色，没有"灰色"这一档。
+ *
+ * ## 分界点为什么是 164.81 Hz（E3）
  *
  * 早先定在 147 Hz（D3，85×255 的几何中点），是为了让男女声两个色带
  * 在对数轴上差不多大。但实际用下来，男声的音域比按几何中点算的要高——
@@ -71,16 +79,18 @@ enum class ThemeMode(val storageKey: String) {
  *
  * 代价是蓝色块在对数轴上占 62%、粉色占 38%——不再是对称的。
  *
- * 147 → 165 时女声区只有 1.55 倍宽（164.81→255），比男声区窄不少，
- * 但女声区的音高本来就集中在这一段，视觉上不亏。
- *
  * E3 正好是整音，音名标注不会出现"蓝一半粉一半"的错位跳变。
+ *
+ * ## 为什么用 Double，而且直接取自共享核心
+ *
+ * 早先是 `val BandBoundaryHz = 164.81f`（Float）。
+ * Float 的 164.81 实际是 164.80999755859375 —— **比共享核心的 164.81 小一点**。
+ * 于是 `VoiceBands.isFemaleBand(BandBoundaryHz.toDouble())` 判成**男声区**，
+ * 而共享核心自己判的是女声区 —— 同一个分界线，两个结论。
+ *
+ * 所以这里直接用共享核心那个 Double 值，一个数，两端一致。
  */
-val MaleRange = 82f..164.81f
-val FemaleRange = 164.81f..255f
-
-/** 两个音域的分界点（Hz）。上界归女声，下界归男声。 */
-val BandBoundaryHz = 164.81f
+val BandBoundaryHz: Double = VoiceBands.BOUNDARY_HZ
 
 /**
  * 声学相关的语义色。深浅色主题下取值不同，所以单独抽出来，

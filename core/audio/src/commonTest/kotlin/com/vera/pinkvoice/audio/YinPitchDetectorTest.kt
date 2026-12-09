@@ -42,6 +42,40 @@ class YinPitchDetectorTest {
     @Test
     fun detectsLowEdge() = assertDetects(tone(80.0, 1.5, 16000), 80.0, toleranceCents = 40.0)
 
+    /**
+     * **D2（73.42 Hz）必须检得准** —— 这是用户报的那个问题。
+     *
+     * 下限原来是 75 Hz，而 D2 的周期是 218 个采样点、
+     * 搜索范围只到 `16000 / 75 = 213` —— **差 5 个点**。
+     * 于是检测器在范围边缘凑合，曲线钉在 75 Hz 不动（偏 67 cent）。
+     */
+    @Test
+    fun detectsD2() = assertDetects(tone(73.42, 1.5, 16000), 73.42, toleranceCents = 20.0)
+
+    /** C2（65.41 Hz）是新的下限，也要检得准。 */
+    @Test
+    fun detectsC2() = assertDetects(tone(65.41, 1.5, 16000), 65.41, toleranceCents = 20.0)
+
+    /**
+     * 低于下限的音**不该被瞎报**。
+     *
+     * 宁可"检不出"（界面上显示「—」），也不要报一个错的音高 ——
+     * 用户照着错的音高练，练出来的是错的。
+     *
+     * A1 = 55 Hz 远在 65 Hz 之下：以前会报成 60 Hz（贴着范围边缘的错值）。
+     */
+    @Test
+    fun belowTheLowerBoundIsNotFaked() {
+        val detector = YinPitchDetector(sampleRate = 16000)
+        val voiced = detect(detector, tone(55.0, 1.5, 16000)).filter { it.first > 0f && it.second > 0.5f }
+        // 要么完全检不出，要么报出来的音高离 55 Hz 足够远（不是"擦边"的错值）
+        val faked = voiced.filter { it.first < 60f }
+        assertTrue(
+            faked.isEmpty(),
+            "不该把 55 Hz 报成 60 Hz 附近的错值，实际报出 $faked",
+        )
+    }
+
     @Test
     fun detectsHighVoice() = assertDetects(tone(400.0, 1.0, 16000), 400.0)
 

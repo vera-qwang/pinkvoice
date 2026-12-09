@@ -178,7 +178,7 @@ class BandLabelPositionTest {
 
     /** 分界线在 E3（164.81 Hz）上。 */
     private fun splitY(fMin: Float, fMax: Float) =
-        yFor(BandBoundaryHz, height, fMin, fMax)
+        yFor(BandBoundaryHz.toFloat(), height, fMin, fMax)
 
     /** 视野横跨分界线时，两个标签都该有。 */
     @Test

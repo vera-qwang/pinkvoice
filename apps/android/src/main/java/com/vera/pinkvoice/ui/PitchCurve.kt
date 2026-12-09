@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
+import com.vera.pinkvoice.audio.VoiceBands
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
@@ -332,26 +333,42 @@ internal fun bandLabelY(
     height: Float,
     labelHeight: Float,
     gap: Float,
-): Float? = if (female) {
-    // 女声区在分界以上
-    if (fMax <= BandBoundaryHz) {
-        null
-    } else if (fMin >= BandBoundaryHz) {
-        // 整个视野都在女声区 → 贴顶部
-        gap
+): Float? {
+    // 分界线按 **Float** 比较。
+    //
+    // fMin / fMax 都是 Float，而共享核心那个 Double 的 164.81
+    // 转成 Float 是 164.8099975 —— 拿 Double 去比，
+    // 「范围下界刚好等于分界线」就会被判成「跨过分界线」，
+    // 于是男声标签被放到画布底下（越界，画不出来）。
+    // 两边都用同一个 Float 才自洽。
+    val boundary = BandBoundaryHz.toFloat()
+    val y = if (female) {
+        // 女声区在分界以上
+        if (fMax <= boundary) {
+            null
+        } else if (fMin >= boundary) {
+            // 整个视野都在女声区 → 贴顶部
+            gap
+        } else {
+            splitY - gap - labelHeight
+        }
     } else {
-        splitY - gap - labelHeight
+        // 男声区在分界以下
+        if (fMin >= boundary) {
+            null
+        } else if (fMax <= boundary) {
+            // 整个视野都在男声区 → 贴底部
+            height - gap - labelHeight
+        } else {
+            splitY + gap
+        }
     }
-} else {
-    // 男声区在分界以下
-    if (fMin >= BandBoundaryHz) {
-        null
-    } else if (fMax <= BandBoundaryHz) {
-        // 整个视野都在男声区 → 贴底部
-        height - gap - labelHeight
-    } else {
-        splitY + gap
-    }
+    // 兜底：标签**一定**在画布内。
+    //
+    // 上面几个分支算出来的位置都落在画布内，但只要分界线被钳到边缘
+    // （比如范围下界刚好贴着分界线），就可能差那么几个像素。
+    // 越界的标签画不出来 —— 早先还因为负的布局约束直接崩过。
+    return y?.coerceIn(0f, (height - labelHeight).coerceAtLeast(0f))
 }
 
 private fun DrawScope.drawBands(
@@ -364,7 +381,7 @@ private fun DrawScope.drawBands(
     palette: VoicePalette,
 ) {
     // 男女声分界（E3 = 164.81 Hz）
-    val splitY = yFor(BandBoundaryHz, height, fMin, fMax)
+    val splitY = yFor(BandBoundaryHz.toFloat(), height, fMin, fMax)
 
     // 色带是**无限延伸**的：分界以下整片男声区浅蓝，以上整片女声区浅粉。
     //
@@ -473,17 +490,21 @@ private fun midiRange(fMin: Float, fMax: Float): IntRange {
 /**
  * 某个频率所在音域的标签色。
  *
- * 女声区优先判定：分界线 164.81 Hz（E3）归粉色区，
- * 所以 E3（164.81 Hz）算粉色、F3（174.6 Hz）也算粉色，
- * 与色带画出来的边界一致。
+ * **只按分界线判**：分界线以上是女声区（粉色），以下是男声区（蓝色）。
+ *
+ * 早先还有个"中性灰"的档 —— 只有 82–255 Hz 之间才算有音域。
+ * 但**画出来的色带不是这么画的**：分界线以下整片男声区浅蓝、
+ * 以上整片女声区浅粉，一直铺到画布边缘。
+ * 于是 C4（261.6 Hz）往上的音名全是灰色的，**画在粉色带上** ——
+ * 用户反馈"B3 以上的音阶不是粉色而是灰色"。
+ *
+ * 现在和色带、和共享核心的 [VoiceBands.isFemaleBand] 完全一致：
+ * 三处都是同一条分界线，没有"灰色"这一档。
  *
  * 坐标轴刻度和读数卡的大音名共用这个判定，两处颜色永远一致。
  */
-internal fun bandColorOf(hz: Float, palette: VoicePalette): Color = when {
-    hz in FemaleRange -> palette.trace
-    hz in MaleRange -> palette.primaryInk
-    else -> palette.axisLabel
-}
+internal fun bandColorOf(hz: Float, palette: VoicePalette): Color =
+    if (VoiceBands.isFemaleBand(hz.toDouble())) palette.trace else palette.primaryInk
 
 /** 对数频率轴：频率越高越靠上。 */
 internal fun yFor(hz: Float, height: Float, fMin: Float, fMax: Float): Float {

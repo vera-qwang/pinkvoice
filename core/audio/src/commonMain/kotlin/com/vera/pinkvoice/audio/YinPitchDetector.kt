@@ -8,8 +8,27 @@ import kotlin.math.sqrt
  * YIN 基频检测（de Cheveigné & Kawahara, 2002），实时单声道。
  *
  * 工作在 16 kHz 分析域：窗口 1024 (64 ms)、跳帧 256 (16 ms)，
- * 因此可以稳定覆盖到 75 Hz（女性/儿童音域下限附近），
- * 而 64 ms 窗口足以容纳 75 Hz 的 4.5 个周期。
+ * 因此可以稳定覆盖到 **65 Hz**（C2），
+ * 而 64 ms 窗口足以容纳 65 Hz 的 4.2 个周期。
+ *
+ * ## 下限为什么是 65 Hz
+ *
+ * 原来是 75 Hz —— 理由是"75 Hz 差不多是女性/儿童音域下限"。
+ * 但真机用下来发现，**D2（73.42 Hz）已经在下限之外**：
+ *
+ * | 输入 | 原来（minFreq=75）报成 | 误差 |
+ * |---|---|---|
+ * | D2 = 73.42 Hz | 75 Hz | +67 cent（半个半音） |
+ * | C2 = 65.41 Hz | 检不出 | —— |
+ *
+ * 原因在 [maxTau]：周期必须落在搜索范围里，
+ * 73.42 Hz 的周期是 218 个采样点，而 `16000 / 75 = 213` —— **差 5 个点**。
+ * 于是检测器只能在范围的边缘（τ=213）上凑合着找，曲线就钉在 75 Hz 不动了。
+ *
+ * 真机录音验证（把仓库里的真实人声按比例降速，模拟低音区）：
+ * 降 1.9 倍（期望 72 Hz）原来偏 67 cent，降 2.1 倍（期望 65 Hz）
+ * 原来偏 240 cent；改成 65 Hz 之后误差回到 0–1 cent，
+ * 而 84 Hz 以上**一个数都没变**。
  *
  * 输出：基频 Hz（0 表示未检出）、清晰度 clarity（0..1，1 - cmnd 最小值）、
  * 窗口 RMS。
@@ -18,7 +37,7 @@ class YinPitchDetector(
     private val sampleRate: Int = 16000,
     private val windowSize: Int = 1024,
     private val hopSize: Int = 256,
-    private val minFreq: Double = 75.0,
+    private val minFreq: Double = 65.0,
     private val maxFreq: Double = 500.0,
     private val threshold: Double = 0.12,
     /**
@@ -42,6 +61,14 @@ class YinPitchDetector(
          * （真正的基频，或纯音的浮点噪声），不允许再做八度修正。
          */
         private const val MISMATCH_FLOOR = 0.002f
+
+        /**
+         * 松弛路径里，「深谷」的余量倍数。
+         *
+         * 浅谷的 cmnd 必须 ≤ 全局最小 × 这个倍数，否则不算数。
+         * 详见 [relaxedLimit]。
+         */
+        private const val DEEP_MIN_FACTOR = 2f
     }
     private val maxTau = min((sampleRate / minFreq).toInt(), windowSize / 2)
     private val minTau = max((sampleRate / maxFreq).toInt(), 2)
@@ -125,16 +152,40 @@ class YinPitchDetector(
             hz = (sampleRate / betterTau).toFloat()
             clarity = (1f - cmnd[fixed]).coerceIn(0f, 1f)
         } else {
-            // 没过严格阈值：退而求其次，但仍然取"第一个"满足松弛阈值的 τ，
-            // 而不是全局最小。
+            // 没过严格阈值：退而求其次。
+            //
+            // ## 取「第一个」满足松弛阈值的 τ，而不是全局最小
             //
             // 真机实测的原因：手机扬声器 + 房间反射会形成梳状滤波，
             // 梳状周期（≈7ms）常常比真实基频周期有更深的谷。
             // 取全局最小就会锁到梳状周期上，曲线出现整段的下探毛刺；
-            // 取"第一个满足松弛阈值的 τ"则优先落在真实基频上。
+            // 取「第一个满足松弛阈值的 τ」则优先落在真实基频上。
+            //
+            // ## 但「第一个」有个坑：浅谷会抢在真基频前面
+            //
+            // 钢琴音的基频常常很弱（泛音比基频还响），严格阈值过不去，
+            // 就落到这条路径上。而信号里除了真正的基频周期，
+            // 还会有**干涉产生的浅谷** ——
+            // 比如 196 Hz 的泛音和 98 Hz 的基频打架，在两者之间
+            // 拉出一个 cmnd ≈ 0.49 的浅谷。
+            //
+            // 它只比阈值低一点点，却在扫描顺序上**排在前面**，
+            // 于是「取第一个」就选中了它 → 报出 215 Hz，曲线直接跳上去。
+            // （真机实测：钢琴 G2，麦克风里只有 G2 的泛音，
+            //   检测器却在 215 / 220 / 297 Hz 之间乱跳。）
+            //
+            // ## 护栏：浅谷不算数，除非信号里没有更深的谷
+            //
+            // 如果信号里明明有一个**深得多**的谷（cmnd ≤ 2× 全局最小），
+            // 那前面的浅谷就是干涉的产物，不该选。
+            //
+            // 梳状滤波那种「梳状周期比真基频还深」的情况**不受影响** ——
+            // 那时全局最小就在梳状周期上，2 倍的余量照样够用，
+            // 行为和以前一样。
+            val limit = relaxedLimit(cmnd)
             var relaxed = -1
             for (t in minTau..maxTau) {
-                if (cmnd[t] < fallbackThreshold.toFloat()) {
+                if (cmnd[t] < limit) {
                     relaxed = t
                     break
                 }
@@ -185,15 +236,15 @@ class YinPitchDetector(
      *
      * 修正只会把 τ **翻倍**（最多两跳：τ → 2τ → 4τ），
      * 而且每一跳都要满足 `2t ≤ maxTau`。
-     * `maxTau = min(16000 / 75, 1024 / 2) = 213`，于是：
+     * `maxTau = min(16000 / 65, 1024 / 2) = 246`，于是：
      *
-     * - 修正**只可能**发生在"报出来的频率 ≥ 16000 / 106 ≈ 151 Hz"时
-     *   （翻倍前 τ ≤ 106，翻倍后周期 ≤ 212）；
-     * - 修正后的**真基频下限**是 16000 / 212 ≈ **75.5 Hz**，
-     *   正好贴着检测器的下界 `minFreq = 75`。
+     * - 修正**只可能**发生在"报出来的频率 ≥ 16000 / 123 ≈ 130 Hz"时
+     *   （翻倍前 τ ≤ 123，翻倍后周期 ≤ 246）；
+     * - 修正后的**真基频下限**是 16000 / 245 ≈ **65.3 Hz**，
+     *   正好贴着检测器的下界 `minFreq = 65`。
      *
-     * 也就是说：**除 75–75.5 Hz 这一条极窄的缝隙外，往低八度的覆盖是完整的**。
-     * 缝隙的另一头：报出来的频率低于 151 Hz 时，τ 已经超过 106，
+     * 也就是说：**除 65–65.3 Hz 这一条极窄的缝隙外，往低八度的覆盖是完整的**。
+     * 缝隙的另一头：报出来的频率低于 130 Hz 时，τ 已经超过 123，
      * 半个周期落在搜索范围之外 —— 那种情况宁可不修正，也不去猜。
      */
     private fun fixOctave(tauEstimate: Int): Int {
@@ -250,6 +301,34 @@ class YinPitchDetector(
         // 这个分支的**命中次数恒为 0**，删掉它输出一个数都不变。
         // 见 `YinOctaveBranchTest`。
         return t
+    }
+
+    /**
+     * 松弛路径的门槛。
+     *
+     * = `min(松弛阈值, 全局最小 × 2)`。
+     *
+     * ## 为什么要有「全局最小 × 2」这一项
+     *
+     * 浅谷（干涉产生的）只比阈值低一点点，却常常排在扫描顺序的最前面。
+     * 如果信号里有一个**深得多**的谷，那浅谷就该被忽略 ——
+     * 否则钢琴音的基频会被 196 Hz 泛音和基频之间的干涉浅谷顶掉，
+     * 报出 215 Hz，曲线直接跳到八度外。
+     *
+     * 乘 2 而不是取等号，是为了保住「梳状滤波时梳状周期比真基频还深」
+     * 那个场景：那时全局最小就在梳状周期上，2 倍的余量够用，
+     * 行为和以前完全一样。
+     *
+     * 全局最小若落在别处（哪怕是噪声造成的假谷），门槛只会**变松**，
+     * 退回旧行为 —— 只会"不修"，不会"改坏"。
+     */
+    private fun relaxedLimit(cmnd: FloatArray): Float {
+        var best = Float.MAX_VALUE
+        for (t in minTau..maxTau) {
+            if (cmnd[t] < best) best = cmnd[t]
+        }
+        val guard = best * DEEP_MIN_FACTOR
+        return if (guard < fallbackThreshold.toFloat()) guard else fallbackThreshold.toFloat()
     }
 
     /** 在 cmnd 上做抛物线插值细化 tau。 */

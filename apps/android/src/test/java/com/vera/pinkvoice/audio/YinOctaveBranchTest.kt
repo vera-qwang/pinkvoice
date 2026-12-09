@@ -344,7 +344,7 @@ class YinOctaveBranchTest {
         private val sampleRate = 16000
         private val windowSize = 1024
         private val hopSize = 256
-        private val minFreq = 75.0
+        private val minFreq = 65.0
         private val maxFreq = 500.0
         private val threshold = 0.12
         private val fallbackThreshold = 0.5
