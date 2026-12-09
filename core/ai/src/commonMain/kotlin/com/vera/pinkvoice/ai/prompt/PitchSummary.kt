@@ -2,6 +2,7 @@ package com.vera.pinkvoice.ai.prompt
 
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
+import com.vera.pinkvoice.audio.PitchStats
 import com.vera.pinkvoice.audio.VoiceBands
 import com.vera.pinkvoice.audio.formatFixed
 import kotlin.math.roundToInt
@@ -13,15 +14,29 @@ import kotlin.math.roundToInt
  * 摘要里的「参考区」用 App 现有的 164.81 Hz 分界，不是身份判定。
  */
 data class PitchSummary(
+    /** 有声帧的**算术平均**音高（Hz）。 */
     val avgHz: Float?,
-    val minHz: Float?,
-    val maxHz: Float?,
+    /** 有声帧的**中位**音高（Hz）—— 论文口径。 */
+    val medianHz: Float?,
+    /** 有声帧的 5 百分位（Hz）。 */
+    val p5Hz: Float?,
+    /** 有声帧的 95 百分位（Hz）。 */
+    val p95Hz: Float?,
     val currentHz: Float?,
     val voicedRatio: Float,
     val sampleCount: Int,
     val durationSec: Float,
 ) {
     val hasPitch: Boolean get() = avgHz != null
+
+    /**
+     * **F0 音域** = P95 − P5（Hz）。
+     *
+     * 论文口径：音域由分位数决定，不由 max/min 决定 ——
+     * 后者会被一次八度误判拉宽整整一个八度。
+     */
+    val rangeHz: Float?
+        get() = if (p5Hz != null && p95Hz != null) p95Hz - p5Hz else null
 
     private val referenceHz: Float? get() = avgHz ?: currentHz
 
@@ -52,8 +67,8 @@ data class PitchSummary(
         get() {
             val hz = avgHz ?: currentHz
             if (hz == null) return "无稳定音高"
-            val range = if (minHz != null && maxHz != null) {
-                " · ${note(minHz)}–${note(maxHz)}"
+            val range = if (p5Hz != null && p95Hz != null) {
+                " · ${note(p5Hz)}–${note(p95Hz)}"
             } else {
                 ""
             }
@@ -70,8 +85,9 @@ data class PitchSummary(
                 "不要编造、不要据此评价用户；如果用户问起，就如实说没测到。"
         }
         val avg = avgHz!!
-        val range = if (minHz != null && maxHz != null) {
-            "${note(minHz)}–${note(maxHz)}（${minHz.roundToInt()}–${maxHz.roundToInt()} Hz）"
+        val median = medianHz
+        val range = if (p5Hz != null && p95Hz != null) {
+            "${note(p5Hz)}–${note(p95Hz)}（${p5Hz.roundToInt()}–${p95Hz.roundToInt()} Hz）"
         } else {
             "—"
         }
@@ -82,7 +98,14 @@ data class PitchSummary(
             appendLine("本轮音高参考（本机测量，音频没有上传）：")
             appendLine("- 时长约 ${formatFixed(durationSec.toDouble(), 1)} 秒，有声帧占 ${(voicedRatio * 100).roundToInt()}%")
             appendLine("- 平均 ${note(avg)}（${avg.roundToInt()} Hz），偏离最近半音 ${centsText(avg)}")
-            appendLine("- 范围 $range")
+            appendLine(
+                if (median != null) {
+                    "- 中位 ${note(median)}（${median.roundToInt()} Hz）"
+                } else {
+                    "- 中位 —"
+                }
+            )
+            appendLine("- 音域（P5–P95）$range")
             appendLine("- $current")
             appendLine("- 参考区：${bandLabel}（App 以 ${VoiceBands.BOUNDARY_HZ.roundToInt()} Hz 为分界，不是身份判定）")
             append("说明：以上只是测量值，不是目标；回复里最多自然提一次，不要每轮都提，也不要据此评价「像不像女生」。")
@@ -109,24 +132,27 @@ data class PitchSummary(
 
             var voiced = 0
             var sum = 0f
-            var min = Float.MAX_VALUE
-            var max = -Float.MAX_VALUE
+            var voicedN = 0
             var current: Float? = null
+            // 本地暂存区，不放 companion：那是**共享状态**，
+            // 两个线程同时 summarize 就会互相踩。整轮只调一次，这点分配不算什么。
+            val scratch = FloatArray(CAPACITY)
             for (i in 0 until n) {
                 val h = hz[i]
-                if (h > 0f && clarity[i] >= 0.3f) {
+                if (PitchStats.isVoiced(h, clarity[i])) {
                     voiced++
                     sum += h
-                    if (h < min) min = h
-                    if (h > max) max = h
+                    if (voicedN < scratch.size) scratch[voicedN++] = h
                     current = h
                 }
             }
+            val dist = PitchStats.distribution(scratch, voicedN)
             val duration = ((tMaxNs - tMinNs).coerceAtLeast(0L)) / 1_000_000_000f
             return PitchSummary(
                 avgHz = if (voiced > 0) sum / voiced else null,
-                minHz = if (voiced > 0) min else null,
-                maxHz = if (voiced > 0) max else null,
+                medianHz = dist?.medianHz,
+                p5Hz = dist?.p5Hz,
+                p95Hz = dist?.p95Hz,
                 currentHz = current,
                 voicedRatio = if (n > 0) voiced.toFloat() / n else 0f,
                 sampleCount = n,

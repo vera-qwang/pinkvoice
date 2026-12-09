@@ -8,8 +8,9 @@ class SystemPromptTest {
 
     private fun summary(avg: Float? = 220f) = PitchSummary(
         avgHz = avg,
-        minHz = 196f,
-        maxHz = 247f,
+        medianHz = 220f,
+        p5Hz = 196f,
+        p95Hz = 247f,
         currentHz = 220f,
         voicedRatio = 0.62f,
         sampleCount = 100,
@@ -49,7 +50,13 @@ class SystemPromptTest {
 
     @Test
     fun saysNoStablePitchWhenOnlyUnvoiced() {
-        val unvoiced = summary(avg = null).copy(currentHz = null, minHz = null, maxHz = null, voicedRatio = 0f)
+        val unvoiced = summary(avg = null).copy(
+            currentHz = null,
+            medianHz = null,
+            p5Hz = null,
+            p95Hz = null,
+            voicedRatio = 0f,
+        )
         val prompt = SystemPrompt.build(unvoiced, includePitch = true)
         assertTrue(prompt.contains("没有检测到稳定音高"))
     }

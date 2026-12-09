@@ -143,7 +143,7 @@ fun LevelMeter(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalVoicePalette.current
-    Canvas(modifier.width(8.dp).height(72.dp)) {
+    Canvas(modifier.width(8.dp).height(56.dp)) {
         val w = size.width
         val h = size.height
         drawRoundRect(

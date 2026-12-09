@@ -26,17 +26,17 @@ class PitchMathTest {
     /** 取最近的半音：落在半音中间的频率归到哪边是定死的。 */
     @Test
     fun hzToNoteNamePicksNearestSemitone() {
-        // E3 = 164.81，往下偏 3 Hz 仍在 E3 这一格里（最近的半音是 D♯3 = 155.56）
+        // E3 = 164.81，往下偏 3 Hz 仍在 E3 这一格里（最近的半音是 D#3 = 155.56）
         assertEquals("E3", PitchMath.hzToNoteName(162.0))
         // E3 / F3 的中点在 169.7 Hz 左右，越过去才变成 F3
         assertEquals("F3", PitchMath.hzToNoteName(170.0))
     }
 
-    /** 升号用 ♯（不是 #），和读数卡上的大音名、坐标轴刻度保持一致。 */
+    /** 升号用 ASCII `#`：`♯` 会走回退字体，行高不一致（见 `noteNames` 的说明）。 */
     @Test
     fun sharpNotesUseUnicodeSign() {
-        assertEquals("D♯3", PitchMath.hzToNoteName(155.56))
-        assertEquals("F♯4", PitchMath.hzToNoteName(369.99))
+        assertEquals("D#3", PitchMath.hzToNoteName(155.56))
+        assertEquals("F#4", PitchMath.hzToNoteName(369.99))
     }
 
     /** 音名必须由同一个频率换出来，不能出现"音名和 Hz 对不上"。 */

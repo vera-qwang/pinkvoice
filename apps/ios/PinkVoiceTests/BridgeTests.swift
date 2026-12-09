@@ -146,4 +146,32 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(bridge.currentHz(), 0.0)
         XCTAssertEqual(bridge.currentNoteName(), "")
     }
+
+    /// 窗口统计：中位音高、音域（P95 − P5）、环境响度。
+    ///
+    /// 纯音的音域应该接近 0（所有帧的 F0 一样），
+    /// 而 `max − min` 在真实语音上会被一次八度误判拉宽一个八度 ——
+    /// 这就是论文用分位数的原因。
+    func testWindowStatsExposeMedianAndRange() {
+        let bridge = PitchAnalyzerBridge(captureRate: 48000, analysisRate: 16000)
+        let samples = tone(hz: 220, seconds: 1.0)
+        let chunk = samples.count / 2
+        var timeNs: Int64 = 0
+        for start in stride(from: 0, to: samples.count, by: chunk) {
+            let end = min(start + chunk, samples.count)
+            let piece = Array(samples[start..<end])
+            timeNs += Int64(piece.count) * 1_000_000_000 / 48_000
+            let kotlin = KotlinFloatArray(size: Int32(piece.count))
+            for i in 0..<piece.count {
+                kotlin.set(index: Int32(i), value: piece[i])
+            }
+            bridge.submit(samples: kotlin, count: Int32(piece.count), timeNs: timeNs)
+        }
+
+        XCTAssertGreaterThan(bridge.medianHz(), 200.0, "中位音高应在 220 Hz 附近")
+        XCTAssertLessThan(bridge.medianHz(), 240.0, "中位音高应在 220 Hz 附近")
+        XCTAssertGreaterThan(bridge.p5Hz(), 200.0, "P5 应在 220 Hz 附近")
+        XCTAssertLessThan(bridge.p95Hz(), 240.0, "P95 应在 220 Hz 附近")
+        XCTAssertLessThan(bridge.rangeHz(), 10.0, "纯音的音域应该接近 0")
+    }
 }

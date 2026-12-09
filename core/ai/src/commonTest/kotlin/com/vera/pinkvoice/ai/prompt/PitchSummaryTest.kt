@@ -28,18 +28,16 @@ class PitchSummaryTest {
         summary!!
         assertEquals(220f, summary.avgHz!!, 1f)
         assertEquals(220f, summary.currentHz!!, 1f)
-        assertEquals(220f, summary.minHz!!, 1f)
-        assertEquals(220f, summary.maxHz!!, 1f)
+        // 中位数与分位数（论文口径）
+        assertEquals(220f, summary.medianHz!!, 1f)
+        assertEquals(220f, summary.p5Hz!!, 1f)
+        assertEquals(220f, summary.p95Hz!!, 1f)
+        assertEquals(0f, summary.rangeHz!!, 1f)
         assertTrue(summary.voicedRatio > 0.5f)
         assertEquals("女声参考区", summary.bandLabel)
         assertTrue(summary.displayText.contains("A3"))
         assertTrue(summary.toPromptText().contains("220 Hz"))
-    }
-
-    @Test
-    fun noSamplesGivesNull() {
-        val history = PitchHistory()
-        assertNull(PitchSummary.summarize(history, 0L, 1_000_000_000L))
+        assertTrue(summary.toPromptText().contains("音域"))
     }
 
     @Test
@@ -48,8 +46,18 @@ class PitchSummaryTest {
         val (history, end) = historyWith(*samples)
         val summary = PitchSummary.summarize(history, 0L, end)!!
         assertNull(summary.avgHz)
+        assertNull(summary.medianHz)
+        assertNull(summary.p5Hz)
+        assertNull(summary.p95Hz)
+        assertNull(summary.rangeHz)
         assertTrue(summary.toPromptText().contains("没有检测到稳定音高"))
         assertEquals("无稳定音高", summary.bandLabel)
+    }
+
+    @Test
+    fun noSamplesGivesNull() {
+        val history = PitchHistory()
+        assertNull(PitchSummary.summarize(history, 0L, 1_000_000_000L))
     }
 
     @Test

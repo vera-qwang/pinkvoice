@@ -10,7 +10,19 @@ object PitchMath {
     const val A4_HZ = 440.0
     const val A4_MIDI = 69
 
-    private val noteNames = arrayOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
+    /**
+     * 音名。
+     *
+     * ## 升号为什么用 ASCII `#` 而不是 `♯`（U+266F）
+     *
+     * `♯` 不在系统默认字体里，会回退到 Noto Sans Symbols ——
+     * 那个字体的 ascent/descent 明显更大，**行盒会被撑高约 7 dp**。
+     * 而音名是实时刷新的：唱到 `F#3` 卡片就长高一截、唱到 `F3` 又缩回去，
+     * 整张读数卡一直在跳。
+     *
+     * `#` 是 ASCII，所有字体都有、行高一致，视觉上也是通用写法。
+     */
+    private val noteNames = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
     /** Hz -> 连续 MIDI 号（可带小数）。 */
     fun hzToMidi(hz: Double): Double = A4_MIDI + 12.0 * ln(hz / A4_HZ) / ln(2.0)

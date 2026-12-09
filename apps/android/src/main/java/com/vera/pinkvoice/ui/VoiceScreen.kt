@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -59,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -88,10 +88,16 @@ private data class Readout(
     val voiced: Boolean = false,
     /** 窗口内的平均音高（Hz），无则 null。 */
     val avgHz: Float? = null,
+    /** 窗口内音高的 5 百分位（Hz），无则 null。 */
+    val p5Hz: Float? = null,
+    /** 窗口内音高的 95 百分位（Hz），无则 null。 */
+    val p95Hz: Float? = null,
     /** 窗口内的平均响度（dBFS）。 */
     val avgDb: Float = -60f,
-    /** 窗口内的峰值响度（dBFS）。 */
-    val peakDb: Float = -60f,
+    /** 窗口内的响度范围（dB）= 有声帧的 P95 / P5 比值；没有有声帧时为 null。 */
+    val loudnessRangeDb: Float? = null,
+    /** 窗口内的环境响度（dBFS）；窗口里一帧无声帧都没有时为 null。 */
+    val ambientDb: Float? = null,
 )
 
 /**
@@ -192,14 +198,18 @@ fun MonitorContent(
                         voiced = true,
                     )
                 }
-                // 窗口统计：平均音高与响度。窗口和曲线看到的是同一段，
+                // 窗口统计：音高分布与响度。窗口和曲线看到的是同一段，
                 // 所以"曲线上的平均线"和"读数里的平均"永远对得上。
                 val windowStart = endNs - windowMs * 1_000_000L
                 val stats = engine.history.statsIn(windowStart, endNs)
                 val nextWithStats = next.copy(
                     avgHz = stats.avgHz,
+                    p5Hz = stats.p5Hz,
+                    p95Hz = stats.p95Hz,
                     avgDb = rmsToDb(stats.avgRms),
-                    peakDb = rmsToDb(stats.peakRms),
+                    loudnessRangeDb = stats.loudnessRangeDb,
+                    // 0 = 窗口里没有无声帧 → 没有环境数据（不是"房间很安静"）
+                    ambientDb = if (stats.ambientRms > 0f) rmsToDb(stats.ambientRms) else null,
                 )
 
                 val cur = readout
@@ -208,7 +218,11 @@ fun MonitorContent(
                     nextWithStats.voiced != cur.voiced ||
                     abs(nextWithStats.level - cur.level) > 0.01f ||
                     nextWithStats.avgHz != cur.avgHz ||
-                    abs(nextWithStats.avgDb - cur.avgDb) > 0.3f
+                    nextWithStats.p5Hz != cur.p5Hz ||
+                    nextWithStats.p95Hz != cur.p95Hz ||
+                    abs(nextWithStats.avgDb - cur.avgDb) > 0.3f ||
+                    dbChanged(nextWithStats.loudnessRangeDb, cur.loudnessRangeDb) ||
+                    dbChanged(nextWithStats.ambientDb, cur.ambientDb)
                 ) {
                     readout = nextWithStats
                 }
@@ -241,13 +255,17 @@ fun MonitorContent(
             border = androidx.compose.foundation.BorderStroke(1.dp, palette.cardBorder),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = if (readout.voiced) readout.note else "—",
                         fontSize = 50.sp,
+                        // 行高**显式指定**：不写的话行盒高度由字体度量决定，
+                        // 而「—」和「F#3」解析出的字体可能不同，行盒差几 dp，
+                        // 整张卡片就会跟着一高一低（踩过一次，见 `noteNames`）。
+                        lineHeight = 64.sp,
                         fontWeight = FontWeight.Bold,
                         // 大音名按当前音高所在音域着色：唱到女声区就是粉色，
                         // 在男声区是蓝色，两个音域之外是中性灰。
@@ -263,6 +281,7 @@ fun MonitorContent(
                         Text(
                             text = if (readout.voiced) "${readout.hz.roundToInt()} Hz" else "静音",
                             fontSize = 14.sp,
+                            lineHeight = 20.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -273,6 +292,7 @@ fun MonitorContent(
                                 "未检出音高"
                             },
                             fontSize = 13.sp,
+                            lineHeight = 19.sp,
                             color = centsColor(readout.cents, readout.voiced, palette),
                         )
                     }
@@ -285,33 +305,88 @@ fun MonitorContent(
                     textMeasurer = textMeasurer,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                // 窗口统计：平均音高 + 平均响度 + 峰值。
-                // 三格并排放在读数卡底部——都是"这段时间的整体情况"，
-                // 放在一起读起来是一组指标；曲线上那条虚线是平均音高的图形表示。
+                // 窗口统计：**一行五格**，每格固定三行 —— 标签 / 值 / 单位。
+                //
+                // ## 为什么单位要单独一行、而且一行都不能少
+                //
+                // 卡片高度**必须恒定**。以前音域那格是「音名 + 频率」挤一行、
+                // 放不下时把频率挪到第三行 —— 于是**有数据三行、没数据两行**，
+                // 10 秒窗口一断声整张卡片就矮一截，用起来像在跳。
+                //
+                // 现在每格都是三行：值单独一行、单位（或音名的频率）一行，
+                // 没有单位时填不换行空格占位。这样无论有没有数据、数字多长，
+                // 高度都一样；顺带也不会因为「G#3 349 Hz」超宽而折行。
+                //
+                // 其它两条规矩：
+                // - **等宽**（`weight(1f)`）：以前用 `SpaceBetween`，
+                //   每格宽度跟着内容走，五列的标签就对不齐了。
+                // - **音域的两个音名各按自己所在音域上色**：低端在男声区就是蓝的、
+                //   高端在女声区就是粉的 —— 跨过分界线时一眼就能看出来。
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                 ) {
                     // 平均音高：音名（E3）+ 频率（220 Hz）。
-                    // 音名由同一个 avgHz 换算，和右边那个频率、以及曲线上那条
+                    // 音名由同一个 avgHz 换算，和下面那个频率、以及曲线上那条
                     // 虚线指的是同一个音，不会出现"读数说 E3、曲线在别处"的情况。
-                    // 音名按所在音域着色——和曲线上那条平均线同色，
-                    // 一眼能看出"我现在整体唱在女声区还是男声区"。
+                    // 音名按所在音域着色——和曲线上那条平均线同色。
                     StatChip(
+                        modifier = Modifier.weight(1f),
                         label = "平均音高",
                         value = readout.avgHz?.let { PitchMath.hzToNoteName(it.toDouble()) } ?: "—",
-                        suffix = readout.avgHz?.let { "${it.roundToInt()} Hz" },
+                        sub = readout.avgHz?.let { "${it.roundToInt()} Hz" },
                         valueColor = readout.avgHz?.let { bandColorOf(it, palette) }
                             ?: MaterialTheme.colorScheme.onSurface,
                     )
+                    // 音域：P5–P95 的音名，频率在下面一行。
+                    val p5 = readout.p5Hz
+                    val p95 = readout.p95Hz
                     StatChip(
-                        label = "平均响度",
-                        value = "${readout.avgDb.roundToInt()} dB",
+                        modifier = Modifier.weight(1f),
+                        label = "音域",
+                        value = if (p5 != null && p95 != null) {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = bandColorOf(p5, palette))) {
+                                    append(PitchMath.hzToNoteName(p5.toDouble()))
+                                }
+                                append("–")
+                                withStyle(SpanStyle(color = bandColorOf(p95, palette))) {
+                                    append(PitchMath.hzToNoteName(p95.toDouble()))
+                                }
+                            }
+                        } else {
+                            AnnotatedString("—")
+                        },
+                        sub = if (p5 != null && p95 != null) {
+                            "${p5.roundToInt()}–${p95.roundToInt()} Hz"
+                        } else {
+                            null
+                        },
                     )
                     StatChip(
-                        label = "峰值",
-                        value = "${readout.peakDb.roundToInt()} dB",
+                        modifier = Modifier.weight(1f),
+                        label = "平均响度",
+                        value = "${readout.avgDb.roundToInt()}",
+                        sub = "dB",
+                    )
+                    // 响度范围：有声帧的 P95 / P5 比值（dB）——
+                    // "说话时最响和最轻差多少"。只算有声帧：把静音算进去，
+                    // 范围会变成"从底噪到最响"，那不是说话时的动态。
+                    StatChip(
+                        modifier = Modifier.weight(1f),
+                        label = "响度范围",
+                        value = readout.loudnessRangeDb?.roundToInt()?.toString() ?: "—",
+                        sub = if (readout.loudnessRangeDb != null) "dB" else null,
+                    )
+                    // 环境响度：用户没出声时房间有多吵。
+                    // 和"平均响度"分开是因为两者的分母不同：
+                    // 平均响度算的是整段（人声 + 静音），环境响度只算无声的那些帧。
+                    StatChip(
+                        modifier = Modifier.weight(1f),
+                        label = "环境响度",
+                        // null = 窗口里没有无声帧，不是"房间很安静"
+                        value = readout.ambientDb?.let { "${it.roundToInt()}" } ?: "—",
+                        sub = readout.ambientDb?.let { "dB" },
                     )
                 }
             }
@@ -482,40 +557,80 @@ internal fun DeviceChip(
 }
 
 /**
- * 读数卡里的一格统计（标签 + 数值）。
+ * 读数卡里的一格统计：**标签 / 值 / 单位**，固定三行。
  *
- * [suffix] 是紧跟在数值右边的小字（如 "220 Hz"），
- * 用来把"音名"和"精确频率"并排放在同一格里。
+ * ## 为什么必须是三行
+ *
+ * 卡片高度**必须恒定**。以前单位跟值挤一行、放不下才换行，
+ * 于是「有数据 / 没数据」「数字长 / 数字短」都会改变格子的行数 ——
+ * 整张卡片就跟着一高一低地跳。
+ *
+ * 现在没有单位的那一格填一个**不换行空格**：行数永远是 3，
+ * 高度也就永远是同一个。
+ *
+ * [modifier] 一般是 `Modifier.weight(1f)` —— 同排几格等宽，标签才会对齐。
+ *
+ * 需要**一段文字里多种颜色**（音域的两个音名各按音域上色）时，
+ * 用下面那个收 [AnnotatedString] 的重载。
  */
 @Composable
 private fun StatChip(
     label: String,
     value: String,
-    suffix: String? = null,
+    sub: String? = null,
     valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier,
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    StatChip(
+        label = label,
+        value = AnnotatedString(value),
+        sub = sub,
+        modifier = modifier,
+        baseColor = valueColor,
+    )
+}
+
+/**
+ * 同上，但数值是一段带样式的文字。
+ *
+ * [baseColor] 是**没有单独指定颜色**的那些字的颜色（比如音域中间那个连接号）。
+ */
+@Composable
+private fun StatChip(
+    label: String,
+    value: AnnotatedString,
+    sub: String? = null,
+    modifier: Modifier = Modifier,
+    baseColor: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // 三行都显式指定行高：行盒高度不再由字形/字体回退决定，
+        // 卡片高度才是恒定的（音名已经改用 ASCII `#`，这里是第二道保险）。
         Text(
             text = label,
             fontSize = 10.sp,
+            lineHeight = 15.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = value,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = valueColor,
-            )
-            if (suffix != null) {
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = suffix,
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.Medium,
+            color = baseColor,
+            maxLines = 1,
+        )
+        // 单位行永远占位：没有单位时用不换行空格，卡片高度才不会跳。
+        Text(
+            text = sub ?: "\u00A0",
+            fontSize = 10.sp,
+            lineHeight = 15.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -556,6 +671,15 @@ internal fun noiseGateThresholdDb(level: Float): Float =
  */
 private fun rmsToDb(rms: Float): Float =
     (20f * log10(max(rms, 1e-6f))).coerceAtLeast(-60f)
+
+/**
+ * 两个**可空**的 dB 值是否"肉眼可见地"变了。
+ *
+ * 环境响度可能是 null（窗口里没有无声帧），和数值之间切换也算变化 ——
+ * 否则界面会一直显示上一次的数。
+ */
+private fun dbChanged(a: Float?, b: Float?, eps: Float = 0.3f): Boolean =
+    if (a == null || b == null) a != b else abs(a - b) > eps
 
 private fun centsColor(cents: Float, voiced: Boolean, palette: VoicePalette): Color {
     if (!voiced) return palette.axisLabel

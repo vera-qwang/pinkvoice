@@ -31,8 +31,37 @@ class PitchHistoryStatsTest {
     fun emptyHistoryYieldsEmptyStats() {
         val s = PitchHistory().statsIn(0, Long.MAX_VALUE)
         assertNull(s.avgHz)
+        assertNull(s.medianHz)
+        assertNull(s.p5Hz)
+        assertNull(s.p95Hz)
+        assertNull(s.rangeHz)
         assertEquals(0f, s.voicedRatio, 0f)
         assertEquals(0f, s.avgRms, 0f)
+    }
+
+    /**
+     * 参考实现：从导出的记录里算分位数。
+     *
+     * 只做**一致性**对照（和规范值的对照在 [PitchStatsTest] 里）。
+     */
+    private fun referencePercentiles(
+        history: PitchHistory,
+        tMinNs: Long,
+        tMaxNs: Long,
+    ): Triple<Float, Float, Float> {
+        val voiced = history.dump()
+            .filter { it.first in tMinNs..tMaxNs }
+            .map { it.second }
+            .filter { it > 0f }
+            .sorted()
+        if (voiced.isEmpty()) return Triple(0f, 0f, 0f)
+        fun q(p: Double): Float {
+            val h = (voiced.size - 1) * p
+            val lo = kotlin.math.floor(h).toInt()
+            val hi = kotlin.math.ceil(h).toInt()
+            return voiced[lo] + (voiced[hi] - voiced[lo]) * (h - lo).toFloat()
+        }
+        return Triple(q(0.05), q(0.5), q(0.95))
     }
 
     /**
@@ -143,5 +172,81 @@ class PitchHistoryStatsTest {
         val s = h.statsIn(-1_000_000_000L, -1L)
         assertNull(s.avgHz)
         assertEquals(0f, s.voicedRatio, 0f)
+    }
+
+    /**
+     * 中位数与分位数必须和平均数取自**同一批**有声帧。
+     *
+     * 参考实现用的是导出记录里 `hz > 0` 的那些帧 ——
+     * 和 `statsIn` 的有声判定一致（`fill` 里 clarity 高的才算有声）。
+     */
+    @Test
+    fun percentilesAndMedianComeFromTheSameVoicedFrames() {
+        val h = PitchHistory()
+        fill(h, 100)
+        val s = h.statsIn(0, Long.MAX_VALUE)
+        val (p5, med, p95) = referencePercentiles(h, 0, Long.MAX_VALUE)
+        assertEquals(med, s.medianHz!!, 0.001f, "中位数应等于有声帧的中位数")
+        assertEquals(p5, s.p5Hz!!, 0.001f, "P5 应等于有声帧的 5 百分位")
+        assertEquals(p95, s.p95Hz!!, 0.001f, "P95 应等于有声帧的 95 百分位")
+        assertEquals(p95 - p5, s.rangeHz!!, 0.001f, "音域 = P95 − P5")
+    }
+
+    @Test
+    fun constantPitchGivesZeroRange() {
+        val h = PitchHistory()
+        for (i in 0 until 30) h.add(i * 16_000_000L, 220f, 0.9f, 0.1f)
+        val s = h.statsIn(0, Long.MAX_VALUE)
+        assertEquals(220f, s.medianHz!!, 0.001f)
+        assertEquals(220f, s.p5Hz!!, 0.001f)
+        assertEquals(220f, s.p95Hz!!, 0.001f)
+        assertEquals(0f, s.rangeHz!!, 0.001f, "音高不变时音域应为 0")
+    }
+
+    /**
+     * 环境响度 = **YIN 没找到周期**的那些帧的 RMS 中位数。
+     *
+     * 用中位数而不是平均：一声咳嗽就能把平均值拉高好几 dB。
+     */
+    @Test
+    fun ambientLevelComesFromUnvoicedFrames() {
+        val h = PitchHistory()
+        // 前 10 帧是环境噪声（没检出音高，响度 0.01）
+        for (i in 0 until 10) h.add(i * 16_000_000L, 0f, 0.1f, 0.01f)
+        // 后 10 帧是说话（响度 1.0）
+        for (i in 10 until 20) h.add(i * 16_000_000L, 220f, 0.9f, 1.0f)
+        val s = h.statsIn(0, Long.MAX_VALUE)
+        assertEquals(0.01f, s.ambientRms, 0.0001f, "环境响度应只算无声帧")
+        // 人声帧不能混进环境响度
+        assertTrue(s.ambientRms < 0.1f, "人声帧不该算进环境响度")
+    }
+
+    /**
+     * 响度范围只算**有声帧**。
+     *
+     * 把静音也算进去的话，范围会变成"从底噪到最响"（这里约 40 dB），
+     * 而那不是"说话时的动态"。
+     */
+    @Test
+    fun loudnessRangeComesFromVoicedFrames() {
+        val h = PitchHistory()
+        // 20 帧有声，响度在 0.01 / 0.1 之间交替（≈20 dB 的动态）
+        for (i in 0 until 20) {
+            h.add(i * 16_000_000L, 220f, 0.9f, if (i % 2 == 0) 0.01f else 0.1f)
+        }
+        // 10 帧静音，响度只有 0.001（≈-60 dB）
+        for (i in 20 until 30) {
+            h.add(i * 16_000_000L, 0f, 0.1f, 0.001f)
+        }
+        val s = h.statsIn(0, Long.MAX_VALUE)
+        val range = s.loudnessRangeDb!!
+        assertTrue(range > 19f && range < 21f, "应约等于 20 dB，实际 $range")
+    }
+
+    @Test
+    fun loudnessRangeIsNullWithoutVoicedFrames() {
+        val h = PitchHistory()
+        fill(h, 30, voiced = false)
+        assertNull(h.statsIn(0, Long.MAX_VALUE).loudnessRangeDb)
     }
 }

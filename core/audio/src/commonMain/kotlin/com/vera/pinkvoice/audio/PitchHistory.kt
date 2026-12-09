@@ -138,30 +138,71 @@ class PitchHistory(
     /**
      * 区间内的统计量。
      *
+     * ## 环境响度是怎么定义的
+     *
+     * = **YIN 没找到周期的那些帧**的 RMS **中位数**。
+     *
+     * 为什么用中位数而不是平均：一声咳嗽、一次碰桌子都会把平均值拉高好几 dB，
+     * 而底噪本身是稳定的，中位数更能代表"房间有多吵"。
+     *
+     * 为什么只取"YIN 没找到周期"的帧：那样才是**环境**。
+     * 说话中间那些 clarity 偏低、但人还在发声的帧不算进去 ——
+     * 它们的响度是**人声**，不是环境。
+     *
      * @param avgHz 窗口内**有声帧**的音高算术平均值（Hz）；没有有声帧时为 null
+     * @param medianHz 窗口内有声帧的**中位音高**（Hz）；没有有声帧时为 null
+     * @param p5Hz 有声帧的 5 百分位（Hz）；没有有声帧时为 null
+     * @param p95Hz 有声帧的 95 百分位（Hz）；没有有声帧时为 null
      * @param voicedRatio 窗口内有声帧占全部帧的比例（0f..1f）
      * @param avgRms 窗口内全部帧的 RMS 平均值（线性），用于响度显示
      * @param peakRms 窗口内最大的 RMS（线性）
+     * @param ambientRms **环境响度**：YIN 没找到周期的那些帧的 RMS **中位数**（线性）；
+     *   窗口里一帧环境噪声都没有时为 0
+     * @param loudnessRangeDb **响度范围**：有声帧的 P95 / P5 比值（dB）；
+     *   有声帧少于 2 个时为 null。只算有声帧 —— 把静音算进去，
+     *   范围会变成"从底噪到最响"，那不是"说话时的动态"
      */
     data class WindowStats(
         val avgHz: Float?,
+        val medianHz: Float?,
+        val p5Hz: Float?,
+        val p95Hz: Float?,
         val voicedRatio: Float,
         val avgRms: Float,
         val peakRms: Float,
-    )
+        val ambientRms: Float,
+        val loudnessRangeDb: Float?,
+    ) {
+        /**
+         * **F0 音域** = P95 − P5（Hz）。
+         *
+         * 论文口径：音域由分位数决定，不由 max/min 决定 ——
+         * 后者会被一次八度误判拉宽整整一个八度。
+         */
+        val rangeHz: Float?
+            get() = if (p5Hz != null && p95Hz != null) p95Hz - p5Hz else null
+    }
 
     /**
      * 统计 [tMinNs, tMaxNs] 区间内的音高与响度。
      *
-     * 平均音高只算有声帧（clarity ≥ 0.3 且 hz > 0）——把静音帧的 0 Hz
-     * 算进去会把平均值拉得很难看。响度则算**全部帧**：
-     * 说话时的停顿本来就不发声，响度要反映的是"这段时间声音多大"。
+     * 音高只算有声帧（[PitchStats.isVoiced]）——把静音帧的 0 Hz
+     * 算进去会把平均值拉得很难看。
+     *
+     * 同一批有声帧上给三个数：
+     *
+     * - **平均**（[WindowStats.avgHz]）：保留，因为它和"我唱的音名"对得上；
+     * - **中位**（[WindowStats.medianHz]）：论文口径，对八度误判免疫；
+     * - **P5 / P95**：[WindowStats.rangeHz] = P95 − P5 就是论文里的 F0 range。
+     *
+     * 响度算**全部帧**：说话时的停顿本来就不发声，
+     * "平均响度"要反映的是"这段时间声音多大"。
      *
      * 走的是和 [copyRange] 一样的反向扫描：环内按时间递增排列，
      * 从最新一条往回扫，遇到早于窗口起点的就停。
      */
     fun statsIn(tMinNs: Long, tMaxNs: Long): WindowStats = lock.withLock<WindowStats> {
-        if (size == 0) return WindowStats(null, 0f, 0f, 0f)
+        if (size == 0) return emptyStats()
 
         var idx = latestIndex()
 
@@ -171,6 +212,8 @@ class PitchHistory(
         var hzSum = 0f
         var rmsSum = 0f
         var peak = 0f
+        var voicedN = 0
+        var ambientN = 0
 
         while (idx >= 0 && visited < size) {
             visited++
@@ -182,9 +225,21 @@ class PitchHistory(
                 rmsSum += r
                 if (r > peak) peak = r
                 val h = hz[idx]
-                if (h > 0f && clarity[idx] >= 0.3f) {
+                if (PitchStats.isVoiced(h, clarity[idx])) {
                     voiced++
                     hzSum += h
+                    if (voicedN < voicedScratch.size) {
+                        voicedScratch[voicedN] = h
+                        voicedRmsScratch[voicedN] = r
+                        voicedN++
+                    }
+                } else if (h <= 0f &&
+                    clarity[idx] < PitchStats.VOICED_CLARITY &&
+                    ambientN < ambientScratch.size
+                ) {
+                    // YIN 在这一帧**没找到周期** → 环境噪声
+                    // （见 [WindowStats.ambientRms]）
+                    ambientScratch[ambientN++] = r
                 }
             }
             idx = if (idx == 0) {
@@ -194,14 +249,55 @@ class PitchHistory(
             }
         }
 
-        if (total == 0) return WindowStats(null, 0f, 0f, 0f)
+        if (total == 0) return emptyStats()
+
+        val dist = PitchStats.distribution(voicedScratch, voicedN)
+        val ambient = if (ambientN > 0) PitchStats.median(ambientScratch, ambientN) else 0f
         return WindowStats(
             avgHz = if (voiced > 0) hzSum / voiced else null,
+            medianHz = dist?.medianHz,
+            p5Hz = dist?.p5Hz,
+            p95Hz = dist?.p95Hz,
             voicedRatio = voiced.toFloat() / total,
             avgRms = rmsSum / total,
             peakRms = peak,
+            ambientRms = ambient,
+            loudnessRangeDb = PitchStats.ratioRangeDb(voicedRmsScratch, voicedN),
         )
     }
+
+    /** 空窗口的统计量。 */
+    private fun emptyStats() = WindowStats(
+        avgHz = null,
+        medianHz = null,
+        p5Hz = null,
+        p95Hz = null,
+        voicedRatio = 0f,
+        avgRms = 0f,
+        peakRms = 0f,
+        ambientRms = 0f,
+        loudnessRangeDb = null,
+    )
+
+    /**
+     * 有声帧的 F0 暂存区（统计分位数用）。
+     *
+     * 复用，不每次分配 —— [statsIn] 每秒要被界面调用 20–30 次。
+     */
+    private val voicedScratch = FloatArray(capacity)
+
+    /**
+     * 无声帧的 RMS 暂存区（算环境响度用）。
+     */
+    private val ambientScratch = FloatArray(capacity)
+
+    /**
+     * **有声帧**的 RMS 暂存区（算响度范围用）。
+     *
+     * 和 [voicedScratch] 同下标 —— 分散在两个数组里是因为
+     * 分位数要各自排序，混在一个数组里排完就分不清哪个是哪个了。
+     */
+    private val voicedRmsScratch = FloatArray(capacity)
 
     fun clear() = lock.withLock<Unit> {
         head = 0

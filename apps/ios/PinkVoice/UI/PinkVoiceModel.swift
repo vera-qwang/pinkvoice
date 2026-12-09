@@ -86,11 +86,30 @@ final class PinkVoiceModel: ObservableObject {
     /// 窗口内的平均音高（Hz）。
     @Published private(set) var averageHz: Double = 0
 
+    /// 窗口内的**中位**音高（Hz）。
+    ///
+    /// 论文口径：对八度误判免疫（平均数会被离群帧拉走）。
+    @Published private(set) var medianHz: Double = 0
+
+    /// 窗口内音高的 5 百分位（Hz）。
+    @Published private(set) var p5Hz: Double = 0
+
+    /// 窗口内音高的 95 百分位（Hz）。
+    @Published private(set) var p95Hz: Double = 0
+
     /// 窗口内的平均响度。
     @Published private(set) var averageRms: Double = 0
 
     /// 窗口内的峰值响度。
     @Published private(set) var peakRms: Double = 0
+
+    /// 窗口内的**响度范围**（dB）= 有声帧 P95 / P5 的比值。
+    ///
+    /// 0 表示没有数据（有声帧不足两帧）—— 界面显示「—」。
+    @Published private(set) var loudnessRangeDb: Double = 0
+
+    /// 窗口内的**环境响度** —— 用户没出声时房间有多吵。
+    @Published private(set) var ambientRms: Double = 0
 
     /// 输入电平（0..1）。
     @Published private(set) var level: Double = 0
@@ -294,8 +313,13 @@ final class PinkVoiceModel: ObservableObject {
         currentNote = ""
         currentCents = 0
         averageHz = 0
+        medianHz = 0
+        p5Hz = 0
+        p95Hz = 0
         averageRms = 0
         peakRms = 0
+        loudnessRangeDb = 0
+        ambientRms = 0
         level = 0
     }
 
@@ -440,8 +464,13 @@ final class PinkVoiceModel: ObservableObject {
         currentNote = analyzer.currentNoteName()
         currentCents = analyzer.currentCents()
         averageHz = analyzer.averageHz()
+        medianHz = analyzer.medianHz()
+        p5Hz = analyzer.p5Hz()
+        p95Hz = analyzer.p95Hz()
         averageRms = analyzer.averageRms()
         peakRms = analyzer.peakRms()
+        loudnessRangeDb = analyzer.loudnessRangeDb()
+        ambientRms = analyzer.ambientRms()
 
         // 回放按钮：录到过声音就能放。
         //

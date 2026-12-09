@@ -180,7 +180,7 @@ struct VoiceScreen: View {
                 Spacer(minLength: 8)
 
                 LevelMeter(level: model.level, voiced: model.currentHz > 0, palette: palette)
-                    .frame(width: 8, height: 72)
+                    .frame(width: 8, height: 56)
             }
 
             CentsGauge(
@@ -189,34 +189,72 @@ struct VoiceScreen: View {
                 palette: palette
             )
 
-            // 三格统计：这段时间的整体情况。
-            HStack(alignment: .center) {
+            // **一行五格**统计：平均音高 / 音域 / 平均响度 / 响度范围 / 环境响度。
+            //
+            // 和 Android 的读数卡一样（见 `VoiceScreen.kt`）：
+            // 格宽相等、值后面跟灰色单位；音域那格一行放不下音名 + 频率，
+            // 所以频率放在音名**下面**一行。
+            //
+            // 行的对齐用 `.top`：音域那格多一行，靠顶对齐之后
+            // 五个标签仍然在同一条基线上。
+            HStack(alignment: .top, spacing: 0) {
                 statChip(
                     label: "平均音高",
                     value: model.averageHz > 0 ? noteName(model.averageHz) : "—",
-                    suffix: model.averageHz > 0
+                    sub: model.averageHz > 0
                         ? "\(Int(model.averageHz.rounded())) Hz" : nil,
                     valueColor: model.averageHz > 0
                         ? bandColor(model.averageHz, palette)
                         : palette.primaryText,
                     palette: palette
                 )
-                Spacer()
+                .frame(maxWidth: .infinity)
+                // 音域：两个音名**各按自己所在音域上色** ——
+                // 跨过 E3 分界线时一眼就能看出来（低端蓝、高端粉）。
+                // 频率放不下，另起一行。
+                statChip(
+                    label: "音域",
+                    value: "—",
+                    sub: model.p5Hz > 0 && model.p95Hz > 0
+                        ? "\(Int(model.p5Hz.rounded()))–\(Int(model.p95Hz.rounded())) Hz" : nil,
+                    richValue: model.p5Hz > 0 && model.p95Hz > 0
+                        ? Text(noteName(model.p5Hz))
+                            .foregroundColor(bandColor(model.p5Hz, palette))
+                        + Text("–")
+                            .foregroundColor(palette.primaryText)
+                        + Text(noteName(model.p95Hz))
+                            .foregroundColor(bandColor(model.p95Hz, palette))
+                        : nil,
+                    palette: palette
+                )
+                .frame(maxWidth: .infinity)
                 statChip(
                     label: "平均响度",
-                    value: dbText(model.averageRms),
+                    value: dbValue(model.averageRms),
+                    sub: model.averageRms > 0 ? "dB" : nil,
                     palette: palette
                 )
-                Spacer()
+                .frame(maxWidth: .infinity)
+                // 响度范围：有声帧 P95 / P5 的比值 —— "说话时最响和最轻差多少"。
                 statChip(
-                    label: "峰值",
-                    value: dbText(model.peakRms),
+                    label: "响度范围",
+                    value: model.loudnessRangeDb > 0
+                        ? "\(Int(model.loudnessRangeDb.rounded()))" : "—",
+                    sub: model.loudnessRangeDb > 0 ? "dB" : nil,
                     palette: palette
                 )
+                .frame(maxWidth: .infinity)
+                statChip(
+                    label: "环境响度",
+                    value: dbValue(model.ambientRms),
+                    sub: model.ambientRms > 0 ? "dB" : nil,
+                    palette: palette
+                )
+                .frame(maxWidth: .infinity)
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
         .background(cardBackground(palette))
     }
 
@@ -227,28 +265,37 @@ struct VoiceScreen: View {
         return "\(c >= 0 ? "+" : "")\(c) cent"
     }
 
-    /// 读数卡里的一格统计。
+    /// 读数卡里的一格统计：**标签 / 值 / 单位**，固定三行。
+    ///
+    /// 三行是**固定**的（没有单位时填一个空格）—— 卡片高度必须恒定：
+    /// 以前单位跟值挤一行、放不下才换行，于是「有数据 / 没数据」会让
+    /// 整张卡片一高一低地跳。
+    ///
+    /// 需要**一段文字里多种颜色**时（音域的低端/高端各按音域上色），
+    /// 用 [richValue] 传组合好的 [Text]，[value] 就不起作用。
     private func statChip(
         label: String,
         value: String,
-        suffix: String? = nil,
+        sub: String? = nil,
         valueColor: Color? = nil,
+        richValue: Text? = nil,
         palette: VoicePalette
     ) -> some View {
         VStack(spacing: 2) {
             Text(label)
                 .font(.system(size: 10))
                 .foregroundStyle(palette.axisLabel)
-            HStack(spacing: 3) {
+            if let richValue {
+                richValue.font(.system(size: 13, weight: .medium))
+            } else {
                 Text(value)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(valueColor ?? palette.primaryText)
-                if let suffix {
-                    Text(suffix)
-                        .font(.system(size: 10))
-                        .foregroundStyle(palette.axisLabel)
-                }
             }
+            /// 单位行永远占位：没有单位时用空格，卡片高度才不会跳。
+            Text(sub ?? " ")
+                .font(.system(size: 10))
+                .foregroundStyle(palette.axisLabel)
         }
     }
 
@@ -437,10 +484,13 @@ struct VoiceScreen: View {
         model.noteName(for: hz)
     }
 
-    /// RMS → dB 文本。
-    private func dbText(_ rms: Double) -> String {
-        guard rms > 0 else { return "— dB" }
+    /// RMS → dB 的**数值**（不带单位，"dB" 由 `statChip` 的 suffix 补）。
+    ///
+    /// 和 Android 一样：值是主色、单位是灰色小字。
+    /// 没数据（rms <= 0）时返回 "—"。
+    private func dbValue(_ rms: Double) -> String {
+        guard rms > 0 else { return "—" }
         let db = 20 * log10(rms)
-        return "\(Int(max(db, -120).rounded())) dB"
+        return "\(Int(max(db, -120).rounded()))"
     }
 }

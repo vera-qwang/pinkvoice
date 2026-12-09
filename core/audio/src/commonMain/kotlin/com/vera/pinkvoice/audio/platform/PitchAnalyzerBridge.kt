@@ -186,6 +186,7 @@ class PitchAnalyzerBridge(
     /** 清空（停止监听时调用，避免上一段的残留影响下一段）。 */
     fun reset() {
         pipeline.reset()
+        cachedStats = null
     }
 
     // ---------------------------------------------------------------- 读数
@@ -248,21 +249,68 @@ class PitchAnalyzerBridge(
 
     // ---------------------------------------------------------------- 统计
 
+    /**
+     * 窗口统计的缓存。
+     *
+     * ## 为什么要有缓存
+     *
+     * Swift 侧一次刷新要问好几个数（平均音高、中位音高、音域、响度……），
+     * 每个数都重新扫一遍环形缓冲的话，同一帧里会扫好几遍 ——
+     * 而 `statsIn` 现在还要额外做两次排序（分位数 + 环境响度中位数）。
+     *
+     * 窗口的起止时刻在一帧之内是不变的（`latestTimeNs` 只在采集线程里前进），
+     * 所以按 (起点, 终点) 缓存一次就够：同一帧里的所有查询都命中同一份结果。
+     */
+    private var cachedStats: PitchHistory.WindowStats? = null
+    private var cachedStartNs: Long = 0L
+    private var cachedEndNs: Long = 0L
+
+    /** 窗口统计（同一帧内只算一次）。 */
+    private fun stats(): PitchHistory.WindowStats {
+        val s = windowStartNs()
+        val e = windowEndNs()
+        val cached = cachedStats
+        if (cached != null && s == cachedStartNs && e == cachedEndNs) return cached
+        val fresh = pipeline.history.statsIn(s, e)
+        cachedStats = fresh
+        cachedStartNs = s
+        cachedEndNs = e
+        return fresh
+    }
+
     /** 窗口内的平均音高（Hz）。没有有声帧时返回 0。 */
-    fun averageHz(): Double =
-        pipeline.history.statsIn(windowStartNs(), windowEndNs()).avgHz?.toDouble() ?: 0.0
+    fun averageHz(): Double = stats().avgHz?.toDouble() ?: 0.0
+
+    /** 窗口内的**中位**音高（Hz）。没有有声帧时返回 0。 */
+    fun medianHz(): Double = stats().medianHz?.toDouble() ?: 0.0
+
+    /** 窗口内音高的 5 百分位（Hz）。没有有声帧时返回 0。 */
+    fun p5Hz(): Double = stats().p5Hz?.toDouble() ?: 0.0
+
+    /** 窗口内音高的 95 百分位（Hz）。没有有声帧时返回 0。 */
+    fun p95Hz(): Double = stats().p95Hz?.toDouble() ?: 0.0
+
+    /** 窗口内的音域（P95 − P5，Hz）。没有有声帧时返回 0。 */
+    fun rangeHz(): Double = stats().rangeHz?.toDouble() ?: 0.0
 
     /** 窗口内的平均响度（RMS）。 */
-    fun averageRms(): Double =
-        pipeline.history.statsIn(windowStartNs(), windowEndNs()).avgRms.toDouble()
+    fun averageRms(): Double = stats().avgRms.toDouble()
 
     /** 窗口内的峰值响度（RMS）。 */
-    fun peakRms(): Double =
-        pipeline.history.statsIn(windowStartNs(), windowEndNs()).peakRms.toDouble()
+    fun peakRms(): Double = stats().peakRms.toDouble()
+
+    /** 窗口内的**环境响度**（RMS）—— 用户没出声时房间有多吵。 */
+    fun ambientRms(): Double = stats().ambientRms.toDouble()
+
+    /**
+     * 窗口内的**响度范围**（dB）= 有声帧的 P95 / P5 比值。
+     *
+     * 没有有声帧（或不足 2 帧）时返回 0 —— 界面显示「—」。
+     */
+    fun loudnessRangeDb(): Double = stats().loudnessRangeDb?.toDouble() ?: 0.0
 
     /** 窗口内有声帧占比（0..1）。 */
-    fun voicedRatio(): Double =
-        pipeline.history.statsIn(windowStartNs(), windowEndNs()).voicedRatio.toDouble()
+    fun voicedRatio(): Double = stats().voicedRatio.toDouble()
 
     // ---------------------------------------------------------------- 曲线
 
