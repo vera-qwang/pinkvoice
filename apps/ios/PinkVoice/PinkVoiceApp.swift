@@ -55,7 +55,16 @@ struct SystemSchemeWatcher<Content: View>: View {
     var body: some View {
         content()
             .onAppear { model.updateSystemScheme(scheme) }
-            .onChange(of: scheme) { model.updateSystemScheme($0) }
+            // iOS 17 起的写法：**两个参数**的 action。
+            //
+            // 老写法 `onChange(of:perform:)`（一个参数）从 iOS 17 起废弃了，
+            // 新参数版本能同时拿到「旧值」和「新值」，
+            // 而且不需要在闭包里和 `@State` 的旧值做比较。
+            //
+            // （`RootView` 里的 `scenePhase` 那处早就是新写法了。）
+            .onChange(of: scheme) { _, newScheme in
+                model.updateSystemScheme(newScheme)
+            }
     }
 }
 

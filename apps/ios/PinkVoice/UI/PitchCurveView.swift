@@ -266,8 +266,10 @@ struct PitchCurveView: View {
         }
 
         var lastTimeNs: Int64 = 0
-        // 最后一个「画出来的」点 —— 用来把右边缘填满（见下面的说明）。
-        var lastDrawnHz: Double = 0
+        // 最后一个「画出来的」点的时刻 —— 用来判断曲线是不是「刚画完」。
+        //
+        // （右边缘填满用的是 `heldHz()` 的中位数，不是最后一点的音高 ——
+        //  见下面那段说明。）
         var lastDrawnTimeNs: Int64 = 0
 
         for point in drawPoints {
@@ -302,7 +304,6 @@ struct PitchCurveView: View {
                 path.move(to: CGPoint(x: px, y: py))
                 started = true
             }
-            lastDrawnHz = point.hz
             lastDrawnTimeNs = point.timeNs
         }
 

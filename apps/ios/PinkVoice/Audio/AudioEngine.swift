@@ -19,7 +19,21 @@ import PinkVoiceCore
 /// `AVAudioRecorder` 要写文件（哪怕写到内存里的临时文件），
 /// 而这个 App 的隐私承诺是「音频只在内存里流转，不落盘」。
 /// `AVAudioEngine` 的输入 tap 给的是**内存里的 PCM**，正好。
-final class AudioEngine {
+/// ## 为什么是 `@unchecked Sendable`
+///
+/// 引擎**按设计**被几个线程共用：
+///
+/// - 主 actor：起停、返听/回放设置；
+/// - 后台重启队列：路由变了要重建整张音频图
+///   （`rebuildEngine()` —— 必须离开主线程，见 `PinkVoiceModel.restartCapture`）；
+/// - 音频线程：取回放数据（`replay.takeReplaySamples()`）。
+///
+/// 所以它**不能**被 `@MainActor` 管着（那样音频线程根本够不着它）。
+///
+/// 标 `@unchecked Sendable` 是在向编译器保证「跨线程用它是对的」：
+/// 渲染图由 CoreAudio 自己管，生命周期操作（stop → rebuild → start）
+/// 由调用方串行发起。
+final class AudioEngine: @unchecked Sendable {
 
     /// 采集到的样本回调。
     ///

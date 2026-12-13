@@ -2,7 +2,16 @@ import AVFoundation
 import Foundation
 import SwiftUI
 import UIKit
-import PinkVoiceCore
+// `@preconcurrency` —— 共享核心是 Kotlin/Native 编的 framework，
+// 它的类（`PitchAnalyzerBridge`）没有 Sendable 标注，
+// 于是 Swift 6 的并发检查会说「把非 Sendable 的类型带过隔离边界」。
+//
+// 实际上它是**安全**的：Kotlin 那边自己用 `DspLock` 管着历史环，
+// 共享核心的读写本来就是设计成多线程的（采集线程写、主线程读）。
+//
+// `@preconcurrency import` 的意思是「这个模块我信它」——
+// 编译器不再对它导出的类型做 Sendable 检查。
+@preconcurrency import PinkVoiceCore
 
 /// 监听状态。
 enum ListenState: Equatable {
@@ -61,7 +70,27 @@ final class PinkVoiceModel: ObservableObject {
     // MARK: 共享核心
 
     /// 音高分析器（Kotlin/Native 的门面）。
-    private let analyzer = PitchAnalyzerBridge(
+    ///
+    /// ## 为什么是 `nonisolated(unsafe)`
+    ///
+    /// 它被**三个线程**碰：
+    ///
+    /// | 线程 | 干什么 |
+    /// |---|---|
+    /// | 音频线程 | `submit()` —— 灌采集数据 |
+    /// | 主 actor | 读数、曲线、窗口统计 |
+    /// | 后台重启队列 | `reset()` —— 重建后清空 |
+    ///
+    /// Kotlin 那边自己用 `DspLock` 管着历史环（读数统计和采集落库
+    /// 是互斥的），所以**并发访问是设计如此**，不是 bug。
+    ///
+    /// 但 Swift 看不见 Kotlin 的锁 —— `PitchAnalyzerBridge` 没有
+    /// `Sendable` 标注，这里只能**手动声明**「它可以跨隔离边界用」。
+    ///
+    /// （文件头的 `@preconcurrency import PinkVoiceCore` 只解决
+    /// 「从 Kotlin 模块传出来的类型不带 Sendable」那一类诊断；
+    /// 属性本身在 `@MainActor` 类上，还得单独标。）
+    nonisolated(unsafe) private let analyzer = PitchAnalyzerBridge(
         captureRate: 48000,
         analysisRate: 16000
     )
@@ -69,7 +98,23 @@ final class PinkVoiceModel: ObservableObject {
     // MARK: 采集
 
     /// 采集引擎。
-    private let engine = AudioEngine()
+    ///
+    /// ## 为什么是 `nonisolated`
+    ///
+    /// 和 `analyzer` 一样，它也是**多线程共用**的：
+    ///
+    /// - 主 actor：起停、返听/回放设置；
+    /// - 后台重启队列：路由变了要重建整张音频图
+    ///   （`rebuildEngine()` —— 必须离开主线程，见 `restartCapture`）；
+    /// - 音频线程：取回放数据（`replay.takeReplaySamples()`）。
+    ///
+    /// 引擎的**生命周期操作**是串行的（主 actor 只负责发起，
+    /// 重建本身在专用队列上做），渲染图由 CoreAudio 自己管；
+    /// 所以这里标成「不隔离」是安全的。
+    ///
+    /// （`AudioEngine` 是 `@unchecked Sendable` —— 它声明了这一点，
+    /// 这里才能用 `nonisolated let` 挂在一个 `@MainActor` 的类上。）
+    nonisolated let engine = AudioEngine()
 
     // MARK: 状态
 
@@ -969,13 +1014,13 @@ final class PinkVoiceModel: ObservableObject {
         // （回放的对齐问题单独处理，见 `AudioEngine` 的回放说明）。
         let delayNs: Int64 = isReplay
             ? 0
-            : Int64(analyzerBridge.analysisDelayInputSamples) * 1_000_000_000
+            : Int64(analyzer.analysisDelayInputSamples) * 1_000_000_000
                 / Int64(AudioSession.sampleRate)
 
         #if DEBUG
         let t0 = DispatchTime.now().uptimeNanoseconds
         #endif
-        analyzerBridge.submit(
+        analyzer.submit(
             samples: kotlinArray,
             count: Int32(feedCount),
             timeNs: timeNs - delayNs
@@ -1012,20 +1057,23 @@ final class PinkVoiceModel: ObservableObject {
     ///
     /// **音频线程**（采集回调里）。不是 UI 状态，所以不该被 @MainActor 管着。
     ///
-    /// ## 为什么不用 `nonisolated`
+    /// ## 为什么是 `nonisolated`
     ///
-    /// Swift 5.10 不允许给**存储属性**加 `nonisolated`
-    /// （Swift 6 才有 `nonisolated(unsafe)`）。
+    /// 这份缓冲**只在音频线程上用**（采集回调里），
+    /// 别的线程根本不碰它 —— 所以它是**可以安全共享**的，
+    /// 标成 `nonisolated let`（类型是 `Sendable`）就行。
     ///
-    /// 所以这两个成员挪到一个**不隔离**的类型里 ——
-    /// 见 `AnalyzerInputBuffer`。
-    private let analyzerInput = AnalyzerInputBuffer()
+    /// 之前它是一个普通属性，于是 `handleSamples`（`nonisolated` 方法）
+    /// 读它就被编译器拦下：「main actor-isolated property can not be
+    /// referenced from a nonisolated context」。
+    ///
+    /// 类型本身为什么要单独一个 —— 见 `AnalyzerInputBuffer`。
+    nonisolated let analyzerInput = AnalyzerInputBuffer()
 
     /// 音频线程上的诊断计数（只在音频线程碰）。
-    private let audioDiag = AudioThreadDiag()
-
-    /// 共享核心的引用（给音频线程用）。
-    private nonisolated var analyzerBridge: PitchAnalyzerBridge { analyzer }
+    ///
+    /// 同上：**只有音频线程碰**，所以可以安全共享。
+    nonisolated let audioDiag = AudioThreadDiag()
 
     /// 刷新界面读数。
     private func refreshReadouts() {

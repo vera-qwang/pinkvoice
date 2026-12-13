@@ -42,9 +42,11 @@ enum AudioSession {
     /// 配置会话。
     ///
     /// - Parameters:
-    ///   - allowBluetooth: 是否允许蓝牙耳机。
+    ///   - allowBluetooth: 是否允许**蓝牙通话链路**（HFP）。
     ///     蓝牙（A2DP）延迟很大（Android 版实测 378–410 ms），
     ///     戴蓝牙练实时音准效果差，但**能返听**总比不能强。
+    ///     注意：A2DP 那条**一直开着**（`options` 里固定有
+    ///     `.allowBluetoothA2DP`），这个开关管的是 HFP。
     /// - Throws: 配置失败（一般是权限没给，或者别的 App 正占着麦克风）。
     /// 当前用的会话模式（`configure` 时记下来）。
     ///
@@ -80,7 +82,15 @@ enum AudioSession {
         // 和 Android 的行为一致。
         var options: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP, .defaultToSpeaker]
         if allowBluetooth {
-            options.insert(.allowBluetooth)
+            // `.allowBluetoothHFP` —— iOS 8 起的名字。
+            //
+            // 老的 `.allowBluetooth` 在 iOS 8 被**改名**成它
+            // （不是废弃的行为，值也一样），所以这里用新名字，
+            // 免得每次编译都报一条 deprecation。
+            //
+            // 它管的是 **HFP**（通话链路）那条 —— 和 `.allowBluetoothA2DP`
+            // （立体声链路）不是一回事，两个都要才能「蓝牙耳机都能用」。
+            options.insert(.allowBluetoothHFP)
         }
 
         // ## 为什么是 `.voiceChat` 而不是 `.measurement`

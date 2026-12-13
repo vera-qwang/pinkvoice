@@ -17,7 +17,11 @@ import PinkVoiceCore
 /// ## 线程安全
 ///
 /// 只在**采集回调**（音频线程）里用，没有别的线程碰它 —— 所以不需要加锁。
-final class AnalyzerInputBuffer {
+///
+/// 它被声明成 `@unchecked Sendable` 是为了能挂在 `@MainActor` 的模型上
+/// 当成一个 `nonisolated let` 属性（Swift 只允许 `Sendable` 类型的
+/// `let` 脱离 actor 隔离）—— 实际上「只有音频线程碰」就是它安全的理由。
+final class AnalyzerInputBuffer: @unchecked Sendable {
 
     /// 复用的数组。
     private var array: KFloatArray?
@@ -39,7 +43,9 @@ final class AnalyzerInputBuffer {
 /// 它在**音频线程**上累加、在音频线程上读，
 /// 而 `PinkVoiceModel` 是 `@MainActor` 隔离的 ——
 /// 把这份计数放在独立类型里，就不用跟隔离机制较劲。
-final class AudioThreadDiag {
+///
+/// `@unchecked Sendable` 的理由同上：**只有音频线程碰它**。
+final class AudioThreadDiag: @unchecked Sendable {
 
     /// 累计耗时（纳秒）。
     var totalNanos: Int64 = 0
