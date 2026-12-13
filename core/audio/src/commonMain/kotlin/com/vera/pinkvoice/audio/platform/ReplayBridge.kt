@@ -94,10 +94,58 @@ class ReplayBridge(
         val got = recorder.snapshotRecent(snapshot, 0, size)
         if (got <= 0) return 0
 
+        // 顺便量一下这段录音的**峰值** —— 回放要做响度归一化时要用。
+        //
+        // 为什么要量：麦克风的原始电平差别很大（安静地唱可能只有 -45 dBFS，
+        // 对着手机唱能到 -12 dBFS）。固定增益要么不够响、要么爆音；
+        // 按峰值归一到固定电平，任何音量唱出来回放都一样响。
+        val stats = peakAndRmsOfPcm16(snapshot, got)
+        snapshotPeak = stats.first
+        snapshotRms = stats.second
+
         val start = buffer.begin(snapshot)
         if (start < 0) return 0
         isPlaying = true
         return got
+    }
+
+    /**
+     * 最近一次 [beginReplay] 那份快照的峰值（0..1）。
+     *
+     * 0 = 没有数据 / 全是静音。Swift 侧按它算回放增益：
+     * `gain = 目标峰值 / snapshotPeak`，再夹到一个合理范围。
+     */
+    var snapshotPeak: Float = 0f
+        private set
+
+    /**
+     * 最近一次快照的 **RMS**（0..1）。
+     *
+     * 和 [snapshotPeak] 一起用来判断「峰值因数」（peak/RMS）：
+     * 人声一般是 12~15 dB。峰值因数大的话，按峰值归一化后
+     * 平均电平会很低 —— 听着就是「峰值不低但整体不够响」。
+     */
+    var snapshotRms: Float = 0f
+        private set
+
+    /** PCM16 小端缓冲的（绝对值峰值, RMS），都归一到 0..1。 */
+    private fun peakAndRmsOfPcm16(buf: ByteArray, n: Int): Pair<Float, Float> {
+        var peak = 0
+        var sumSquares = 0.0
+        var count = 0
+        var i = 0
+        while (i + 1 < n) {
+            val u = (buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)
+            val v = u.toShort().toInt()
+            val a = if (v < 0) -v else v
+            if (a > peak) peak = a
+            val f = v / 32768.0
+            sumSquares += f * f
+            count++
+            i += 2
+        }
+        val rms = if (count > 0) kotlin.math.sqrt(sumSquares / count) else 0.0
+        return Pair(peak / 32768f, rms.toFloat())
     }
 
     /**

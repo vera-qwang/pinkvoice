@@ -243,7 +243,8 @@ jobs:
         env:
           DEVELOPMENT_TEAM: ${{ secrets.IOS_DEVELOPMENT_TEAM }}
           CODE_SIGN_IDENTITY: ${{ secrets.IOS_CODE_SIGN_IDENTITY }}
-          PROVISIONING_PROFILE_SPECIFIER: PinkVoice
+          PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+          BUNDLE_ID: com.vera.pinkvoice
         run: |
           cd apps/ios
           set -o pipefail
@@ -254,12 +255,36 @@ jobs:
           # 会被 App Store Connect 拒收（"The bundle version must be higher"）。
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
-            VERSION="0.2.1"
+            VERSION="0.2.2"
           fi
           BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}"
           echo "版本：$VERSION ($BUILD_NUMBER)"
 
-          # 第一步：归档。产出 .xcarchive（里面是 .app），**还没有 .ipa**。
+          # 描述文件的**名字**必须和门户里建的那个一模一样。
+          # CI 里没法自动建（没有 Xcode 登录态），只能手动指定。
+          if [ -z "$PROFILE_NAME" ]; then
+            PROFILE_NAME="PinkVoice"
+          fi
+
+          # ---- 第一步：归档，**不签名** ----
+          #
+          # 为什么不签名：Xcode 15 之后，`xcodebuild archive` + 自动签名
+          # 会判定这是**开发**用途，去建开发用描述文件 —— 那玩意儿必须绑
+          # 设备，于是报：
+          #
+          #   error: Your team has no devices from which to generate a
+          #          provisioning profile.
+          #
+          # 手动指定 CODE_SIGN_IDENTITY = Apple Distribution 也不行，会撞上：
+          #
+          #   error: ... is automatically signed for development, but a
+          #          conflicting code signing identity ... has been manually specified.
+          #
+          # 正解：**归档不签名，签名放到导出那一步**（导出时用手动签名，
+          # 套上刚导入的证书和描述文件）。
+          #
+          # 顺带的好处：归档阶段不动证书额度，不会「每跑一次 CI 就多建一张
+          # 证书」把账号的证书数耗光（"maximum number of certificates"）。
           xcodebuild archive \
             -project PinkVoice.xcodeproj \
             -scheme PinkVoice \
@@ -267,21 +292,53 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/PinkVoice.xcarchive" \
             DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
-            CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" \
-            PROVISIONING_PROFILE_SPECIFIER="$PROVISIONING_PROFILE_SPECIFIER" \
             MARKETING_VERSION="$VERSION" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            -allowProvisioningUpdates \
+            CODE_SIGNING_ALLOWED=NO \
             | xcbeautify
 
-          # 第二步：导出 .ipa。**这一步不能省** ——
-          # `archive` 只给 .app，App Store 要的是 .ipa。
-          # 导出选项在 ExportOptions.plist（method = app-store-connect）。
+          # ---- 第二步：导出 .ipa（这步才签名）----
+          #
+          # `archive` 只给 .app，App Store 要的是 .ipa，这一步不能省。
+          #
+          # 签名方式用**手动**（signingStyle = manual）：CI 里没有 Xcode 的
+          # 登录态，自动签名没法去 Apple 那边建描述文件，只能用上面导入的
+          # 那张证书 + 那个描述文件。
+          EXPORT_OPTIONS="$RUNNER_TEMP/ExportOptions.plist"
+          cat > "$EXPORT_OPTIONS" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>$DEVELOPMENT_TEAM</string>
+            <key>signingCertificate</key>
+            <string>$CODE_SIGN_IDENTITY</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>$BUNDLE_ID</key>
+              <string>$PROFILE_NAME</string>
+            </dict>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>compileBitcode</key>
+            <false/>
+          </dict>
+          </plist>
+          PLIST
+
           xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/PinkVoice.xcarchive" \
-            -exportOptionsPlist ExportOptions.plist \
+            -exportOptionsPlist "$EXPORT_OPTIONS" \
             -exportPath "$RUNNER_TEMP/PinkVoice-ipa" \
-            -allowProvisioningUpdates \
             | xcbeautify
 
           ls -la "$RUNNER_TEMP/PinkVoice-ipa"

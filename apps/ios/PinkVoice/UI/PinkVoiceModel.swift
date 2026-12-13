@@ -72,7 +72,25 @@ final class PinkVoiceModel: ObservableObject {
     @Published private(set) var output: AudioSession.OutputKind = .speaker
 
     /// 曲线数据。
-    @Published private(set) var curvePoints: [CurvePoint] = []
+    ///
+    /// ## 为什么**不是** `@Published`
+    ///
+    /// 曲线每帧都在动。要是 `@Published`，
+    /// 每帧都会让**整个界面**重新算一遍 ——
+    /// 读数卡的大音名、指针、电平表、按钮，全都要重新 diff。
+    /// 真机上这一下就是几百微秒，30 帧/秒的话能吃掉一大块 CPU。
+    ///
+    /// Android 版是同样的道理：
+    /// 数据由引擎线程写，**不走 Compose 状态**，
+    /// 曲线那一层绘制时直接去历史环里读。
+    ///
+    /// iOS 这边对应的是：
+    /// 曲线视图用 `TimelineView`（对齐 vsync），
+    /// 每帧通过 `pointsProvider` 现取这份数据。
+    ///
+    /// 只在**主线程**上改（`refreshReadouts` 在主 actor 里），
+    /// 读也是主线程 → 不需要加锁。
+    private(set) var curvePoints: [CurvePoint] = []
 
     /// 当前频率（Hz）。0 = 没检出。
     @Published private(set) var currentHz: Double = 0
@@ -140,6 +158,85 @@ final class PinkVoiceModel: ObservableObject {
         didSet { UserDefaults.standard.set(themeMode.rawValue, forKey: Keys.theme) }
     }
 
+    /// **系统**当前的配色方案（深 / 浅）。
+    ///
+    /// ## 它只是「一个信号」
+    ///
+    /// 系统外观变了 → 系统会给 App 发通知 → 这里更新 →
+    /// 依赖它的界面重画。
+    ///
+    /// **不要拿它当「系统现在是什么」的答案** ——
+    /// 强制深/浅色时它会过期（见 [currentSystemScheme]）。
+    @Published private(set) var systemScheme: ColorScheme
+
+    /// 更新系统配色（由 `SystemSchemeWatcher` 调用）。
+    ///
+    /// 单独一个方法，而不是把 setter 放开 ——
+    /// 这样「谁在改系统配色」只有一处。
+    func updateSystemScheme(_ scheme: ColorScheme) {
+        guard scheme != systemScheme else { return }
+        systemScheme = scheme
+    }
+
+    /// **系统现在**是什么配色（深 / 浅）。
+    ///
+    /// ## 为什么必须从 `UIScreen` 读
+    ///
+    /// SwiftUI 环境里的 `colorScheme` **会被 App 自己的覆盖污染**：
+    /// 强制深色时，App 里所有地方读到的都是「深」——
+    /// 包括那些「本该读到系统值」的地方。
+    ///
+    /// 实测（强制深色、系统是浅色时）：
+    ///
+    /// | 来源 | 读到的 |
+    /// |---|---|
+    /// | `UITraitCollection.current` | 深 ← 被污染 |
+    /// | `@Environment(\.colorScheme)` | 深 ← 被污染 |
+    /// | **`UIScreen.main.traitCollection`** | **浅 ✓ 系统的真值** |
+    ///
+    /// 屏幕的 trait 不受 App 的覆盖影响，所以只有它靠得住。
+    static func currentSystemScheme() -> ColorScheme {
+        UIScreen.main.traitCollection.userInterfaceStyle == .dark ? .dark : .light
+    }
+
+    /// 主界面用的配色方案。
+    ///
+    /// ## 「跟随系统」为什么是 `nil`
+    ///
+    /// `nil` = **不施加覆盖** = 让系统说话。
+    ///
+    /// 这一条很关键：如果这里也给一个具体的值（浅/深），
+    /// App 就把外观**钉死**了 —— 系统再变，App 收不到通知，
+    /// 「跟随系统」就名存实亡。
+    ///
+    /// （覆盖会污染整个 App 的环境，连「系统是什么」都读不出来。）
+    var rootScheme: ColorScheme? {
+        switch themeMode {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    /// 设置面板用的配色方案（**永远是具体的深/浅**）。
+    ///
+    /// ## 为什么不能是 `nil`
+    ///
+    /// sheet 会在自己弹出的时候把环境「拍个快照」。
+    /// 撤掉覆盖（`nil`）**不会**让它重新读一次环境 ——
+    /// 实测「深色 → 跟随系统」时，主界面变回浅色了，
+    /// **面板却卡在深色**。
+    ///
+    /// 所以面板这里永远给**具体的值**：
+    /// 「跟随系统」就等于「系统现在这个具体的深/浅」。
+    var sheetScheme: ColorScheme {
+        switch themeMode {
+        case .system: return PinkVoiceModel.currentSystemScheme()
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
     /// 频率范围下限（Hz）。
     /// 默认频率范围。**和 Android 的 `rememberFrequencyRange(defaultMin, defaultMax)` 一致**。
     ///
@@ -176,8 +273,19 @@ final class PinkVoiceModel: ObservableObject {
     /// 多留 8 个点的余量：分析帧偶尔会丢一帧（切页、暂停），
     /// 留点余量就不会把最左边那一小段切掉。
     private func updateCurvePointCount() {
-        let fps = Int(analyzer.framesPerSecond)
-        analyzer.curvePoints = Int32(fps * windowSeconds + 8)
+        // **帧率是 62.5，不是 62**。
+        //
+        // 核心的 `framesPerSecond` 是 `sampleRate / hopSize` 的 Int 除法
+        // （16000 / 256 = 62，真值 62.5）。用它算点数的话：
+        //   62 × 30 + 8 = 1868，而 30 秒窗口有 1875 帧
+        // → 最左边少 7 个点（约 110 ms）。Android 用固定 4096 缓冲不受影响，
+        // 于是 30 秒档两端曲线覆盖的时间跨度不一样。
+        //
+        // 这里按 62.5 算（YIN 的 hop 是 16 ms，1 / 0.016 = 62.5），
+        // 再垫 8 个点余量。
+        let framesPerSecond = analyzer.frameRateHz
+        let needed = Int((Double(windowSeconds) * framesPerSecond).rounded(.up)) + 8
+        analyzer.curvePoints = Int32(needed)
     }
 
     /// 频率 → 音名。
@@ -209,6 +317,15 @@ final class PinkVoiceModel: ObservableObject {
     // MARK: 生命周期
 
     init() {
+        // 系统的初始配色。
+        //
+        // 真正的值由 `SystemSchemeWatcher` 在第一帧之前送来 ——
+        // 这里只是给个起点，免得第一帧用的是错的。
+        //
+        // **必须最先赋值**：Swift 要求所有存储属性都初始化完
+        // 才能访问 `self`（下面那几行要用 `self.windowSeconds`）。
+        systemScheme = UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
+
         let defaults = UserDefaults.standard
         windowSeconds = defaults.object(forKey: Keys.windowSeconds) as? Int ?? 10
         rangeMin = defaults.object(forKey: Keys.rangeMin) as? Double
@@ -218,24 +335,114 @@ final class PinkVoiceModel: ObservableObject {
         analyzer.windowSeconds = Int32(windowSeconds)
         updateCurvePointCount()
 
-        engine.onSamples = { [weak self] samples, count, timeNs in
-            self?.handleSamples(samples, count: count, timeNs: timeNs)
+        engine.onSamples = { [weak self] samples, offset, count, timeNs in
+            self?.handleSamples(samples, offset: offset, count: count, timeNs: timeNs)
         }
 
         engine.observeRouteChanges { [weak self] kind in
             Task { @MainActor in
                 guard let self else { return }
+                NSLog("[PVPerf] route change: applying (running=%@)", self.state.isRunning ? "Y" : "N")
+                // 先立刻反映到界面（顶部芯片要马上变）。
                 self.output = kind
                 // 插拔耳机要立刻反映到返听上：
                 // 插上 → 自动开返听；拔掉 → 自动退回「仅监测」。
-                // （Android 版是同一套逻辑：见 `VoiceEngine` 的
-                // `AudioDeviceCallback` 监听。）
                 if self.state.isRunning {
                     self.applyMonitoring()
+                    // **光调返听不够** ——
+                    //
+                    // 路由一变（尤其连蓝牙：48 kHz → HFP 24 kHz），
+                    // `AVAudioEngine` 会被系统废掉：input tap **不再回调**，
+                    // 曲线和读数就冻在最后一帧（真机实测：`dataArrival=0.0Hz`）。
+                    // 所以要用**新路由**把采集整个重启一遍。
+                    //
+                    // ## 但只在**格式真的变了**时才重启
+                    //
+                    // 会话激活 / 每次 setActive 本身也会发路由通知 ——
+                    // 无条件重启就会「重启 → 再发通知 → 再重启」死循环，
+                    // 采集永远起不来（真机实测：不连耳机的正常场景直接废掉）。
+                    //
+                    // 判据用「引擎记的格式 vs 会话的速率」：
+                    // 只有连蓝牙（48k ↔ 24k）这种真变化才会不一致。
+                    if !self.isRestartingCapture, self.engine.needsFormatRebuild {
+                        self.scheduleCaptureRestart()
+                    }
                 }
             }
         }
+
+        // **音频打断**（来电、闹钟、Siri、别的 App 抢麦）。
+        //
+        // ## 为什么必须处理
+        //
+        // 打断发生时系统会停掉 AVAudioEngine 的 IO，input tap 不再回调，
+        // 于是曲线/读数/电平**全部冻结** —— 但 `state` 还是 `.running`，
+        // 按钮还写着「停止监听」。用户以为自己在唱，其实什么都没录。
+        //
+        // Android 那边一直有处理（`ERROR_DEAD_OBJECT` → `fail(message)`），
+        // iOS 之前**一条都没有**（全仓只有 routeChange）——
+        // 这是「接个电话回来 App 就废了」的根源。
+        observeInterruptions()
         refreshPermission()
+
+        #if DEBUG
+        // —— 诊断：这块屏到底给多少帧 ——
+        //
+        // ProMotion 机型要在 Info.plist 里声明
+        // `CADisableMinimumFrameDurationOnPhone` 才允许跑 120 Hz；
+        // 没声明、或者系统开了「限制帧速率」/低电量模式，
+        // 这里读出来就只有 60。
+        NSLog("[PVPerf] display maxFPS=%d promoKey=%@",
+              UIScreen.main.maximumFramesPerSecond,
+              String(describing: Bundle.main.object(
+                  forInfoDictionaryKey: "CADisableMinimumFrameDurationOnPhone"
+              )))
+        #endif
+    }
+
+    /// 监听音频打断（来电 / Siri / 别的 App 抢麦）。
+    private func observeInterruptions() {
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard
+                let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                let type = AVAudioSession.InterruptionType(rawValue: raw)
+            else { return }
+
+            Task { @MainActor in
+                guard let self else { return }
+                switch type {
+                case .began:
+                    // **把状态收干净**，不要停在「监听中」。
+                    // 系统已经停了 IO，这里再 stop 只是收尾（幂等）。
+                    let wasRunning = self.state.isRunning
+                    self.engine.monitor.stop()
+                    self.engine.stop()
+                    AudioSession.deactivate()
+                    self.stopRefreshTimer()
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    if wasRunning {
+                        self.state = .failed("音频被系统中断（来电或别的 App 占用了麦克风）")
+                    }
+
+                case .ended:
+                    // 被打断的会话**不自动恢复** —— 恢复要重新配置会话、
+                    // 重装 tap，而这一刻路由/权限可能还没结算好。
+                    // 让用户自己点一次「开始监听」更可靠（也是 Android 的行为）。
+                    //
+                    // 但要把「可以重试」这个信息给出来：
+                    if case .failed = self.state {
+                        self.state = .idle
+                    }
+
+                @unknown default:
+                    break
+                }
+            }
+        }
     }
 
     /// 麦克风权限状态。
@@ -283,12 +490,10 @@ final class PinkVoiceModel: ObservableObject {
             analyzer.reset()
             try engine.start()
             output = engine.outputKind
-            // 返听：没耳机就只监测。
-            engine.monitor.volume = Float(monitorVolume)
-            // 人声增强的初值也要在这里推下去 ——
+            // 设置要显式推一遍 ——
             // `@Published` 的初始赋值**不会**触发 didSet，
-            // 所以不推的话，用户第一次听到的就是「没增强」。
-            engine.monitor.voiceEnhanceLevel = voiceEnhanceLevel
+            // 所以不推的话，用户第一次听到的就是「没增强/没降噪」。
+            pushMonitorSettings()
             applyMonitoring()
             state = .running
             // 练声时不能息屏 —— 息屏就看不到曲线了。
@@ -302,25 +507,34 @@ final class PinkVoiceModel: ObservableObject {
     /// 停止监听。
     func stop() {
         guard state.isRunning else { return }
+        // 回放也要停 —— `engine.stop()` 里会做，这里显式写一遍意图。
+        isReplaying = false
         engine.monitor.stop()
         engine.stop()
         AudioSession.deactivate()
         UIApplication.shared.isIdleTimerDisabled = false
         stopRefreshTimer()
         state = .idle
-        curvePoints = []
-        currentHz = 0
-        currentNote = ""
-        currentCents = 0
-        averageHz = 0
-        medianHz = 0
-        p5Hz = 0
-        p95Hz = 0
-        averageRms = 0
-        peakRms = 0
-        loudnessRangeDb = 0
-        ambientRms = 0
-        level = 0
+
+        // **保留最后一帧**（曲线和读数都不清）。
+        //
+        // ## 为什么不清
+        //
+        // Android 那边是故意保留的：`VoiceEngine` 的注释写着
+        // 「停止后读数归零会让人误以为出错」，`PitchCurve` 停机时
+        // 还会补画最后一帧（`tick++`）。
+        //
+        // 用户点「停止」之后最常见的动作就是**回看刚才唱的那一段** ——
+        // 清掉等于把结果扔了。清空的时机应该是**下一次开始监听**
+        // （`start()` 里正在做 `analyzer.reset()`）。
+        //
+        // 只把「实时」相关的状态收掉：
+        isReplaying = false
+        displayCents = 0
+        // 分析器整体复位（历史、跟踪器、抽取器）——
+        // 放在这里而不是拖延到下次 start，避免「停止后历史还在长」的错觉。
+        // 注意：`curvePoints` 是上面已经取好的快照，不受影响。
+        analyzer.reset()
     }
 
     /// 要不要返听。
@@ -343,6 +557,7 @@ final class PinkVoiceModel: ObservableObject {
     @Published var monitorVolume: Double = 1.0 {
         didSet {
             engine.monitor.volume = Float(monitorVolume)
+            engine.replay.volume = Float(monitorVolume)
         }
     }
 
@@ -353,6 +568,7 @@ final class PinkVoiceModel: ObservableObject {
     @Published var noiseReductionLevel: Double = 0 {
         didSet {
             engine.monitor.noiseReductionLevel = noiseReductionLevel
+            engine.replay.noiseReductionLevel = noiseReductionLevel
         }
     }
 
@@ -365,6 +581,7 @@ final class PinkVoiceModel: ObservableObject {
     @Published var voiceEnhanceLevel: Double = 0.5 {
         didSet {
             engine.monitor.voiceEnhanceLevel = voiceEnhanceLevel
+            engine.replay.voiceEnhanceLevel = voiceEnhanceLevel
         }
     }
 
@@ -374,6 +591,21 @@ final class PinkVoiceModel: ObservableObject {
     @discardableResult
     func startReplay() -> Bool {
         guard state.isRunning else { return false }
+
+        #if DEBUG
+        // —— 诊断：回放为什么小 ——
+        //
+        // 三个可能的层级，一次全打出来：
+        // 1. 系统音量（`playAndRecord` 走的是**通话音量**，和媒体音量是分开的）；
+        // 2. 播放器音量（滑块的映射）；
+        // 3. 录音本身的电平（干声可能只有 -45 dBFS）。
+        let session = AVAudioSession.sharedInstance()
+        NSLog("[PVPerf] replay vol sys=%.2f player=%.2f route=%@",
+              session.outputVolume,
+              engine.replay.volume,
+              AudioSession.describeRoute())
+        #endif
+
         let started = engine.replay.start(seconds: windowSeconds)
         isReplaying = started
         return started
@@ -385,21 +617,118 @@ final class PinkVoiceModel: ObservableObject {
         isReplaying = false
     }
 
+    /// 路由变化后，把采集**整个重启**一遍（防抖 0.3 秒）。
+    ///
+    /// ## 为什么必须重启
+    ///
+    /// 连蓝牙 / 插拔耳机时，系统会把音频引擎废掉 ——
+    /// input tap 不再回调，界面看起来就是「卡住了」
+    /// （曲线和读数冻在最后一帧，真机实测 `dataArrival=0.0Hz`）。
+    ///
+    /// 而且格式可能变了（蓝牙 HFP 是 24 kHz），
+    /// 旧引擎还缓存着 48 kHz 的格式，直接重装 tap 会闪退
+    /// （`Failed to create tap due to format mismatch`）——
+    /// 所以走 `engine.rebuildEngine()` + `engine.start()` 这条完整路径。
+    ///
+    /// 防抖 0.3 秒：一次路由切换会连着来好几条通知，
+    /// 每条都重启的话会把引擎反复拆装。
+    private func scheduleCaptureRestart() {
+        routeRestartWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.restartCapture()
+        }
+        routeRestartWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
+    }
+
+    private func restartCapture() {
+        guard state.isRunning, !isRestartingCapture else { return }
+        isRestartingCapture = true
+        NSLog("[PVPerf] restart capture (route settled)")
+
+        // ## 为什么整段搬到后台队列
+        //
+        // 这一串 `AVAudioEngine` 操作原先在主线程上做，实测有两个问题：
+        //
+        // 1. **慢**：`deactivate` + `configure` 就 700 ms（已去掉）；
+        // 2. **会死等**：路由刚变时渲染线程不响应，
+        //    `engine.stop()` / `removeTap` 这类「同步等渲染线程」的调用
+        //    能把主线程永久卡住（真机实测：监听中戴 AirPods 直接冻住，
+        //    连日志都不再输出）。
+        //
+        // 放到后台串行队列之后：界面主线程**一秒都不会冻**，
+        // 引擎那边就算卡住也只是这次切换失败，用户点一下停止再开始即可。
+        let engine = self.engine
+        let analyzer = self.analyzer
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        audioRestartQueue.async { [weak self] in
+            engine.stop()
+            engine.rebuildEngine()
+            analyzer.reset()
+            var failure: String?
+            do {
+                try engine.start()
+            } catch {
+                failure = error.localizedDescription
+            }
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+            Task { @MainActor in
+                guard let self else { return }
+                self.isRestartingCapture = false
+                if let failure {
+                    NSLog("[PVPerf] restart capture failed in %.0f ms: %@", ms, failure)
+                    self.state = .failed(failure)
+                } else {
+                    NSLog("[PVPerf] restart capture done in %.0f ms", ms)
+                    self.output = self.engine.outputKind
+                    self.pushMonitorSettings()
+                    self.applyMonitoring()
+                    self.state = .running
+                }
+            }
+        }
+    }
+
+    /// 把设置推给播放器（重建引擎后要重新推一遍 —— 新实例没有这些值）。
+    private func pushMonitorSettings() {
+        engine.monitor.volume = Float(monitorVolume)
+        engine.replay.volume = Float(monitorVolume)
+        engine.monitor.noiseReductionLevel = noiseReductionLevel
+        engine.replay.noiseReductionLevel = noiseReductionLevel
+        engine.monitor.voiceEnhanceLevel = voiceEnhanceLevel
+        engine.replay.voiceEnhanceLevel = voiceEnhanceLevel
+    }
+
     /// 把「有没有耳机」这个事实落实到返听开关上。
     private func applyMonitoring() {
         let want = monitoringEnabled && canMonitor
+        NSLog("[PVPerf] applyMonitoring want=%@", want ? "Y" : "N")
         engine.monitoringEnabled = want
         if want {
+            NSLog("[PVPerf] monitor.start begin")
             engine.monitor.start()
+            NSLog("[PVPerf] monitor.start done")
         } else {
+            NSLog("[PVPerf] monitor.stop begin")
             engine.monitor.stop()
+            NSLog("[PVPerf] monitor.stop done")
         }
     }
 
     // MARK: 内部
 
     /// 采集回调（在音频线程上）。
-    private nonisolated func handleSamples(_ samples: [Float], count: Int, timeNs: Int64) {
+    ///
+    /// - Parameters:
+    ///   - offset: 有效样本在 `samples` 里的起始下标
+    ///     （硬件给的块比分析需要的大，会被切成小块分次送来）
+    ///   - count: 有效样本数
+    private nonisolated func handleSamples(
+        _ samples: [Float],
+        offset: Int,
+        count: Int,
+        timeNs: Int64
+    ) {
         // **回放优先**：回放期间分析要看「正在播的那一段」，
         // 不是麦克风里的实时声音 —— 否则耳朵在听回放、眼睛看的是实时信号，
         // 两边对不上，回放就没有对比的意义了。
@@ -407,15 +736,21 @@ final class PinkVoiceModel: ObservableObject {
         // （Android 版特意做过这件事，见 `VoiceEngine` 的回放支路。）
         let replaySamples = engine.replay.takeReplaySamples()
         let feed: [Float]
+        let feedOffset: Int
         let feedCount: Int
+        let isReplay: Bool
         if let replaySamples, replaySamples.count > 0 {
             feed = replaySamples.samples
+            feedOffset = 0
             feedCount = replaySamples.count
+            isReplay = true
         } else {
             // 共享核心的分析是**同步**的，必须在音频线程上做完
             // —— 放到别处会积压，延迟就上去了。
             feed = samples
+            feedOffset = offset
             feedCount = count
+            isReplay = false
         }
 
         // 灌给共享核心。
@@ -425,9 +760,52 @@ final class PinkVoiceModel: ObservableObject {
         // 数组复用，不每次分配。
         let kotlinArray = analyzerInput.buffer(count: feedCount)
         for i in 0..<feedCount {
-            kotlinArray.set(index: Int32(i), value: feed[i])
+            kotlinArray.set(index: Int32(i), value: feed[feedOffset + i])
         }
-        analyzerBridge.submit(samples: kotlinArray, count: Int32(feedCount), timeNs: timeNs)
+
+        // **减去分析支路的固有延迟**（≈48.7 ms）。
+        //
+        // 分析不是即时的：一块采集数据进来，
+        // 要先过 FIR 抽取，再等 YIN 攒够一个窗口才出结果 ——
+        // 这段时间里**声音已经过去了这么多**。
+        //
+        // 落库时不减的话，曲线上的时间戳就比真实声音晚 48.7 ms：
+        // 唱的时候「嘴张开」和「曲线动起来」对不上，
+        // 唱得越准越觉得慢半拍。
+        //
+        // Android 一直减（`VoiceEngine.captureLoop`：
+        // `analysedFrame = totalRead - analysisDelayInputSamples`），
+        // iOS 之前**没减** —— 真机上「滞后感」的来源。
+        //
+        // 只对**实时**支路减：回放支路的时间戳是另一套
+        // （回放的对齐问题单独处理，见 `AudioEngine` 的回放说明）。
+        let delayNs: Int64 = isReplay
+            ? 0
+            : Int64(analyzerBridge.analysisDelayInputSamples) * 1_000_000_000
+                / Int64(AudioSession.sampleRate)
+
+        #if DEBUG
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        #endif
+        analyzerBridge.submit(
+            samples: kotlinArray,
+            count: Int32(feedCount),
+            timeNs: timeNs - delayNs
+        )
+        #if DEBUG
+        // —— 诊断：音频线程上的分析耗时 ——
+        // 每块（21 ms）要在这上面花多久。超过 ~8 ms 就得考虑
+        // 把分析搬到独立线程（`AudioEngine.analysisChunkFrames`）。
+        let elapsed = DispatchTime.now().uptimeNanoseconds - t0
+        audioDiag.totalNanos += Int64(elapsed)
+        audioDiag.count += 1
+        if audioDiag.count % 50 == 0, audioDiag.totalNanos > 0 {
+            NSLog("[PVPerf] analyze avg=%.2f ms (blocks=1k, per 1024 frames)",
+                  Double(audioDiag.totalNanos) / 1e6 / Double(audioDiag.count))
+            audioDiag.totalNanos = 0
+            audioDiag.count = 0
+        }
+        #endif
 
         // **不在这里刷新界面。**
         //
@@ -455,14 +833,48 @@ final class PinkVoiceModel: ObservableObject {
     /// 见 `AnalyzerInputBuffer`。
     private let analyzerInput = AnalyzerInputBuffer()
 
+    /// 音频线程上的诊断计数（只在音频线程碰）。
+    private let audioDiag = AudioThreadDiag()
+
     /// 共享核心的引用（给音频线程用）。
     private nonisolated var analyzerBridge: PitchAnalyzerBridge { analyzer }
 
     /// 刷新界面读数。
     private func refreshReadouts() {
-        currentHz = analyzer.currentHz()
-        currentNote = analyzer.currentNoteName()
-        currentCents = analyzer.currentCents()
+        #if DEBUG
+        let mainT0 = DispatchTime.now().uptimeNanoseconds
+        #endif
+
+        #if DEBUG
+        // —— 诊断：界面刷新率 vs **数据到达**率 ——
+        //
+        // 注意：这测的是「数据多久来一批」，**不是**显示的卡顿。
+        // iOS 内置麦每次给 4800 帧（100 ms），所以数据到达率天然只有 ~10 Hz；
+        // 界面是 30 Hz —— 两者的差由「曲线按墙钟滚动」来吸收。
+        diagRefresh += 1
+        let latestNow = analyzer.latestTimeNs()
+        if latestNow != diagLastLatest {
+            diagData += 1
+            diagLastLatest = latestNow
+        }
+        if diagRefresh % 30 == 0 {
+            NSLog("[PVPerf] refresh=%.1fHz dataArrival=%.1fHz (iOS 内置麦每 100 ms 一批)",
+                  Double(diagRefresh), Double(diagData))
+            diagRefresh = 0
+            diagData = 0
+        }
+        #endif
+
+        // **读数一律按「有声」门控**（clarity ≥ 0.3），和曲线、统计同一个判据。
+        //
+        // 之前 iOS 只看 `hz > 0`：YIN 的松弛路径会给出 hz>0、clarity≈0.2 的
+        // 噪声帧，于是读数卡显示一个具体音名，而曲线在同一时刻是断的 ——
+        // 同一屏幕上自相矛盾。Android 那边一直是这么门控的
+        // （`VoiceScreen.kt`: `s.hz <= 0f || s.clarity < 0.3f` → 归零）。
+        let voiced = analyzer.currentIsVoiced()
+        currentHz = voiced ? analyzer.currentHz() : 0
+        currentNote = voiced ? analyzer.currentNoteName() : ""
+        currentCents = voiced ? analyzer.currentCents() : 0
         averageHz = analyzer.averageHz()
         medianHz = analyzer.medianHz()
         p5Hz = analyzer.p5Hz()
@@ -477,6 +889,19 @@ final class PinkVoiceModel: ObservableObject {
         // 环形缓冲里只要有数据就够回放（哪怕只有 0.1 秒）。
         canReplay = engine.replay.core.recordedBytes() > 0
 
+        // 回放状态要**跟着引擎走**。
+        //
+        // ## 为什么不能只靠 start/stop 改
+        //
+        // 回放会**自己播完**（数据读完就没了）——
+        // 那时候没人调 `stopReplay()`，
+        // 界面就会一直显示「■ 停止」，看着像卡住了。
+        //
+        // 所以这里 30 Hz 对一次账：引擎说放完了，界面就跟着改。
+        if isReplaying != engine.replay.isReplayingNow {
+            isReplaying = engine.replay.isReplayingNow
+        }
+
         // 偏差指针：夹到 ±50（量程之外没有意义）。
         displayCents = max(-50, min(50, currentCents))
 
@@ -489,19 +914,102 @@ final class PinkVoiceModel: ObservableObject {
             level = 0
         }
 
-        refreshCurve()
+        // 曲线数据**每 3 次刷新重建一次**（≈10 Hz）。
+        //
+        // 数据本身每 102 ms 才来一批（iOS 内置麦的缓冲是 4800 帧），
+        // 30 Hz 重建纯属浪费 —— 曲线视图按 vsync 重绘，
+        // 滚动的匀速由**帧的时刻**决定，不由数据到达决定。
+        curveTick += 1
+        if curveTick % 3 == 0 {
+            refreshCurve()
+        }
+
+        #if DEBUG
+        // —— 诊断：当前读数（每 10 次刷新打一行，约 3 次/秒）——
+        if diagRefresh % 10 == 0 {
+            NSLog("[PVPerf] pitch hz=%.1f note=%@ cents=%.0f rms=%.4f",
+                  currentHz, currentNote, currentCents, analyzer.currentRms())
+        }
+
+        // —— 诊断：主线程上一次刷新花了多久 ——
+        //
+        // 30 Hz 刷新的话，每次的预算只有 33 ms；
+        // 这里超过 8 ms 就说明主线程被这些读数拖住了，
+        // 曲线的帧就会被挤掉（`curveFPS` 掉下来）。
+        let mainElapsed = DispatchTime.now().uptimeNanoseconds - mainT0
+        diagMainNanos += Int64(mainElapsed)
+        diagMainCount += 1
+        if diagMainCount % 30 == 0 {
+            NSLog("[PVPerf] mainRefresh avg=%.2f ms",
+                  Double(diagMainNanos) / 1e6 / Double(diagMainCount))
+            diagMainNanos = 0
+            diagMainCount = 0
+        }
+        #endif
     }
 
     /// 刷新曲线数据。
+    ///
+    /// ## 多久刷一次
+    ///
+    /// 数据本身每 102 ms 才来一批（iOS 内置麦的缓冲是 4800 帧），
+    /// 所以**没必要 30 Hz 重建一遍数组** ——
+    /// 10 Hz 重建（= 数据到达的节奏）就够，
+    /// 曲线视图自己会按 vsync 重绘（`TimelineView`），
+    /// 滚动的匀速由**帧的时刻**决定，不由数据的到达决定。
     private func refreshCurve() {
         var points: [CurvePoint] = []
-        points.reserveCapacity(240)
-        let endNs = analyzer.latestTimeNs()
+        // 容量照实际要装的点数来（= 帧率 × 窗口秒数 + 余量），
+        // 不然每次刷新都要 realloc + 拷贝一遍。
+        points.reserveCapacity(Int(analyzer.curvePoints))
+
         analyzer.readCurve(
-            listener: CurvePointCollector(endNs: endNs, into: &points)
+            listener: CurvePointCollector(into: &points)
         )
         curvePoints = points
+
+        #if DEBUG
+        // —— 诊断：曲线的实际时间跨度 ——
+        if diagRefresh % 10 == 0, let first = points.first, let last = points.last {
+            let now = AudioEngine.nowNs()
+            NSLog("[PVPerf] curve n=%d ago=%.3f..%.3f s",
+                  points.count,
+                  Double(now - first.timeNs) / 1e9,
+                  Double(now - last.timeNs) / 1e9)
+        }
+        #endif
     }
+
+    /// 路由变化后的重启任务（防抖用）。
+    private var routeRestartWorkItem: DispatchWorkItem?
+
+    /// 路由切换后重建采集的**串行后台队列**。
+    ///
+    /// 放后台是为了**不让主线程死等**（见 `restartCapture` 的说明）。
+    private let audioRestartQueue = DispatchQueue(
+        label: "pinkvoice.audio-restart",
+        qos: .userInitiated
+    )
+
+    /// 正在重启采集。
+    ///
+    /// 重启过程中会 `setActive` / `engine.start()`，这些**自己就会发路由通知** ——
+    /// 不挡住的话就是「重启 → 通知 → 重启」的死循环。
+    private var isRestartingCapture = false
+
+    /// 曲线重建的节流计数（每 3 次刷新重建一次 ≈ 10 Hz）。
+    ///
+    /// 名字里没有 `diag` —— 这是**功能**，不是诊断：
+    /// 数据每 102 ms 才来一批，30 Hz 重建数组是纯浪费。
+    private var curveTick = 0
+
+    #if DEBUG
+    private var diagRefresh = 0
+    private var diagData = 0
+    private var diagLastLatest: Int64 = -1
+    private var diagMainNanos: Int64 = 0
+    private var diagMainCount = 0
+    #endif
 
     /// 刷新定时器（界面读数 30 Hz 刷新一次就够，不用每帧刷）。
     private var refreshTimer: Timer?
@@ -511,7 +1019,15 @@ final class PinkVoiceModel: ObservableObject {
     private func startRefreshTimer() {
         stopRefreshTimer()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            // 定时器挂在 `RunLoop.main` 上，回调**就在主线程**，
+            // 所以可以直接进主 actor ——
+            // 不用再 `Task { @MainActor in }` 绕一圈。
+            //
+            // 那个 Task 跳转不是免费的：它要排一次主 actor 队列，
+            // 忙的时候能多出几毫秒的抖动 ——
+            // 曲线的 x 轴是按「刷新时刻」算的，
+            // 抖动就变成了曲线每帧抖一点。
+            MainActor.assumeIsolated {
                 guard let self, self.state.isRunning else { return }
                 // 读数 + 曲线都在这儿刷。30 Hz 足够 ——
                 // 人眼分辨不出更快的刷新，而曲线上一次才 15 ms 的位移。

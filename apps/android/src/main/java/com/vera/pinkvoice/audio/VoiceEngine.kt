@@ -10,6 +10,7 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Process
 import android.util.Log
 import java.io.File
@@ -2214,14 +2215,36 @@ object AudioOutputInfo {
         // getDevices(GET_DEVICES_OUTPUTS) 返回的是系统当前的输出设备集合：
         // 蓝牙耳机连上且接管音频时会出现，拔掉后就没了（已真机验证）。
         // 配对但没连上的耳机不会出现在这个列表里。
-        val preferred = devices.firstOrNull {
-            it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET
-        } ?: devices.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-        ?: return Device(Kind.OTHER, "未知设备")
+        // ## 名单要全，而且要跟 iOS 的口径对齐
+        //
+        // 之前只认 A2DP / SCO / 有线 / USB _HEADSET_ 这五种。
+        // **BLE 耳机（`TYPE_BLE_HEADSET`，API 31+）和助听器
+        // （`TYPE_HEARING_AID`）不在名单里** ——
+        // 于是它们会一路走到 `TYPE_BUILTIN_SPEAKER` 分支，
+        // 被判成「仅监测」，用户戴着头戴式耳机却听不到返听。
+        //
+        // iOS 那边 `OutputKind` 把 `.bluetoothLE` 算进蓝牙，
+        // 所以同一个耳机在 iOS 能返听、在 Android 不能 —— 不应该。
+        val headsetTypes = buildSet {
+            add(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+            add(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+            add(android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET)
+            add(android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+            add(android.media.AudioDeviceInfo.TYPE_USB_HEADSET)
+            add(android.media.AudioDeviceInfo.TYPE_USB_DEVICE)
+            add(android.media.AudioDeviceInfo.TYPE_LINE_ANALOG)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                add(android.media.AudioDeviceInfo.TYPE_HEARING_AID)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(android.media.AudioDeviceInfo.TYPE_BLE_HEADSET)
+                add(android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER)
+            }
+        }
+
+        val preferred = devices.firstOrNull { it.type in headsetTypes }
+            ?: devices.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            ?: return Device(Kind.OTHER, "未知设备")
 
         val kind = when (preferred.type) {
             android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
@@ -2229,10 +2252,13 @@ object AudioOutputInfo {
 
             android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
             android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> Kind.WIRED
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+            android.media.AudioDeviceInfo.TYPE_LINE_ANALOG -> Kind.WIRED
 
             android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> Kind.SPEAKER
-            else -> Kind.OTHER
+
+            else -> if (preferred.type in headsetTypes) Kind.BLUETOOTH else Kind.OTHER
         }
         return Device(kind, preferred.productName?.toString() ?: "未知设备")
     }

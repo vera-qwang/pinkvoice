@@ -44,11 +44,23 @@ final class MonitorPlayer {
 
     /// 池子的大小。
     ///
-    /// 4 块 × 20 ms = 80 ms 的缓冲 ——
+    /// 6 块 × 170 ms = 1 秒的缓冲 ——
     /// 够稳（调度抖动不会断流），又不至于延迟太大。
-    private let poolSize = 4
+    private let poolSize = 6
 
     /// 每块的帧数。
+    ///
+    /// ## 为什么是 8192（0.17 秒）
+    ///
+    /// **必须装得下一整块采集数据**。
+    ///
+    /// 实测（模拟器）：输入 tap 给的是 **4800 帧**一块 ——
+    /// 比按 43 ms 算出来的 2064 帧大得多，
+    /// 于是每块都有一大半被丢掉（57%！），返听就是碎的。
+    ///
+    /// （真机上是 2048 帧一块，所以真机没这个问题 ——
+    ///  但 tap 的块大小只是**建议**，不保证被遵守，
+    ///  所以缓冲要按「比可能的最大块还大」来配。）
     private let framesPerBuffer: AVAudioFrameCount
 
     /// 缓冲格式。
@@ -60,15 +72,29 @@ final class MonitorPlayer {
     /// 有没有在返听。
     private(set) var isRunning = false
 
+    /// 累计排给播放器的缓冲数 —— **给测试用**。
+    ///
+    /// 返听不出声的时候，这个数不涨 ——
+    /// 是「池子空了 / 块被丢了」的第一手证据。
+    /// （`ReplayPlayer.core` 也是这么给测试留的。）
+    private(set) var scheduledCount = 0
+
     /// 初始化。
     init(engine: AVAudioEngine) {
         self.engine = engine
-        // 一块的容量要和**采集 tap 的块大小**对齐（2048 帧）。
+        // 一块的容量要**装得下一整块采集数据**。
         //
         // 之前是 20 ms = 960 帧，而 tap 一次给 2048 帧 ——
         // `write` 里 `min(count, frameCapacity)` 就把后面 1088 帧丢了，
         // 返听听起来是断续的（等于只播了一半）。
-        self.framesPerBuffer = AVAudioFrameCount(AudioSession.sampleRate * 0.043)
+        //
+        // 后来按 43 ms = 2064 帧配上了，**真机**（tap 给 2048 帧）没问题，
+        // 但**模拟器**的 tap 给的是 4800 帧 —— 还是装不下，
+        // 于是又丢 57%。
+        //
+        // tap 的块大小只是**建议**，不保证被遵守 ——
+        // 所以这里按「比可能的最大块还大」来配（0.17 秒 = 8192 帧）。
+        self.framesPerBuffer = AVAudioFrameCount(AudioSession.sampleRate * 0.17)
         self.format = AVAudioFormat(
             standardFormatWithSampleRate: AudioSession.sampleRate,
             channels: 1
@@ -81,13 +107,20 @@ final class MonitorPlayer {
     /// 开始返听。
     func start() {
         guard !isRunning else { return }
-        lock.lock()
-        pool.removeAll()
-        inFlight = 0
-        lock.unlock()
-
+        // **池子必须是有货的**。
+        //
+        // 空池子 = `write` 里「池空 = 丢」那条路把**每一块**都丢掉 ——
+        // 表现是「曲线在动，耳机里一点声音都没有」。
+        //
+        // （以前这里是 `pool.removeAll()`，把 `prepare()` 刚填好的缓冲全扔了 ——
+        //  池子从此永远是空的。这条路 iOS 上从来没被真机验证过，
+        //  所以一直没被发现。）
+        NSLog("[PVPerf] monitor: refill begin")
+        refillPool()
+        NSLog("[PVPerf] monitor: refill done, play begin")
         player.play()
         isRunning = true
+        NSLog("[PVPerf] monitor: play done")
     }
 
     /// 停止返听。
@@ -95,10 +128,30 @@ final class MonitorPlayer {
         guard isRunning else { return }
         player.stop()
         lock.lock()
-        pool.removeAll()
         inFlight = 0
         lock.unlock()
+        // **不清池子** —— 缓冲留着下次 `start()` 接着用
+        // （`player.stop()` 会丢掉还在排队的那些，它们的完成回调未必会来，
+        //  所以缺口由 `refillPool()` 补）。
         isRunning = false
+    }
+
+    /// 把池子补满（不足 [poolSize] 块就补）。
+    ///
+    /// 池子是「还没被播放的缓冲」——
+    /// 空的池子会让 `write` 丢掉每一块数据（见 `start()` 的说明）。
+    private func refillPool() {
+        lock.lock()
+        inFlight = 0
+        while pool.count < poolSize {
+            guard let buffer = AVAudioPCMBuffer(
+                pcmFormat: format,
+                frameCapacity: framesPerBuffer
+            ) else { break }
+            buffer.frameLength = 0
+            pool.append(buffer)
+        }
+        lock.unlock()
     }
 
     /// 静音（AI 说话时打开）。
@@ -204,6 +257,7 @@ final class MonitorPlayer {
                 return
             }
             inFlight += 1
+            scheduledCount += 1
             lock.unlock()
 
             guard let channelData = buffer.floatChannelData else { return }
@@ -281,17 +335,6 @@ final class MonitorPlayer {
     /// 必须在 `engine.start()` **之前**调用 ——
     /// 引擎一起就可能有数据要写，池子是空的就得丢第一块。
     func prepare() {
-        lock.lock()
-        pool.removeAll()
-        inFlight = 0
-        for _ in 0..<poolSize {
-            guard let buffer = AVAudioPCMBuffer(
-                pcmFormat: format,
-                frameCapacity: framesPerBuffer
-            ) else { continue }
-            buffer.frameLength = 0
-            pool.append(buffer)
-        }
-        lock.unlock()
+        refillPool()
     }
 }

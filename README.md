@@ -155,6 +155,34 @@ xcodebuild build \
 
 （iOS 版没有 AI 对话，所以没有需要填 Key 的步骤。）
 
+**真机调试**（用实体 iPhone，不是模拟器）：
+
+```bash
+./scripts/run-on-device.sh    # 构建 → 签名安装 → 带日志启动
+```
+
+首次使用需要：数据线连上手机并「信任此电脑」、开「开发者模式」、
+Xcode 里登录 Apple ID（注册设备和生成描述文件 Xcode 会自动做）。
+完整步骤和常见报错见 [`docs/ios-device-debug.md`](docs/ios-device-debug.md)。
+
+### 发到 TestFlight
+
+完整流程见 [`docs/app-store.md`](docs/app-store.md)（含 App Store Connect 要填什么、
+常见报错怎么解）。三步：
+
+```bash
+# 一次性：Xcode → Settings → Accounts 登录 Apple ID
+#          Developer 门户注册 App ID com.vera.pinkvoice
+#          App Store Connect 建 App 记录 + 加内部测试员
+# 之后每次发版一条命令（build 号自动 +1）：
+./scripts/release-testflight.sh --team XXXXXXXXXX \
+    --api-key-id ABC1234567 \
+    --api-issuer 69a6de70-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
+    --api-key-file ~/Downloads/AuthKey_ABC1234567.p8
+```
+
+> 团队 ID 不是机密，可以直接写进 `apps/ios/project.yml` 的 `DEVELOPMENT_TEAM`。
+
 ## 使用指南
 
 **1. 戴耳机。** 没接耳机时 App 会自动关闭返听、只做音高监测（顶部显示「仅监测」）。
@@ -395,7 +423,11 @@ iOS 版用**原生 SwiftUI** 写 UI，但**分析核心与 Android 共用同一�
    症状是「偶尔偏高半个档位」，看着像算法问题；
 2. **没接耳机就不返听** —— 扬声器返听会啸叫，而且分析到的也是被延迟污染的声音；
 3. **延迟对齐是估计值** —— iOS 没有 `AudioTimestamp` 的等价物，
-   界面上的「对齐 X ms」不能写成 Android 那个精确数字。
+   界面上的「对齐 X ms」不能写成 Android 那个精确数字；
+4. **采集速率由音频路由决定** —— 插上 AirPods 走蓝牙 HFP 链路时，
+   iOS 给的是 24 kHz（不是 48 kHz）。采集层有一层转换，
+   统一成 48 kHz 再分析，所以读数和 Android 对得上。
+   （早先的版本是「不是 48 kHz 就不让开」—— 插上 AirPods 整个 App 就用不了。）
 
 隐私边界（见 [`docs/privacy.md`](docs/privacy.md)）：iOS 版**不联网** ——
 没有 AI 对话，也没有任何网络代码，`otool -L` 里看不到 CFNetwork。

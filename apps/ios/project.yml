@@ -11,8 +11,8 @@ settings:
     SWIFT_VERSION: "5.9"
     # 版本号默认值。CI 会用 tag 和 run number 覆盖 ——
     # 每次上传的 build 号必须不同，否则 App Store Connect 拒收。
-    MARKETING_VERSION: "0.2.1"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.2"
+    CURRENT_PROJECT_VERSION: "10"
     # ---- 共享核心的 framework（两个 target 都要）----
     #
     # 放在**项目级**而不是 PinkVoice target 级 ——
@@ -48,10 +48,57 @@ settings:
     #
     # 如果哪天确认默认路径已经正常，这行可以删掉。
     OTHER_SWIFT_FLAGS: "$(inherited) -plugin-path $(DEVELOPER_DIR)/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins"
-    # 中文界面：Info.plist 里的文案要按中文本地化
-    DEVELOPMENT_TEAM: ""
+    # 开发者团队 ID（10 位）。
+    #
+    # **团队 ID 不是机密** —— 它就印在证书、描述文件和 App Store Connect
+    # 的 URL 里，所以可以直接写进仓库。
+    #
+    # 查它：Developer 门户 → Membership → Team ID，
+    # 或者钥匙串里证书的名字 —— 括号里那 10 位就是：
+    #     security find-identity -v -p codesigning
+    #
+    # ==================== 注意 ====================
+    # 这个账号下**有两个团队 ID**，别选错：
+    #
+    #   M3P7T66TGK —— 旧的/免费的团队，只有 Apple Development 证书。
+    #                  用它签名只能走开发签名 → Xcode 会去要「设备列表」→
+    #                  没注册设备就报 "Your team has no devices from which
+    #                  to generate a provisioning profile"。
+    #
+    #   BVCK897FW3 —— 付费的 Apple Developer Program 团队，
+    #                  有 Apple Distribution 证书，能上架、能传 TestFlight。
+    #
+    # 留空的后果：Xcode 打开工程会报「Signing for PinkVoice requires a
+    # development team」，归档也会失败（CI 里报的是
+    # 「exportArchive No Team Found in Archive」）。
+    #
+    # 临时用别的团队也来得及：命令行传
+    # `DEVELOPMENT_TEAM=XXXXXXXXXX` 就能覆盖这里的值
+    # （scripts/release-testflight.sh --team 就是这么干的）。
+    DEVELOPMENT_TEAM: "BVCK897FW3"
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+    # ---- Xcode 每次打开工程都弹的「Update Project Settings」----
+    #
+    # 那个窗问要不要开这两个。写在这里是为了让值和 Xcode 的推荐值一致，
+    # 弹窗就不出现了 —— 因为 pbxproj 是生成的、在 .gitignore 里，
+    # 在 Xcode 界面里改的话下次 `xcodegen generate` 就没了。
+    #
+    # 开着本身也**不会白开**：
+    #
+    # - Generated Asset Symbol Extensions：给资源目录里的颜色/图片生成
+    #   Swift 符号（`Color.launchBackground` 那种）。
+    #   这个 App 用不上：配色全在代码里（UI/Palette.swift 的 `Color(hex:)`），
+    #   资源目录里只有 AppIcon 和 LaunchBackground —— 后者只被 Info.plist 的
+    #   UILaunchScreen 按**名字**引用，不走代码，生成出来的符号没人用。
+    #
+    # - String Catalog Symbol Generation：给 String Catalog（.xcstrings）
+    #   生成符号。这个项目**没有** .xcstrings 文件，没有东西可生成。
+    #
+    # 两个都是纯生成、不改变运行时行为。
+    ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOL_EXTENSIONS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
 
 targets:
   PinkVoice:
@@ -106,6 +153,21 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: PinkVoiceTests
+      # 平台胶水**也编进测试 target** ——
+      # 这样测试能直接测「同一份源码」，不用 @testable import 整个 App
+      # （App target 里的类型默认是 internal，测试 target 看不到）。
+      #
+      # 编两遍不会漂：同一个文件、同一份逻辑，
+      # 只是分别属于 App 模块和测试模块。
+      - path: PinkVoice/Audio/CaptureConverter.swift
+      - path: PinkVoice/Audio/MonitorPlayer.swift
+      # MonitorPlayer / ReplayPlayer 都用它（人声处理链）——
+      # 少了这个文件测试 target 编译不过。
+      - path: PinkVoice/Audio/VoiceProcessingChain.swift
+      - path: PinkVoice/Audio/ReplayPlayer.swift
+      # MonitorPlayer / ReplayPlayer 依赖 AudioSession.sampleRate ——
+      # 它也是 iOS 专有的类型，测试 target 里要有一份。
+      - path: PinkVoice/Audio/AudioSession.swift
     dependencies:
       - target: PinkVoice
     settings:

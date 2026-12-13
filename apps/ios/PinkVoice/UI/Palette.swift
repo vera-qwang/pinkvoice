@@ -52,7 +52,16 @@ enum Palette {
 /// 深浅主题下的语义色。
 ///
 /// 字段与 Android 的 `VoicePalette` **一一对应**（`Theme.kt`）。
-struct VoicePalette {
+///
+/// ## 为什么是 `Equatable`
+///
+/// SwiftUI 的一个优化：**输入没变的子视图会被跳过**（不重新求值 body）。
+/// 曲线卡分成了静态层（色带 / 辅助线 / 音高刻度）和动态层（曲线本体），
+/// 静态层要**排文字**，最贵 —— 它 `Equatable` 之后，
+/// 曲线数据每 30 帧更新一次也不会带着文字重排一遍。
+///
+/// （`Color` 本身是 `Hashable` 的，所以这些字段可以逐个比较 ✓。）
+struct VoicePalette: Equatable {
     /// 男声参考区背景。
     let maleBand: Color
     /// 女声参考区背景。

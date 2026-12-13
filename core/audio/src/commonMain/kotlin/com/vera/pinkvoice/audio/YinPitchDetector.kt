@@ -84,6 +84,17 @@ class YinPitchDetector(
     /** 每秒输出帧数。 */
     val framesPerSecond: Int = sampleRate / hopSize
 
+    /**
+     * 相邻两帧的时间间隔（纳秒）。
+     *
+     * = `hopSize / sampleRate` = 256 / 16000 = **16 ms**。
+     *
+     * 上层给一帧一帧打时间戳时要用它 ——
+     * **不能**用「块时长 ÷ 本块帧数」：块是 21.3 ms、出 2 帧的话
+     * 那个算法会得出 10.7 ms，把两帧挤到一起去（时间轴呈锯齿）。
+     */
+    val frameStepNs: Long = hopSize.toLong() * 1_000_000_000L / sampleRate
+
     fun reset() {
         fill = 0
     }

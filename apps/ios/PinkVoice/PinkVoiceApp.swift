@@ -10,18 +10,52 @@ struct PinkVoiceApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(model: model)
-                .preferredColorScheme(preferredScheme)
+            // **顺序很重要**：观察器必须在 `preferredColorScheme` 的**外面**，
+            // 这样它读到的才是系统的配色（见 `SystemSchemeWatcher` 的说明）。
+            SystemSchemeWatcher(model: model) {
+                RootView(model: model)
+                    .preferredColorScheme(model.rootScheme)
+            }
         }
     }
+}
 
-    /// 按设置切深浅色（`nil` = 跟随系统）。
-    private var preferredScheme: ColorScheme? {
-        switch model.themeMode {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
-        }
+/// 把**系统配色变化**这件事报给模型。
+///
+/// ## 它是干什么的
+///
+/// 系统外观变了（用户改了系统设置、或者日落自动变深色），
+/// App 得跟着变 —— 靠的是 SwiftUI 环境里的 `colorScheme` 变化通知。
+///
+/// 这里的视图读了那个环境值，所以系统一变它就重画，
+/// 连带把变化报给模型（模型再通知设置面板）。
+///
+/// ## 为什么它必须在 `preferredColorScheme` 的外面
+///
+/// `preferredColorScheme` 会**覆盖**子树的配色方案，
+/// 而且这个覆盖会**污染整个 App 的环境**（实测：强制深色时，
+/// App 里连「系统是什么」都读不出来了 —— 见
+/// `PinkVoiceModel.currentSystemScheme` 的说明）。
+///
+/// 所以「跟随系统」时主界面**不施加覆盖**（`rootScheme` 返回 `nil`），
+/// 这样系统一变，这个观察器就收到通知。
+struct SystemSchemeWatcher<Content: View>: View {
+
+    /// 模型（用来把系统配色变化报进去）。
+    @ObservedObject var model: PinkVoiceModel
+
+    /// 要包裹的内容（App 主体）。
+    @ViewBuilder var content: () -> Content
+
+    /// 当前配色方案。
+    ///
+    /// 读了它，系统一变这个视图就重画。
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        content()
+            .onAppear { model.updateSystemScheme(scheme) }
+            .onChange(of: scheme) { model.updateSystemScheme($0) }
     }
 }
 
@@ -31,7 +65,33 @@ struct RootView: View {
     /// 模型。
     @ObservedObject var model: PinkVoiceModel
 
+    /// App 是不是在前台。
+    ///
+    /// ## 为什么需要它
+    ///
+    /// 麦克风权限**只在 init 里查过一次**。用户被拒 → 点「去系统设置」→
+    /// 打开权限 → 回到 App：`micPermission` 还是 `.denied`，
+    /// 于是永远停在这一页，只能杀进程重开。
+    ///
+    /// Android 那边一直有处理（`Lifecycle.Event.ON_RESUME` 重新判定），
+    /// iOS 之前没有 —— 这是个死路。
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
+        content
+            .onChange(of: scenePhase) { _, phase in
+                // 回前台：重新查权限（用户在设置里改过）、
+                // 并且如果这时候在「监听中」但权限已经没了，收掉引擎。
+                guard phase == .active else { return }
+                model.refreshPermission()
+                if model.micPermission != .granted, model.state.isRunning {
+                    model.stop()
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch model.micPermission {
         case .unknown:
             PermissionGate(

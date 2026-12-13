@@ -23,6 +23,15 @@ enum AudioSession {
     /// 48 kHz —— 和 Android 版一致。
     /// 采样率必须一致，否则 `FirDecimator` 的抽头数与截止频率就变了，
     /// 两端的读数会差。
+    ///
+    /// ## 这是「App 内部用的」采样率，不是「硬件给的」
+    ///
+    /// `setPreferredSampleRate(48000)` 只是**请求**——
+    /// 硬件给多少由音频路由决定：
+    /// 插上 AirPods 走蓝牙 HFP 链路时，输入会变成 **24 kHz**。
+    ///
+    /// 所以采集层有一层转换（见 `CaptureConverter`）：
+    /// 无论硬件给多少，往下游送的都是 48 kHz。
     static let sampleRate: Double = 48000
 
     /// 分析用的采样率（16 kHz）。
@@ -40,7 +49,20 @@ enum AudioSession {
     static func configure(allowBluetooth: Bool) throws {
         let session = AVAudioSession.sharedInstance()
 
-        var options: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP]
+        // **必须带 `.defaultToSpeaker`** —— 这是「回放没声音」的那个坑。
+        //
+        // `.playAndRecord` 的默认输出是**听筒**（receiver），不是扬声器。
+        // 实测（iPhone 15 Pro Max / iOS 26.6）不加这个选项时，监听期间的路由是
+        //   outputs=[Receiver/'接收器']
+        // 于是没戴耳机时：
+        //
+        // - 回放（`ReplayPlayer`）从听筒出声 —— 音量小到**像没声音**，
+        //   手机放桌上基本听不见（Android 那边是 `USAGE_MEDIA`，正常外放）；
+        // - 返听本来就不会开（`canMonitor == false`），所以不存在啸叫风险。
+        //
+        // 加了这个选项之后，没耳机时输出是 **Speaker**，
+        // 和 Android 的行为一致。
+        var options: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP, .defaultToSpeaker]
         if allowBluetooth {
             options.insert(.allowBluetooth)
         }
@@ -53,8 +75,24 @@ enum AudioSession {
         try session.setPreferredSampleRate(sampleRate)
         // 缓冲越小延迟越低，但太小会频繁丢样。
         // 20 ms 是个折中：够小，返听跟手；够大，蓝牙也能稳定跑。
-        try session.setPreferredIOBufferDuration(0.02)
+        //
+        // ## 真机实测（iPhone 15 Pro Max / iOS 26.6）
+        //
+        // 请求 20 ms → 系统给 4800 帧（100 ms）；
+        // 请求 10 ms → 还是 4800 帧（100 ms）。
+        // **内置麦的输入缓冲是系统定死的**，请求改不动。
+        //
+        // 后果：采集数据每 ~102 ms 一大块送到，
+        // 曲线更新的节奏被限制在 10 Hz（一顿一顿的根因）。
+        // 兜底在 `AudioEngine` 里：把大块切成 1024 帧的小块喂分析。
+        try session.setPreferredIOBufferDuration(0.005)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
+
+        #if DEBUG
+        NSLog("[AudioSession] ioBuffer=%.4fs inputLatency=%.4fs outputLatency=%.4fs sampleRate=%.0f route=%@",
+              session.ioBufferDuration, session.inputLatency,
+              session.outputLatency, session.sampleRate, describeRoute())
+        #endif
     }
 
     /// 停掉会话（停止监听时调用，释放麦克风）。
@@ -118,19 +156,58 @@ enum AudioSession {
 
     /// 当前的输出设备。
     static func currentOutput() -> OutputKind {
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let session = AVAudioSession.sharedInstance()
+        let outputs = session.currentRoute.outputs
         guard let port = outputs.first else { return .other }
+
+        #if DEBUG
+        // 真机排查用：端口类型不在已知列表里时，界面上只会显示「未知」，
+        // 看不出到底是「类型不认识」还是「路由是空的」。所以把原始值打出来。
+        print("[AudioSession] route \(describeRoute())")
+        #endif
 
         switch port.portType {
         case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
             return .bluetooth
         case .headphones, .usbAudio:
             return .wired
-        case .builtInSpeaker:
+        case .builtInSpeaker, .builtInReceiver:
+            // `.builtInReceiver` = **听筒**（`AVAudioSessionPortBuiltInReceiver`）。
+            //
+            // 真机上的坑：会话类别是 `.playAndRecord` 时，
+            // 系统把**输出**路由到听筒（不是扬声器）——
+            // 实测 iPhone 15 Pro Max 监听时路由是
+            //   outputs=[Receiver/'接收器'] inputs=[MicrophoneBuiltIn/'iPhone麦克风']
+            // 之前没把听筒列进已知类型，落到 `default` → `.other`
+            // → 界面右上角显示「未知」。
+            //
+            // 听筒和扬声器一样**不是耳机**，所以同样不能返听
+            // （扬声器/听筒返听都会啸叫）。
             return .speaker
         default:
             // AirPods 在 iOS 上会报 .bluetoothA2DP，Mac 上可能报 .headphones。
             return .other
         }
+    }
+
+    /// 当前的音频路由（人类可读）。
+    ///
+    /// 真机上「未知」标签的两种典型原因：
+    ///
+    /// 1. **路由是空的** —— 会话刚激活，路由还没解析出来，
+    ///    `currentRoute.outputs` 此刻是空数组；
+    /// 2. **端口类型不认识** —— 比如 iOS 26 上新的端口类型，
+    ///    `portType` 落在已知列表之外。
+    ///
+    /// 分不清这两种情况就只能靠猜，所以留一个能直接看的描述。
+    static func describeRoute() -> String {
+        let route = AVAudioSession.sharedInstance().currentRoute
+        let outs = route.outputs
+            .map { "\($0.portType.rawValue)/'\($0.portName)'" }
+            .joined(separator: ",")
+        let ins = route.inputs
+            .map { "\($0.portType.rawValue)/'\($0.portName)'" }
+            .joined(separator: ",")
+        return "outputs=[\(outs)] inputs=[\(ins)]"
     }
 }

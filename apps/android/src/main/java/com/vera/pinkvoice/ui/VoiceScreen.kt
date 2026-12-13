@@ -177,7 +177,10 @@ fun MonitorContent(
     // 限速到 UI_FRAME_INTERVAL_MS——本机屏幕是 120 Hz，withFrameNanos 会按
     // 120 Hz 唤醒，而读数是慢变量，30 fps 完全够用。
     var readout by remember { mutableStateOf(Readout()) }
-    LaunchedEffect(running) {
+    // **键里要带 `windowMs`**：否则监听中把「回放窗口」从 10 秒改成 30 秒时，
+    // 曲线用的是新窗口，而这里的平均音高/音域/响度还按旧窗口算 ——
+    // 注释里写着「曲线上的平均线和读数里的平均永远对得上」，实际对不上。
+    LaunchedEffect(running, windowMs) {
         if (!running) return@LaunchedEffect
         while (true) {
             delay(UI_FRAME_INTERVAL_MS)
@@ -231,13 +234,23 @@ fun MonitorContent(
     }
 
     // 运行时保持屏幕常亮
+    //
+    // ## `onDispose` 里必须也清掉
+    //
+    // 之前 `onDispose { }` 是空的：在 F0 开始监听 → 切到别的页面
+    // （`MonitorContent` 离开组合，effect 被 dispose）→ 在根页面按停止 ——
+    // 没有任何代码去 `clearFlags`，**屏幕永远常亮**，
+    // 直到切回 F0 或 Activity 重建。用户根本不会想到是这里漏的。
     DisposableEffect(running) {
+        val window = activity?.window
         if (running) {
-            activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
-            activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        onDispose { }
+        onDispose {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     Column(

@@ -64,6 +64,25 @@ class PitchPipeline(
     /** 16 kHz 分析域的数据（复用同一个缓冲，下次调用会覆盖）。 */
     private val analysisBuffer = FloatArray(analysisRate / 8)
 
+    companion object {
+        /**
+         * 一次能安全提交的**采集样本数**上限。
+         *
+         * = 分析缓冲容量 × 抽取比。
+         *
+         * 超过这个数，`decimate` 的产出缓冲就装不下，
+         * 多出来的分析样本会被**静默丢掉**（`FirDecimator` 里
+         * `if (outCount < out.size)` 直接不写），
+         * YIN 的窗口跨过缺口，那一段音高就是错的。
+         *
+         * 桥的输入缓冲按它来定，契约才闭合。
+         */
+        fun analysisCapacity(captureRate: Int, analysisRate: Int): Int {
+            val decimation = (captureRate / analysisRate).coerceAtLeast(1)
+            return (analysisRate / 8) * decimation
+        }
+    }
+
     /**
      * 每一块**分析域数据**（16 kHz）的回调。
      *
@@ -115,6 +134,15 @@ class PitchPipeline(
      */
     val framesPerSecond: Int get() = detector.framesPerSecond
 
+    /**
+     * 精确帧率（62.5）。
+     *
+     * [framesPerSecond] 是 `sampleRate / hopSize` 的 **Int 截断**（62），
+     * 用来画曲线算点数时，30 秒窗口会少算 7 个点（约 110 ms）。
+     * 这里用帧距反算，是精确值。
+     */
+    val framesPerSecondExact: Double get() = 1_000_000_000.0 / detector.frameStepNs
+
     /** 16 kHz 分析域的数据（[decimate] 之后有效）。 */
     val analysis: FloatArray get() = analysisBuffer
 
@@ -164,15 +192,62 @@ class PitchPipeline(
             lastRms = 0f
             return
         }
+
+        // 先收下这一块产出的所有帧，再统一打时间戳。
+        //
+        // ## 为什么要绕这一下
+        //
+        // 一块里通常产出 1~2 帧（iOS 一块 21.3 ms，YIN 帧距 16 ms）。
+        // 以前**整块共用一个 `timeNs`** —— 于是那 2 帧挤在**同一个横坐标**上，
+        // 画出来是一段**竖线**（曲线的「锯齿」就是这么来的）。
+        //
+        // 现在按「帧在块里的位置」把时间戳摊开：
+        // 最后一行对应块末尾（`timeNs`），往前每帧退 `块时长 ÷ 帧数`。
+        // 相邻帧因此总是**均匀分开**的，不会重叠。
+        var frames = 0
         detector.process(analysisBuffer, count) { hz, clarity, rms ->
             if (suspended) return@process
             lastHz = hz
             lastClarity = clarity
             lastRms = rms
             onFrame?.invoke(hz, clarity, rms)
-            history.add(timeNs, hz, clarity, rms)
+            if (frames < pendingHz.size) {
+                pendingHz[frames] = hz
+                pendingClarity[frames] = clarity
+                pendingRms[frames] = rms
+                frames++
+            }
+        }
+        if (frames == 0) return
+
+        // 帧距是**固定的**（YIN 的 hop = 16 ms），不是「块时长 ÷ 帧数」。
+        //
+        // 用块时长除帧数的话：一块 21.3 ms 出 2 帧 → 算出 10.7 ms，
+        // 两帧被挤近、下一块又拉开，时间轴呈 10.7/21.3 交替的锯齿。
+        val stepNs = detector.frameStepNs
+        for (k in 0 until frames) {
+            val frameNs = timeNs - (frames - 1 - k) * stepNs
+            history.add(frameNs, pendingHz[k], pendingClarity[k], pendingRms[k])
         }
     }
+
+    /// 一帧分析结果的暂存（复用的，避免每块分配）。
+    ///
+    /// ## 为什么是 32
+    ///
+    /// 一块能产出几帧 = 块长 ÷ 帧距（16 ms @16 kHz）：
+    ///
+    /// | 块长 | 帧数 |
+    /// |---|---|
+    /// | 1024 帧 @48k（21 ms，两端都是这个） | 1~2 |
+    /// | 4800 帧 @48k（iOS 硬件一次给的量，兜底） | ~6 |
+    /// | `inputCapacity` = 12000 @48k（上限） | ~15 |
+    ///
+    /// 32 够两倍余量。**如果哪天块再变大，这里溢出就等于丢帧** ——
+    /// 所以取大一点，别贴着算。
+    private val pendingHz = FloatArray(32)
+    private val pendingClarity = FloatArray(32)
+    private val pendingRms = FloatArray(32)
 
     /**
      * 处理一块采集数据（抽取 + 检测 + 写历史）。

@@ -25,22 +25,22 @@ import PinkVoiceCore
 /// 曲线点的收集器。
 final class CurvePointCollector: PitchAnalyzerBridgeCurveListener {
 
-    /// 窗口的右端（纳秒）—— 用来算「几秒前」。
-    let endNs: Int64
-
     /// 收集到哪儿。
     let into: UnsafeMutablePointer<[CurvePoint]>
 
-    init(endNs: Int64, into: UnsafeMutablePointer<[CurvePoint]>) {
-        self.endNs = endNs
+    init(into: UnsafeMutablePointer<[CurvePoint]>) {
         self.into = into
     }
 
     func onPoint(timeNs: Int64, hz: Double, clarity: Double, rms: Double) {
+        // 时间戳**原样保留**（绝对时刻）——
+        // 横坐标在绘制的那一刻按帧的时刻现算，
+        // 曲线才是匀速滚动的（见 `PitchCurveView`）。
         into.pointee.append(
             CurvePoint(
                 hz: hz,
-                secondsAgo: Double(endNs - timeNs) / 1_000_000_000.0
+                clarity: clarity,
+                timeNs: timeNs
             )
         )
     }

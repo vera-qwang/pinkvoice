@@ -87,3 +87,16 @@ public func XCTAssertNotNil(_ expression: Any?, _ message: String = "") {
 public func XCTFail(_ message: String = "") {
     fatalError("桩：只在类型检查时存在")
 }
+
+/// 解包断言（可选值不为 nil，否则测试失败）。
+///
+/// 签名照抄 XCTest：表达式是 **`@autoclosure`**（不抛的时候就不会算），
+/// 返回值是解包后的非可选值。
+public func XCTUnwrap<T>(
+    _ expression: @autoclosure () throws -> T?,
+    _ message: @autoclosure () -> String = "",
+    file: StaticString = #filePath,
+    line: UInt = #line
+) throws -> T {
+    fatalError("桩：只在类型检查时存在")
+}

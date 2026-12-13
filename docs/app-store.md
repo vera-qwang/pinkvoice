@@ -103,15 +103,235 @@ App 内不含任何广告、内购、账号系统或统计 SDK。
 
 ---
 
-## 怎么上传
+## 怎么上传到 TestFlight
 
-两条路，**推荐第一条**。
+Apple 那边要先做一次性的准备（只做一遍），之后每次发版都是一条命令。
 
-### A. GitHub Actions（推荐）
+### 一、Apple 侧的准备（一次性）
+
+#### 1. 注册 App ID
+
+Developer 门户 → Certificates, Identifiers & Profiles → Identifiers → ＋
+
+| 项 | 值 |
+|---|---|
+| Name | PinkVoice |
+| Bundle ID | Explicit → `com.vera.pinkvoice` |
+
+这个 App **不需要任何 Capability** —— 不联网、没有账号系统、不用 iCloud、
+不做后台音频。勾多了反而要填一堆表格。
+
+#### 2. 建 App Store Connect 条目
+
+App Store Connect → 我的 App → ＋ → 新 App
+
+| 项 | 值 |
+|---|---|
+| 名称 | PinkVoice |
+| 平台 | iOS |
+| 主要语言 | 简体中文 |
+| Bundle ID | `com.vera.pinkvoice` |
+| SKU | PINKVOICE |
+| 用户访问权限 | Full Access（没有内购，选 Full） |
+
+⚠️ **这一步必须在上传之前做完。** 没有 App 记录就上传，会被拒：
+`No suitable application record found` —— 传完了再补也行，但第一次传会白跑一趟。
+
+#### 3. 加内部测试员
+
+App Store Connect → 用户和访问 → 内部测试员 → ＋
+
+加自己的 Apple ID。内部测试员最多 100 人，必须在账号列表里**有角色**
+（App Manager / Developer / Marketing 任一即可，个人账号默认就有）。
+
+内部测试的构建**不需要 Beta 审核**，传上去处理完就能装。
+（外部分发才要过 Beta App Review。）
+
+#### 4. App Store Connect API 密钥（只有脚本上传要）
+
+App Store Connect → 用户和访问 → 集成 → App Store Connect API → 团队密钥 → ＋
+
+| 项 | 值 |
+|---|---|
+| 名称 | PinkVoice 上传 |
+| 角色 | Developer（够用；上传需要 App Manager 或 Developer） |
+| 允许访问的 App | 只勾 PinkVoice |
+
+下载 `AuthKey_XXXXXXXXXX.p8`。**这个文件只给一次**，页面关掉就再也下不到了。
+
+> 用 Xcode Organizer 上传的话，这一步可以跳过 —— Organizer 直接用 Apple ID 登录态，
+> 不需要 API 密钥。API 密钥是给脚本和 CI 用的。
+
+### 二、命令行发布（推荐，已验证可用）
+
+```bash
+./scripts/release-testflight.sh --team BVCK897FW3
+```
+
+脚本会依次做：生成工程 → 归档 → 导出 → **用 Xcode 的登录态上传**
+（`destination = upload`，所以**不需要 API 密钥**），并把 build 号自动 +1。
+
+只需要：Xcode 登录了 Apple ID、钥匙串里有 **Apple Distribution** 证书、
+门户里注册了 `com.vera.pinkvoice` 这个 App ID。
+
+#### 为什么归档那步要「不签名」
+
+这是 Xcode 15 之后最容易踩的坑，也是「上架前必须先注册设备」这个
+误解的来源。
+
+用 `xcodebuild archive` + 自动签名归档时，Xcode 判定这是**开发**用途，
+于是去建**开发用**描述文件 —— 那类描述文件必须绑定设备，于是：
+
+```
+error: Your team has no devices from which to generate a provisioning profile.
+error: No profiles for 'com.vera.pinkvoice' were found: Xcode couldn't find
+       any iOS App Development provisioning profiles matching 'com.vera.pinkvoice'.
+```
+
+手动把 `CODE_SIGN_IDENTITY` 改成 `Apple Distribution` 也不行，会撞上：
+
+```
+error: PinkVoice has conflicting provisioning settings. PinkVoice is
+       automatically signed for development, but a conflicting code signing
+       identity Apple Distribution has been manually specified.
+```
+
+**正解**（CI 的标准做法）：**归档不签名，签名放到导出那一步做**。
+
+```bash
+xcodebuild archive ... CODE_SIGNING_ALLOWED=NO        # 归档，不碰证书
+xcodebuild -exportArchive ... \
+    -exportOptionsPlist ExportOptions.plist           # 这里才签分发
+    -allowProvisioningUpdates
+```
+
+导出时 `method = app-store-connect` + `signingStyle = automatic`，
+Xcode 才会去建 **App Store 描述文件** —— 那类**不含设备列表**。
+所以**上架本来就不需要注册设备**。
+
+`scripts/release-testflight.sh` 就是这么做的。
+
+#### 顺带的好处
+
+归档阶段一个证书都不动，不会「每跑一次 CI 就多建一张证书」把账号的
+证书额度耗光（那会报 `maximum number of certificates`）。
+
+### 三、在 Xcode 界面里发布
+
+比命令行麻烦一点，因为 Xcode 界面里的归档**默认走自动签名的开发路线** ——
+和上面同一个坑。两条出路：
+
+**出路 A：注册一台设备**（最省事）
+
+门户 → Devices → ＋，UDID 从 Xcode → Window → Devices and Simulators 里复制
+（设备要插着电脑并信任过）。注册完之后，Xcode 就能建开发描述文件，
+归档不再报错。
+
+> 注册设备对上架**不是必需**，但这个 App 必须真机才能测麦克风和返听，
+> 所以还是值得注册一台。
+
+**出路 B：手动签名**
+
+1. Signing & Capabilities → 取消勾选「Automatically manage signing」
+2. Signing Certificate → **Apple Distribution**
+3. Provisioning Profile → 没有的话去 Xcode → Settings → Accounts →
+   **Manage Profiles** → ＋ → App Store → 选 App ID `com.vera.pinkvoice`
+   → 选证书 → 起个名字（比如 `PinkVoice`）→ Create
+4. 回到 Signing & Capabilities 选中它
+
+然后照常走：
+
+**第 1 步：打开工程**
+
+```bash
+cd apps/ios && xcodegen generate && cd ../..
+open apps/ios/PinkVoice.xcodeproj
+```
+
+> ⚠️ **别再点「Regenerate Project」**。工程是 `xcodegen` 生成的
+> （`.xcodeproj` 在 .gitignore 里），重新生成会把你在界面里选的
+> **Team 冲掉**，签名就又报「requires a development team」了。
+> 团队 ID 也可以直接写进 `apps/ios/project.yml` 的 `DEVELOPMENT_TEAM`。
+
+**第 2 步：设签名**
+
+左侧工程导航 → 选蓝色的 **PinkVoice** 项目 → **TARGETS** 下选 PinkVoice →
+**Signing & Capabilities**：
+
+| 项 | 选什么 |
+|---|---|
+| Automatically manage signing | 勾上 |
+| Team | 你的团队（个人账号就是你的名字） |
+| Bundle Identifier | `com.vera.pinkvoice` |
+| Signing Certificate | **Apple Distribution**（Xcode 会自动建） |
+
+> 如果 Bundle Identifier 是 `com.vera.PinkVoice`（大小写不对），点右边的
+> 「Change...」改过来 —— **必须和门户里注册的完全一致**。
+
+**第 3 步：归档**
+
+菜单 **Product → Archive**（快捷键 ⌘⌥⌘R）。
+
+- 目标设备选 **Any iOS Device (arm64)**，或插着的真机
+- 这一步会跑 Gradle 编 Kotlin 共享核心，**要等几分钟**（第一次更久）
+- 编完 Xcode 自动打开 **Organizer**
+
+**第 4 步：上传**
+
+Organizer 里选中刚归档的那个 PinkVoice → **Distribute App**：
+
+| 步骤 | 选什么 |
+|---|---|
+| Distribution | App Store Connect |
+| 接下来 | **Upload**（直接传上去，不是 Export） |
+| 签名 | Automatically manage signing |
+| 再次确认 | Upload |
+
+上传前 Xcode 会校验一遍，通过就开始传（几十秒到几分钟）。
+
+> 如果提示「找不到对应的 App 记录」，说明 App Store Connect 里还没建
+> `com.vera.pinkvoice` 这个 App —— 去 ASC → 我的 App → ＋ 建好再回来。
+
+**第 5 步：确认到了 TestFlight**
+
+App Store Connect → 我的 App → PinkVoice → **TestFlight**，
+构建列表里出现它就算成功（处理要几分钟）。
+
+#### 脚本的其他用法
+
+**用 altool 传**（CI 那套，需要 API 密钥）：
+
+```bash
+./scripts/release-testflight.sh --team XXXXXXXXXX \
+    --api-key-id ABC1234567 \
+    --api-issuer 69a6de70-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
+    --api-key-file ~/Downloads/AuthKey_ABC1234567.p8
+```
+
+**只导出不传**（产出 ipa，自己用 Transporter 传）：
+
+```bash
+./scripts/release-testflight.sh --skip-upload
+```
+
+产出在 `apps/ios/build/ipa/PinkVoice.ipa`。
+
+**要在 Xcode 界面里归档的话，先 bump 一下 build 号**：
+
+```bash
+./scripts/release-testflight.sh --bump-only
+```
+
+然后再去 Xcode 里 Product → Archive —— 否则 build 号和上次一样，
+App Store Connect 会拒收（"The bundle version must be higher"）。
+
+### 四、GitHub Actions 上传（适合重复发版）
 
 1. 在 Apple Developer 门户 / App Store Connect 准备好：
    - **Distribution** 证书（.p12，带私钥）
-   - **App Store** 描述文件（.mobileprovision）
+   - **App Store** 描述文件（.mobileprovision）——
+     **类型必须是 App Store**（开发类型要绑设备），
+     **名字**要记下来（下面要用）
    - App Store Connect API 密钥（.p8）
 2. 跑一次：
 
@@ -125,54 +345,68 @@ App 内不含任何广告、内购、账号系统或统计 SDK。
    它会输出几段 base64 和几个提醒，按提示贴到
    GitHub 仓库 Settings → Secrets and variables → Actions。
 
+   还有一个要手动填：`IOS_PROVISIONING_PROFILE_NAME` = 门户里那个描述文件的
+   **名字**。CI 里没有 Xcode 登录态，**没法自动建描述文件**，
+   只能手动准备，名字必须对得上。
+
 3. 打 tag 推送：
 
    ```bash
-   git tag v0.2.2
-   git push origin v0.2.2
+   git tag v0.2.3
+   git push origin v0.2.3
    ```
 
    `.github/workflows/ios.yml` 的 `testflight` job 会：
-   归档 → 导出 ipa → 上传 TestFlight。
+   归档（**不签名**）→ 导出 ipa（**这步才签名**，手动套用导入的证书和描述文件）
+   → 上传 TestFlight。
 
 4. 到 App Store Connect → TestFlight 看构建（处理要几分钟）。
 
-### B. 本地（有 Xcode 时）
+> 仓库是**公开**的。Secrets 在 GitHub 那边是加密存的、公开仓库也不会把值
+> 打印到日志里，但这套材料能签你的 App、能上架 —— 不想放服务器上的话，
+> 走上面第二条路。
 
-```bash
-cd apps/ios
-xcodegen generate
+### 五、上传之后
 
-# 归档（.xcarchive 里是 .app，还没有 .ipa）
-xcodebuild archive \
-  -project PinkVoice.xcodeproj -scheme PinkVoice \
-  -configuration Release -destination 'generic/platform=iOS' \
-  -archivePath build/PinkVoice.xcarchive \
-  -allowProvisioningUpdates
+1. App Store Connect → 我的 App → PinkVoice → **TestFlight**
+   构建处理要几分钟（有时更久）。列表里能看到就说明收到了。
+2. **看有没有「Missing Compliance」**
+   每个构建都要单独回答「是否使用加密」。`Info.plist` 里已经写了
+   `ITSAppUsesNonExemptEncryption = false`（这个 App 确实不用非豁免加密），
+   所以正常情况下不会出现这一条。万一出现了，去构建详情里点回答即可。
+3. 手机上装 **TestFlight** App → 接受邀请 → 就能看到 PinkVoice。
 
-# 导出 .ipa（这一步不能省）
-xcodebuild -exportArchive \
-  -archivePath build/PinkVoice.xcarchive \
-  -exportOptionsPlist ExportOptions.plist \
-  -exportPath build/ipa \
-  -allowProvisioningUpdates
+### 常见报错
 
-# 上传。注意 --apiKey 收的是 **Key ID**，不是文件路径
-mkdir -p ~/private_keys
-cp ~/Downloads/AuthKey_ABC1234567.p8 ~/private_keys/
-xcrun altool --upload-app -f build/ipa/PinkVoice.ipa -t ios \
-  --apiKey ABC1234567 \
-  --apiIssuer 69a6de70-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
-  --verbose
-```
+| 报错 | 原因 | 怎么解 |
+|---|---|---|
+| `Your team has no devices from which to generate a provisioning profile` | 归档阶段走了**自动签名的开发路线**（Xcode 15+ 的行为） | 归档加 `CODE_SIGNING_ALLOWED=NO`，签名放到导出那步做 |
+| `No profiles for 'com.vera.pinkvoice' were found: ... iOS App Development ...` | 同上的另一个说法 | 同上 |
+| `has conflicting provisioning settings ... automatically signed for development, but ... Apple Distribution has been manually specified` | 手动指定了分发证书，但 Xcode 判定是自动签名的开发目标 | 别手动指定证书；走「不签名归档 + 导出时签」 |
+| `No Team Found in Archive` | 团队 ID 没传进去 | `--team XXXXXXXXXX`；或写进 `project.yml` 的 `DEVELOPMENT_TEAM` |
+| `Signing for PinkVoice requires a development team` | 同上，Xcode 界面里选的 | Signing & Capabilities 里选 Team |
+| `No signing certificate "Apple Distribution"` | 钥匙串里没有分发证书 | Xcode → Settings → Accounts → Manage Certificates → ＋ → Apple Distribution |
+| `No suitable application record found` | App Store Connect 里没建 App 记录 | 见上面「一、2」 |
+| `The bundle version must be higher` | build 号比上次小 | `--build N` 传个更大的；或先 `--bump-only` |
+| `Unable to authenticate` / `Invalid Key` | Key ID 或 Issuer ID 写错 | 重新核对 ASC → 集成 页面的两个 ID |
+| `maximum number of certificates` | 证书建太多了（每跑一次 CI 建一张） | 归档时不签名，导出时才签 |
+
+> **两个 Team ID 的坑**：这个账号下有 `M3P7T66TGK`（旧/免费团队，只有
+> Apple Development 证书）和 `BVCK897FW3`（付费团队，有 Apple Distribution）。
+> 用错了就只会走开发签名那条路，然后卡在「没有设备」。
+> 查当前用的是哪个：`security find-identity -v -p codesigning`
 
 ## 上传前检查清单
 
 - [ ] `Info.plist` 里的 `NSMicrophoneUsageDescription` 文案与本文一致
+      （2026-12 已改：iOS 版没有 AI 对话了，那句「除非你主动开启 AI 对话」
+      会让审核以为音频会被发到服务器）
+- [ ] `Info.plist` 里有 `ITSAppUsesNonExemptEncryption = false`
+      （没有这一行，每个构建在 ASC 里都会显示「Missing Compliance」）
 - [ ] **build 号必须每次不同**。
       现在 `Info.plist` 用的是 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`，
-      默认值在 `project.yml`；CI 会用 **tag** 当版本号、**run number** 当 build 号。
-      同一个 build 号传第二次会被 App Store Connect 拒收
+      默认值在 `project.yml`；CI 会用 **tag** 当版本号、**run number** 当 build 号，
+      本机脚本会自动 +1。同一个 build 号传第二次会被 App Store Connect 拒收
       （"The bundle version must be higher"）。
 - [ ] **App 图标**：`apps/ios/PinkVoice/Assets.xcassets/AppIcon.appiconset/`
       里是 1024×1024。**注意**：现在这张是从 `docs/logo.png`（512×512）
@@ -185,10 +419,77 @@ xcrun altool --upload-app -f build/ipa/PinkVoice.ipa -t ios \
 
 ---
 
+## Beta 版 App 描述（外部测试用）
+
+内部测试不需要填这个字段。**外部测试**才要：
+App Store Connect → TestFlight → 外部测试组 → 「Beta 版 App 描述」
+（每个构建的「What to Test」也可以单独写一份）。
+
+### 中文版（直接粘）
+
+```
+PinkVoice 是一个练声用的实时音高监测工具。请这样测试：
+
+1. 首次启动会请求麦克风权限，允许后点「开始监听」。
+2. 对着手机唱一个长音（比如「啊」），屏幕上会实时画出你的音高曲线，
+   下方音分指针显示当前偏高还是偏低；±10 cent 以内会标成绿色（唱准）。
+3. 插上耳机后会有同步返听（耳机里能听到自己的声音，有延迟）。
+   没插耳机时只做监测、不外放，避免啸叫。
+4. 点「▶ 回放」可以重放最近 10/20/30 秒，对比刚才唱得怎么样。
+5. 右上角齿轮进入设置页：降噪、人声增强、返听音量、频率范围
+   （也可以直接在曲线上拖动）、回放时长。
+
+希望重点反馈的：
+· 音高读数是否稳定，尤其是低音区（C2–C4）
+· 蓝牙耳机的延迟是否明显影响返听跟唱
+· 连续监听十几分钟会不会异常发烫、耗电
+
+说明：iOS 版没有 AI 对话功能，也没有账号和任何联网功能。
+麦克风音频只在本机内存里流转，不落盘、不上传。
+```
+
+### 英文版（备用）
+
+```
+PinkVoice is a real-time pitch monitor for vocal practice. How to test it:
+
+1. On first launch the app asks for microphone access. Allow it and tap
+   「开始监听」 (Start).
+2. Hold a note (e.g. "ah"). The curve draws your pitch in real time, and the
+   cents meter below shows whether you are sharp or flat; within ±10 cents
+   turns green (in tune).
+3. Plug in headphones for synchronous monitoring (you will hear yourself
+   with a small delay). Without headphones it only monitors and never plays
+   the mic out loud, to avoid feedback.
+4. Tap 「▶ 回放」 (Replay) to play back the last 10/20/30 seconds and compare.
+5. The gear icon opens settings: noise reduction, voice enhancement, monitor
+   volume, frequency range (also draggable directly on the curve), replay length.
+
+What we would like feedback on:
+· Whether pitch readings stay stable, especially in the low range (C2–C4)
+· Whether Bluetooth latency noticeably gets in the way of monitoring
+· Whether it heats up or drains the battery over a long session
+
+Note: the iOS version has no AI chat feature, no accounts, and no network
+access. Microphone audio stays in memory on the device; it is never written
+to disk and never uploaded.
+```
+
+### 填的时候别踩的坑
+
+1. **别提「AI 对话」** —— iOS 版没有这个功能（2026-12 删掉了，`core/ai`
+   也从 iOS 构建里移除了）。描述里写了、和实际不符，审核会挑出来。
+2. **别写「Android 版更好」「去下载 Android 版」** —— 审核红线 3.1.1 / 4.2，
+   跨平台说明只能放仓库 README。
+3. **别承诺 iOS 没有的功能** —— 比如云同步、账号、导出音频。
+4. 中文和英文分别填在各自语言的版本里；App 的主要语言是简体中文。
+
+---
+
 ## 截图要拍哪几张
 
 1. **主界面**：曲线上有正在唱的轨迹，音分指针偏一点（比全绿更真实）
-2. **设置页**：外观 / 频率范围 / 视觉对齐（估计值）那一段
+2. **设置页**：外观 / 频率范围 / 回放窗口（没有「高级」区，别拍到不该有的东西）
 3. **设置面板**（齿轮）
 
 不要 P 图。曲线上的读数要和截图里的一致 —— 审核有时会对着看。

@@ -10,20 +10,55 @@ import SwiftUI
 /// | 降噪滑块 | ✓ |
 /// | 人声增强滑块 | ✓ |
 /// | 回放窗口（10/20/30 秒） | ✓ |
-/// | 高级（视觉对齐 + 诊断值） | Phase 4 |
+/// | 高级（视觉对齐 + 诊断值） | 已删（见下） |
 /// | AI 对话设置 | Phase 5 |
 ///
-/// 隐私脚注的口径与 Android 版**逐字一致**。
+/// ## 为什么没有「高级」区
+///
+/// Android 的「高级」区里是诊断值（延迟明细、返听丢样、当前输出设备）。
+/// iOS 这边**删掉了**，因为那几行给不出「看完能做什么」的信息：
+///
+/// - iOS 拿不到实测延迟 —— `inputLatency` / `outputLatency` 是系统**报的**估计值，
+///   蓝牙链路上尤其不准（见 `docs/ios-port.md` §9.3）；
+/// - 系统报的延迟在 iOS 上经常是 0，读出来只会让人更困惑。
+///
+/// 对齐量本身还在**主界面底部**（`VoiceScreen` 的「对齐 ≈ X ms」）——
+/// 带「≈」，标明它是估计值，不是 Android 那种实测数字。
+///
+/// ## 隐私承诺为什么不在这个面板里
+///
+/// Android 的面板底部有一条脚注（「麦克风音频只在设备内存中流转，不落盘、不上传。」），
+/// iOS 这边**不放**：
+///
+/// - iOS 的隐私边界靠的是**代码层面**的保证 —— 二进制里根本没有网络框架依赖
+///   （删掉 AI 对话之后），而不是系统级开关
+///   （见 `docs/ios-port.md` §10）；
+/// - 「iOS 没有系统级禁止联网」这种解释，对用户没有信息量，反而像在辩解；
+/// - 承诺放在 App Store 隐私标签和仓库的 `docs/privacy.md` 里就够了。
 struct SettingsSheet: View {
 
     /// 模型。
     @ObservedObject var model: PinkVoiceModel
 
-    /// 色板。
-    let palette: VoicePalette
+    /// 当前配色方案（**从自己的环境取**）。
+    ///
+    /// ## 为什么不能从外面传进来
+    ///
+    /// sheet 在弹出的时候会把环境「拍个快照」——
+    /// 之后 `preferredColorScheme` 再变，它也不跟着变。
+    /// 于是会出现「主界面已经变深色，设置面板还是浅色」。
+    ///
+    /// 修法是给面板**自己**也套一次 `preferredColorScheme`（见 `body`），
+    /// 而且那个值**永远是具体的深/浅**（见 `PinkVoiceModel.sheetScheme`）——
+    /// 撤掉覆盖（`nil`）不会让面板重新读一次环境，
+    /// 那样「深色 → 跟随系统」时它会卡在深色。
+    @Environment(\.colorScheme) private var colorScheme
 
     /// 关闭。
     @Environment(\.dismiss) private var dismiss
+
+    /// 色板（按当前配色方案取）。
+    private var palette: VoicePalette { VoicePalette.of(colorScheme) }
 
     var body: some View {
         // `NavigationStack` 是 iOS 16+；macOS 12 只有老的 `NavigationView`。
@@ -31,14 +66,23 @@ struct SettingsSheet: View {
         // 分成两个分支是为了让**本地类型检查**能跑通（用的是 macOS SDK）——
         // 而 `#if` 的假分支不做类型检查，所以 iOS 那边
         // 由 CI 的 xcodebuild build 照常验。
+        //
+        // `preferredColorScheme` **必须写在每个分支里面**：
+        // 两个分支的类型不同（NavigationStack / NavigationView），
+        // 合起来没有共同的上下文类型，修饰符会解析不出来。
+        //
+        // **面板自己也要套主题** ——
+        // sheet 不会跟着外面的 `preferredColorScheme` 变（见上面 `colorScheme` 的说明）。
         #if os(iOS)
         NavigationStack {
             formContent
         }
+        .preferredColorScheme(model.sheetScheme)
         #else
         NavigationView {
             formContent
         }
+        .preferredColorScheme(model.sheetScheme)
         #endif
     }
 
@@ -130,24 +174,6 @@ struct SettingsSheet: View {
                         .font(.system(size: 11))
                 }
 
-                // ---- 高级 ----
-                Section {
-                    HStack {
-                        Text("视觉对齐")
-                        Spacer()
-                        // **必须**标「估计值」——
-                        // iOS 没有 Android 的 AudioTimestamp 那种实测手段，
-                        // inputLatency/outputLatency 是系统报的，蓝牙下尤其不准。
-                        Text("≈ \(Int(model.estimatedLatencyMs)) ms（估计值）")
-                            .foregroundStyle(palette.axisLabel)
-                    }
-                    Text("这是系统报的采集+播放延迟，不是实测值。蓝牙耳机的实际延迟通常比它大。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.axisLabel)
-                } header: {
-                    Text("高级")
-                }
-
                 // ---- 回放 ----
                 Section("回放") {
                     Picker("窗口", selection: $model.windowSeconds) {
@@ -159,21 +185,6 @@ struct SettingsSheet: View {
                     Text("只回放最近这一段，音频只在内存里，不落盘不上传。")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.axisLabel)
-                }
-
-                // ---- 隐私 ----
-                Section {
-                    Text("麦克风音频只在设备内存中流转，不落盘、不上传。")
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.axisLabel)
-                } header: {
-                    Text("隐私")
-                } footer: {
-                    // App Store 审核红线：iOS App 里**不能**出现引导下载
-                    // Android 版的文案（3.1.1 / 4.2）。
-                    // 跨平台的说明只放仓库 README。
-                    Text("iOS 没有「系统级禁止联网」这种机制，隐私边界靠上面这几条可审计的承诺。")
-                        .font(.system(size: 11))
                 }
             }
             .navigationTitle("设置")

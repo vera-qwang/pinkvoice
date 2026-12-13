@@ -43,6 +43,66 @@ final class ReplayPlayer {
     /// 解码用的缓冲。
     private var decodeBuffer = [Float](repeating: 0, count: 8192)
 
+    /// 播放侧的人声处理链（降噪 + 人声增强）。
+    ///
+    /// 和 `MonitorPlayer` 共用同一份实现（`VoiceProcessingChain`）——
+    /// 之前它只内联在返听里，回放播的是**干声**，所以听起来「特别小」。
+    private let processing = VoiceProcessingChain()
+
+    /// 回放的响度归一化：把这段录音的**峰值**抬到这个电平。
+    ///
+    /// ## 为什么不是固定增益
+    ///
+    /// 麦克风的原始电平差别很大（安静地唱约 -45 dBFS，
+    /// 凑近唱能到 -12 dBFS）。固定增益要么不够响、要么爆音。
+    ///
+    /// 所以按 `beginReplay` 量到的峰值算增益：
+    /// 安静那段抬得多、响的那段抬得少，**回放永远一样响**。
+    ///
+    /// **0.95 ≈ -0.4 dBFS** —— 基本顶到满刻度。
+    ///
+    /// 之前是 0.5（-6 dBFS），用户反馈「还是不够大」：
+    /// 峰值只到 -6.8 dBFS，手机扬声器在最大系统音量下也就是这个响度。
+    /// 往上只剩这 6 dB 的干净余量，所以全给它。
+    ///
+    /// 再往上就只能靠压缩（把峰值因数压小、平均电平抬高），
+    /// 代价是人声会变「扁」。真要那样再说，先把余量用光。
+    private static let targetPeak: Float = 0.95
+
+    /// 增益上限（40 倍 ≈ +32 dB）—— 全是底的录音别抬成噪音墙。
+    private static let maxGain: Float = 40
+
+    /// 增益下限（4 倍 = **+12 dB**）。
+    ///
+    /// 上一版固定 +12 dB 时，用户评价「系统 100% + App 100% 刚好」。
+    /// 所以这个值就是**基线**：归一化只允许往上加，不许往下掉 ——
+    /// 不然遇到一段峰值偏高的录音，算出来的增益反而更小、声音比之前还轻
+    /// （用户实测过一次：「系统音量调小以后完全听不见」）。
+    ///
+    /// 下限 4 倍 + 用户的滑块 → 滑块 50% 时大致等于上一版 100% 的响度，
+    /// 往上还有一倍空间，这正是「留余量」想要的效果。
+    private static let minGain: Float = 4
+
+    /// 这一轮回放的增益（`start` 时按峰值算好）。
+    private var playbackGain: Float = 1
+
+    /// 回放音量（0..1）。跟着主界面的「音量」滑块走。
+    ///
+    /// 之前回放**完全不听**这个滑块：调到 20% 点回放还是 100%。
+    var volume: Float = 1.0 {
+        didSet { player.volume = max(0, min(1, volume)) }
+    }
+
+    /// 降噪强度（0 = 旁路）。
+    var noiseReductionLevel: Double = 0 {
+        didSet { processing.noiseReductionLevel = Float(noiseReductionLevel) }
+    }
+
+    /// 人声增强强度（0 = 旁路）。
+    var voiceEnhanceLevel: Double = 0 {
+        didSet { processing.voiceEnhanceLevel = Float(voiceEnhanceLevel) }
+    }
+
     /// 播放用的 PCM 缓冲池。
     ///
     /// ## 为什么是池，不是一个复用的 buffer
@@ -54,11 +114,29 @@ final class ReplayPlayer {
     /// 所以用池：拿一块、填好、排出去；播完（completion）再还回来。
     private var pool: [AVAudioPCMBuffer] = []
 
-    /// 池子大小（4 块 ≈ 170 ms，够扛调度抖动）。
-    private let poolSize = 4
+    /// 池子大小（8 块 ≈ 340 ms，够扛调度抖动）。
+    ///
+    /// ## 为什么是 8 而不是 4
+    ///
+    /// 一块采集数据可能要拆成多块排出去（见 [pump]），
+    /// 每块都得**在池子里等着** —— 池子太小就拿不到第二块，
+    /// 那块数据就丢了（听起来是断断续续的）。
+    private let poolSize = 8
 
     /// 每块的帧数上限。
-    private let maxFramesPerBuffer = 4096
+    ///
+    /// ## 为什么是 8192 而不是 4096
+    ///
+    /// **必须装得下一整块采集数据**。
+    ///
+    /// 实测（模拟器）：输入 tap 给的是 **4800 帧**一块 ——
+    /// 比 4096 还大。于是每块都有 704 帧被丢掉，
+    /// 听起来就是**断断续续的**。
+    ///
+    /// （真机上是 2048 帧一块，所以真机没这个问题 ——
+    ///  但 tap 的块大小只是**建议**，不保证被遵守，
+    ///  所以缓冲要按「比可能的最大块还大」来配。）
+    private let maxFramesPerBuffer = 8192
 
     /// 格式。
     private let format: AVAudioFormat
@@ -67,7 +145,57 @@ final class ReplayPlayer {
     private let lock = NSLock()
 
     /// 正在回放。
+    ///
+    /// **只在锁里面读写** —— 音频线程会改它（回放自己播完时），
+    /// 主线程要用就走 [isReplayingNow]。
     private(set) var isPlaying = false
+
+    /// 正在回放吗（**线程安全**的读法）。
+    ///
+    /// 音频线程会在回放播完时把它改成 false（见 `finishOnAudioThread`），
+    /// 主线程 30 Hz 对一次账（界面上的「■ 停止」要变回「▶ 回放」）。
+    var isReplayingNow: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isPlaying
+    }
+
+    /// 播放器被停过几次（**测试用**）。
+    ///
+    /// 存在的理由：死锁那个 bug 的根是「在音频线程上停了播放器」，
+    /// 而死锁**只在音频渲染线程上**才复现 ——
+    /// 单测跑在主线程上，调用 `player.stop()` 不会死锁。
+    ///
+    /// 所以用这个计数来守住那条不变量：
+    /// **泵送路径不能停播放器**。
+    private(set) var playerStopCount = 0
+
+    /// 池子里还剩几块（**测试/诊断用**）。
+    ///
+    /// 池子空了 = 数据要丢（听起来是断断续续的）——
+    /// 是个很直接的第一手证据。
+    var poolCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pool.count
+    }
+
+    /// 累计排给播放器的帧数（**测试用**）。
+    ///
+    /// 用来守住「**一块装不下要排多块**」：
+    /// 采集块比缓冲大的时候，多出来的部分以前是被**悄悄丢掉**的 ——
+    /// 听起来是断断续续的，而且曲线跟声音对不上。
+    private(set) var scheduledFrames = 0
+
+    /// 累计排给播放器的**块数**（**测试用**）。
+    ///
+    /// 用来守住「**一整块采集数据要装进一块缓冲**」：
+    /// 缓冲容量配小了（4096 帧）而采集块是 4800 帧时，
+    /// 每块都得拆成两块排，池子不够就丢尾巴 —— 断断续续。
+    ///
+    /// 现在缓冲是 8192 帧，采集块（实测最大 4800 帧）**一块就够**。
+    private(set) var scheduledBufferCount = 0
+
 
     /// 回放时喂给分析的信号（Swift 侧在采集回调里优先用它）。
     ///
@@ -130,11 +258,15 @@ final class ReplayPlayer {
     @discardableResult
     func start(seconds: Int) -> Bool {
         lock.lock()
-        defer { lock.unlock() }
-
-        guard !isPlaying else { return false }
+        guard !isPlaying else {
+            lock.unlock()
+            return false
+        }
         let size = bridge.beginReplay(seconds: Int32(seconds))
-        guard size > 0 else { return false }
+        guard size > 0 else {
+            lock.unlock()
+            return false
+        }
 
         // 池子要备好 —— 不然第一块就得丢。
         pool.removeAll()
@@ -147,21 +279,71 @@ final class ReplayPlayer {
             pool.append(buffer)
         }
 
+        // 按这段录音的峰值算响度归一化的增益（见 `targetPeak`）。
+        let peak = bridge.snapshotPeak
+        if peak > 0.0001 {
+            // 归一化到目标峰值，再夹到 [minGain, maxGain] ——
+            // **只能比基线更响，不能更轻**（见 `minGain` 的说明）。
+            playbackGain = min(
+                max(ReplayPlayer.targetPeak / peak, ReplayPlayer.minGain),
+                ReplayPlayer.maxGain
+            )
+        } else {
+            playbackGain = ReplayPlayer.minGain
+        }
+        #if DEBUG
+        let rms = bridge.snapshotRms
+        let crest = rms > 0.00001 ? 20 * log10(peak / rms) : 0
+        NSLog("[PVPerf] replay gain=%.2fx (+%.1f dB) peak=%.4f rms=%.4f crest=%.1f dB",
+              playbackGain, 20 * log10(max(playbackGain, 0.001)), peak, rms, crest)
+        #endif
+
         isPlaying = true
+        lock.unlock()
+
+        // 播放器在**锁外**操作 ——
+        // `play()` / `stop()` 要跟播放器的命令队列打交道，
+        // 拿着锁做会把音频线程一起堵住（可能死锁，见 `stop`）。
         player.play()
+        #if DEBUG
+        NSLog("[PVPerf] replay start: engineRunning=%@ playerPlaying=%@ frames=%d",
+              engine.isRunning ? "Y" : "N",
+              player.isPlaying ? "Y" : "N",
+              size)
+        #endif
         return true
     }
 
     /// 停止回放。
+    ///
+    /// ## **只能在主线程调用**
+    ///
+    /// `player.stop()` 会同步到播放器的命令队列（`_dispatch_sync`）——
+    /// 而那个队列正等着音频渲染线程。
+    ///
+    /// 在音频渲染线程上调用 = **死锁**：
+    /// 实测直接 SIGTRAP（dispatch 的死锁检测），
+    /// 堆栈是 `AVAudioPlayerNodeImpl::StopImpl` ← `ReplayPlayer.stop()` ← `pump()`。
+    ///
+    /// 所以音频线程那条路（[pump] 播完）**不能调这个方法** ——
+    /// 它走 `finishOnAudioThread`，只停数据、不碰播放器。
     func stop() {
         lock.lock()
-        defer { lock.unlock() }
-        guard isPlaying else { return }
-        player.stop()
-        bridge.stopReplay()
-        pool.removeAll()
+        guard isPlaying else {
+            lock.unlock()
+            return
+        }
         isPlaying = false
         replaySampleCount = 0
+        pool.removeAll()
+        lock.unlock()
+
+        // 播放器在**锁外**停 ——
+        // 拿着锁停会把音频线程（它也要这把锁）一起堵住，
+        // 而音频线程被堵住 → 播放器的命令队列也动不了 → 死锁。
+        playerStopCount += 1
+        player.stop()
+        bridge.stopReplay()
     }
 
     /// 回放期间，喂给分析的信号。
@@ -175,6 +357,12 @@ final class ReplayPlayer {
     }
 
     /// 推进回放：读一段，喂给播放器，同时留给分析。
+    ///
+    /// ## 这个方法在**音频渲染线程**上跑
+    ///
+    /// 所以这里**绝不能**调 `player.stop()` ——
+    /// 那会跟播放器的命令队列死锁（见 [stop] 的说明）。
+    /// 数据播完时走 [finishOnAudioThread]：只停数据，播放器继续把尾巴播完。
     ///
     /// @param frames 要读的帧数
     /// - Returns: 读到的帧数。0 = 放完了。
@@ -194,7 +382,7 @@ final class ReplayPlayer {
         let kotlinSamples = bridge.readReplaySamples(maxSamples: Int32(frames))
         let count = Int(kotlinSamples.size)
         guard count > 0 else {
-            stop()
+            finishOnAudioThread()
             return 0
         }
 
@@ -221,26 +409,140 @@ final class ReplayPlayer {
         replaySampleCount = count
         lock.unlock()
 
+        // 喂给播放器的那一份先过**人声处理链**（降噪 → 人声增强）。
+        //
+        // ## 为什么回放也要过这一条链
+        //
+        // 录音是**干声**：手机麦克风原始电平约 -45 dBFS，
+        // 不处理的话回放听起来「又轻又薄、像没声音」——
+        // 而实时返听一直是有这条链的（+8 dB + 3 kHz 提亮）。
+        //
+        // Android 的回放支路同样是降噪 + 增强 + 音量全过
+        // （`VoiceEngine` 的回放分支），两端口径现在一致。
+        //
+        // **只作用于播放的那一份**：上面存进 `replaySamples` 的是原始信号，
+        // 曲线必须反映真实声音，降噪/增强不能污染读数。
+        #if DEBUG
+        // —— 诊断：链路三段的峰值（定位「回放没声音」在哪一层丢的）——
+        diagInPeak = peak(of: decodeBuffer, count: count)
+        #endif
+        let playback = processing.process(decodeBuffer, count: count)
+        let playbackCount = playback.count
+        if playbackCount > 0, playbackCount <= decodeBuffer.count {
+            for i in 0..<playbackCount {
+                decodeBuffer[i] = playback.samples[i]
+            }
+        }
+
+        // **固定补偿增益 + 软削波**。
+        //
+        // ## 为什么还要再补一档
+        //
+        // 录音是干声：内置麦原始电平实测约 **-45 dBFS**
+        // （`docs/technical-notes.md`），人声增强最多补 +9 dB，
+        // 外放听起来还是「比较小」。
+        //
+        // Android 的音量能拉到 **200%**（`applyPcm16Gain` 补超过 100% 的部分），
+        // 也就是它有软件增益余量；iOS 的滑块只到 100%，
+        // 一点余量都没有 —— 这是两端音量观感差一截的直接原因。
+        //
+        // 所以这里固定补 **+12 dB**（4 倍），滑块仍然能往下调。
+        // 用 `tanh` 软削波：唱得响时被压住，而不是硬爆
+        //（Android 那边是硬 clip，满了会破音）。
+        let gain = playbackGain
+        for i in 0..<playbackCount {
+            decodeBuffer[i] = tanh(decodeBuffer[i] * gain) * 0.95
+        }
+
+        #if DEBUG
+        diagOutPeak = peak(of: decodeBuffer, count: playbackCount)
+        diagPumpCount += 1
+        if diagPumpCount == 1 || diagPumpCount % 10 == 0 {
+            NSLog("[PVPerf] pump n=%d in=%.4f out=%.4f gain=%.2f player=%.2f",
+                  count, diagInPeak, diagOutPeak, gain, player.volume)
+        }
+        #endif
+
         // 喂给播放器。
         //
-        // 池空 = 播放线程跟不上 → 丢这一块（宁可少听到一点，
-        // 也不能让延迟无限增长）。和返听那边是同一个策略。
-        guard let buffer = pool.popLast(),
-              let channelData = buffer.floatChannelData else {
-            return count
-        }
-        let frames = min(count, Int(buffer.frameCapacity))
-        buffer.frameLength = AVAudioFrameCount(frames)
-        for i in 0..<frames {
-            channelData[0][i] = decodeBuffer[i]
-        }
-        player.scheduleBuffer(buffer) { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.pool.append(buffer)
-            self.lock.unlock()
+        // ## **分块**：一块装不下就排多块
+        //
+        // 不这么做的话，`min(块大小, 容量)` 会把超出的部分**直接丢掉** ——
+        // 采集块的大小不保证恒定（实测模拟器上是 4800 帧），
+        // 丢掉就是**断断续续的**。
+        //
+        // 缓冲的容量（8192 帧）刻意配得比任何可能的采集块都大，
+        // 所以正常情况下**一块就够**；这个循环只是保险。
+        //
+        // 池空 = 播放线程跟不上 → 丢剩下的
+        //（宁可少听到一点，也不能让延迟无限增长）。和返听那边是同一个策略。
+        //
+        // **取池子必须在锁里** —— `stop()`（主线程）会同时清空池子，
+        // 不加锁就是两个线程改同一个数组（会踩坏内存）。
+        var offset = 0
+        while offset < count {
+            lock.lock()
+            let buffer = pool.popLast()
+            lock.unlock()
+            guard let buffer, let channelData = buffer.floatChannelData else {
+                #if DEBUG
+                NSLog("[PVPerf] replay pool EMPTY, dropped %d frames", count - offset)
+                #endif
+                return count
+            }
+            let frames = min(count - offset, Int(buffer.frameCapacity))
+            buffer.frameLength = AVAudioFrameCount(frames)
+            for i in 0..<frames {
+                channelData[0][i] = decodeBuffer[offset + i]
+            }
+            scheduledFrames += frames
+            scheduledBufferCount += 1
+            player.scheduleBuffer(buffer) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.pool.append(buffer)
+                self.lock.unlock()
+            }
+            offset += frames
         }
 
         return count
+    }
+
+    #if DEBUG
+    private var diagPumpCount = 0
+    private var diagInPeak: Float = 0
+    private var diagOutPeak: Float = 0
+
+    /// 一段样本的绝对值峰值。
+    private func peak(of samples: [Float], count: Int) -> Float {
+        var p: Float = 0
+        for i in 0..<min(count, samples.count) {
+            let a = abs(samples[i])
+            if a > p { p = a }
+        }
+        return p
+    }
+    #endif
+
+    /// 数据播完了（**在音频线程上调用**）。
+    ///
+    /// ## 这里为什么**不**停播放器
+    ///
+    /// `player.stop()` 从音频渲染线程调用会**死锁** ——
+    /// 它要同步到播放器的命令队列，而那个队列正等着渲染线程。
+    /// 实测直接 SIGTRAP（见 [stop] 的完整说明）。
+    ///
+    /// 所以这里只停**数据**（Kotlin 那边的回放缓冲），
+    /// 播放器让它把手里那几块（约 170 ms）播完 —— 听起来更自然，
+    /// 也不会突然咔一声。
+    ///
+    /// 播放器节点的状态由主线程负责（`stop()` / 下一次 `start()`）。
+    private func finishOnAudioThread() {
+        bridge.stopReplay()
+        lock.lock()
+        isPlaying = false
+        replaySampleCount = 0
+        lock.unlock()
     }
 }

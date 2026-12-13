@@ -75,7 +75,7 @@ struct VoiceScreen: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            SettingsSheet(model: model, palette: palette)
+            SettingsSheet(model: model)
         }
     }
 
@@ -305,7 +305,8 @@ struct VoiceScreen: View {
     private func curveCard(_ palette: VoicePalette) -> some View {
         VStack(spacing: 0) {
             PitchCurveView(
-                points: model.curvePoints,
+                pointsProvider: { model.curvePoints },
+                isRunning: model.state.isRunning,
                 windowSeconds: model.windowSecondsDouble,
                 range: model.frequencyRange,
                 currentHz: model.currentHz,
@@ -344,7 +345,12 @@ struct VoiceScreen: View {
                     Text("\(model.windowSeconds) 秒")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.axisLabel)
-                    Text("对齐 \(Int(model.estimatedLatencyMs.rounded())) ms")
+                    // 「≈」是**必须的** —— iOS 没有 Android 那种实测延迟
+                    // （`AudioTimestamp` / `AudioTrack.getTimestamp()`），
+                    // 这里显示的是系统**报的**估计值，蓝牙链路上尤其不准。
+                    // 设置面板原来还有一栏写着「（估计值）」，那一栏已经删掉，
+                    // 所以这里的「≈」是界面上唯一的诚实标注（见 `docs/ios-port.md` §9.3）。
+                    Text("对齐 ≈ \(Int(model.estimatedLatencyMs.rounded())) ms")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.axisLabel)
                 }

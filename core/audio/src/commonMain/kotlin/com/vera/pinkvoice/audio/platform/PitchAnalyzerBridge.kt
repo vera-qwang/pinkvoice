@@ -4,6 +4,7 @@ import com.vera.pinkvoice.audio.AnalysisTiming
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
 import com.vera.pinkvoice.audio.PitchPipeline
+import com.vera.pinkvoice.audio.PitchStats
 import com.vera.pinkvoice.audio.VoiceBands
 import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
@@ -78,8 +79,18 @@ class PitchAnalyzerBridge(
 
     private val pipeline = PitchPipeline(captureRate = captureRate, analysisRate = analysisRate)
 
-    /** 输入缓冲（Swift 侧复用，避免每次分配）。 */
-    private val input: FloatArray = FloatArray(captureRate / 4)
+    /**
+     * 输入缓冲（Swift 侧复用，避免每次分配）。
+     *
+     * ## 为什么不是 `captureRate / 4`（= 12000）
+     *
+     * 那个数字比分析缓冲（2000 帧 @16 kHz）大 6 倍 ——
+     * 一次提交超过 6000 个采集样本就会**静默丢掉**多出来的分析样本
+     * （见 `PitchPipeline.analysisCapacity`）。
+     *
+     * 按「刚好喂满分析缓冲」定容量，契约闭合。
+     */
+    private val input: FloatArray = FloatArray(PitchPipeline.analysisCapacity(captureRate, analysisRate))
 
     /** 曲线的采样点数（Swift 侧画曲线用）。 */
     var curvePoints: Int = 640
@@ -97,6 +108,31 @@ class PitchAnalyzerBridge(
      * `curvePoints = framesPerSecond * windowSeconds + 余量`。
      */
     val framesPerSecond: Int get() = pipeline.framesPerSecond
+
+    /** 精确帧率（62.5）—— 画曲线算点数要用这个，别用上面那个 Int。 */
+    val frameRateHz: Double get() = pipeline.framesPerSecondExact
+
+    /**
+     * 分析支路的固有延迟（**采集域**采样数）。
+     *
+     * = FIR 群延迟 + 抽头相位延迟 + YIN 窗口滞后
+     * = 63 + 3×758 = 2337 @48 kHz ≈ **48.7 ms**。
+     *
+     * ## 为什么 Swift 侧要减掉它
+     *
+     * 分析不是即时的：一块采集数据进来，
+     * 要过 FIR 抽取、再等 YIN 攒够一个窗口，才出结果。
+     * 这段时间里**声音已经过去了 48.7 ms**。
+     *
+     * 落库时如果不减，曲线上的时间戳就比真实声音晚这么多 ——
+     * 练音准时「嘴张开」和「曲线动起来」对不上，
+     * 唱得越准越觉得慢半拍。
+     *
+     * Android 那边一直减（`VoiceEngine.captureLoop`：
+     * `analysedFrame = totalRead - analysisDelayInputSamples`），
+     * iOS 之前**没减** —— 这就是真机上「滞后感」的来源。
+     */
+    val analysisDelayInputSamples: Int get() = pipeline.analysisDelayInputSamples
 
     /** 当前显示窗口（秒）。 */
     var windowSeconds: Int = AnalysisTiming.DEFAULT_DISPLAY_SECONDS
@@ -191,13 +227,33 @@ class PitchAnalyzerBridge(
 
     // ---------------------------------------------------------------- 读数
 
-    /** 当前检出的频率（Hz）。0 = 没检出。 */
-    fun currentHz(): Double = pipeline.lastHz.toDouble()
+    /**
+     * 最新一条**跟踪后**的采样。
+     *
+     * ## 为什么读数要走这里，而不是 `pipeline.lastHz`
+     *
+     * `lastHz` 是**原始 YIN 帧**，而历史环里存的是
+     * **过了 [PitchTracker] 的值**（`PitchHistory.add` 里 `tracker.accept(...)`）。
+     *
+     * 也就是说：**曲线画的是跟踪后的值，读数卡显示的是原始值** ——
+     * 同一次换音，大音名会比曲线先跳；单帧八度误判时，
+     * 曲线被跟踪器吃掉、读数却会闪一下八度（marker 圆点瞬间离开曲线）。
+     *
+     * Android 那边读数是 `history.sampleAt(endNs)`（跟踪后的），
+     * 所以「同一个声音，两端读数应该一样」这条底线，
+     * iOS 之前是破的。
+     */
+    fun currentSample(): PitchHistory.PitchSample? =
+        pipeline.history.sampleAt(pipeline.history.latestTimeNs)
+
+    /** 当前检出的频率（Hz，跟踪后）。0 = 没检出。 */
+    fun currentHz(): Double = currentSample()?.hz?.toDouble() ?: 0.0
 
     /** 当前帧的清晰度（0..1）。 */
-    fun currentClarity(): Double = pipeline.lastClarity.toDouble()
+    fun currentClarity(): Double =
+        currentSample()?.clarity?.toDouble() ?: pipeline.lastClarity.toDouble()
 
-    /** 当前帧的 RMS。 */
+    /** 当前帧的 RMS（原始值 —— RMS 本来就不进跟踪器）。 */
     fun currentRms(): Double = pipeline.lastRms.toDouble()
 
     /**
@@ -206,9 +262,9 @@ class PitchAnalyzerBridge(
      * 没检出音高时返回空串 —— 界面上显示「—」。
      */
     fun currentNoteName(): String {
-        val hz = pipeline.lastHz
-        if (hz <= 0f) return ""
-        return PitchMath.hzToNoteName(hz.toDouble())
+        val hz = currentHz()
+        if (hz <= 0.0) return ""
+        return PitchMath.hzToNoteName(hz)
     }
 
     /**
@@ -217,10 +273,22 @@ class PitchAnalyzerBridge(
      * 正 = 偏高，负 = 偏低。界面上那个「音分指针表」用的就是它。
      */
     fun currentCents(): Double {
-        val hz = pipeline.lastHz
-        if (hz <= 0f) return 0.0
-        val midi = PitchMath.hzToMidi(hz.toDouble())
+        val hz = currentHz()
+        if (hz <= 0.0) return 0.0
+        val midi = PitchMath.hzToMidi(hz)
         return (midi - midi.roundToInt()) * 100.0
+    }
+
+    /**
+     * 这一帧算不算「有声」。
+     *
+     * 和曲线、和统计用的是**同一个判据**（[PitchStats.VOICED_CLARITY]）——
+     * 之前 iOS 只看 `hz > 0`，于是噪声帧会在读数卡上显示一个具体音名，
+     * 而曲线在同一时刻是断的（自相矛盾，也和 Android 不一致）。
+     */
+    fun currentIsVoiced(): Boolean {
+        val s = currentSample() ?: return false
+        return PitchStats.isVoiced(s.hz, s.clarity)
     }
 
     /**
@@ -231,6 +299,15 @@ class PitchAnalyzerBridge(
      * 不然读数说粉色、曲线画在蓝色那边。
      */
     val femaleBandBoundaryHz: Double get() = VoiceBands.BOUNDARY_HZ
+
+    /**
+     * 「有声」的清晰度阈值。
+     *
+     * 曲线断线、读数门控、窗口统计**必须用同一个数** ——
+     * 之前 UI 里各自写死 `0.3`（两端一共 5 处），
+     * 核心改阈值时它们不会跟着变，就会出现「曲线断了但读数还有值」。
+     */
+    val voicedClarity: Double get() = PitchStats.VOICED_CLARITY.toDouble()
 
     /**
      * 频率 → 音名（比如 220 Hz → 「A3」）。
@@ -264,6 +341,12 @@ class PitchAnalyzerBridge(
     private var cachedStats: PitchHistory.WindowStats? = null
     private var cachedStartNs: Long = 0L
     private var cachedEndNs: Long = 0L
+    private var cachedStatsAtNs: Long = 0L
+
+    /** 读数统计的最小重算间隔（纳秒）—— 10 Hz。 */
+    private companion object {
+        const val STATS_MIN_INTERVAL_NS = 100_000_000L
+    }
 
     /** 窗口统计（同一帧内只算一次）。 */
     private fun stats(): PitchHistory.WindowStats {
@@ -271,10 +354,26 @@ class PitchAnalyzerBridge(
         val e = windowEndNs()
         val cached = cachedStats
         if (cached != null && s == cachedStartNs && e == cachedEndNs) return cached
+
+        // **不要每次刷新都重算。**
+        //
+        // `statsIn` 要扫 600 多条记录、再做 3 次堆排序，
+        // 而且是**持着历史的锁**做的 ——
+        // 主线程算一次，采集线程就得等它算完才能落库。
+        // 真机上表现出来是「偶尔一声咔哒」和曲线掉一段。
+        //
+        // 读数（平均音高、中位数、音域……）变化很慢，
+        // 曲线是 30 Hz，**读数 10 Hz 完全够**。
+        val now = e
+        if (cached != null && now - cachedStatsAtNs < STATS_MIN_INTERVAL_NS) {
+            return cached
+        }
+
         val fresh = pipeline.history.statsIn(s, e)
         cachedStats = fresh
         cachedStartNs = s
         cachedEndNs = e
+        cachedStatsAtNs = now
         return fresh
     }
 
@@ -334,28 +433,44 @@ class PitchAnalyzerBridge(
      */
     fun readCurve(listener: CurveListener): Int {
         val n = curvePoints
-        val outTime = LongArray(n)
-        val outHz = FloatArray(n)
-        val outClarity = FloatArray(n)
-        val outRms = FloatArray(n)
+        // **复用缓冲**。
+        //
+        // 原来每次调用都新建 `LongArray(n)` + 3 × `FloatArray(n)`
+        // （n ≈ 633 → 10 KB），界面每秒刷 30 次 → **每秒 300 KB 垃圾**，
+        // 全在主线程上，iOS 会周期性 GC → 掉帧。
+        //
+        // `copyRange` 拿 `outTime.size` 当上限，
+        // 所以缓冲必须**正好是 n**（窗口大小变了就重建）。
+        if (curveTime.size != n) {
+            curveTime = LongArray(n)
+            curveHz = FloatArray(n)
+            curveClarity = FloatArray(n)
+            curveRms = FloatArray(n)
+        }
         val count = pipeline.history.copyRange(
             windowStartNs(),
             windowEndNs(),
-            outTime,
-            outHz,
-            outClarity,
-            outRms,
+            curveTime,
+            curveHz,
+            curveClarity,
+            curveRms,
         )
         for (i in 0 until count) {
             listener.onPoint(
-                outTime[i],
-                outHz[i].toDouble(),
-                outClarity[i].toDouble(),
-                outRms[i].toDouble(),
+                curveTime[i],
+                curveHz[i].toDouble(),
+                curveClarity[i].toDouble(),
+                curveRms[i].toDouble(),
             )
         }
         return count
     }
+
+    // readCurve 的复用缓冲（只在主线程用）。
+    private var curveTime = LongArray(0)
+    private var curveHz = FloatArray(0)
+    private var curveClarity = FloatArray(0)
+    private var curveRms = FloatArray(0)
 
     /** 窗口的起点（纳秒）。 */
     fun windowStartNs(): Long =

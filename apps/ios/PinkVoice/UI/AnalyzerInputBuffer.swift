@@ -32,3 +32,18 @@ final class AnalyzerInputBuffer {
         return created
     }
 }
+
+/// 音频线程上的诊断计数。
+///
+/// 和 `AnalyzerInputBuffer` 同样的理由：
+/// 它在**音频线程**上累加、在音频线程上读，
+/// 而 `PinkVoiceModel` 是 `@MainActor` 隔离的 ——
+/// 把这份计数放在独立类型里，就不用跟隔离机制较劲。
+final class AudioThreadDiag {
+
+    /// 累计耗时（纳秒）。
+    var totalNanos: Int64 = 0
+
+    /// 累计次数。
+    var count = 0
+}
