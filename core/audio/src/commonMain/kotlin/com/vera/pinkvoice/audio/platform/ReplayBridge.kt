@@ -201,9 +201,81 @@ class ReplayBridge(
     /** 环形缓冲里有多少字节（诊断用）。 */
     fun recordedBytes(): Int = recorder.availableBytes()
 
+    /**
+     * 导出最近 [seconds] 秒的录音（PCM16 小端）。
+     *
+     * 给 iOS 的 `AVAudioPlayer` 用 —— 它需要一份完整的数据而不是流式缓冲，
+     * 这样回放完全脱离我们的 `AVAudioEngine` 图，
+     * **不会和采集线程抢播放器的内部锁**（真机实测过那种卡死）。
+     *
+     * 非破坏性：录音环的内容不动。
+     */
+    fun exportReplayPcm16(seconds: Int): ByteArray {
+        val available = recorder.availableBytes()
+        val want = (seconds.coerceIn(1, 30).toLong() * sampleRate * 2L)
+            .coerceAtMost(available.toLong()).toInt()
+        if (want <= 2) return ByteArray(0)
+        val out = ByteArray(want)
+        val got = recorder.snapshotRecent(out, 0, want)
+        return if (got >= want) out else out.copyOf(maxOf(got, 0))
+    }
+
+    /**
+     * 把已录到的内容整体搬到另一个实例。
+     *
+     * ## 为什么要搬
+     *
+     * 重建音频引擎会换掉整个回放器（录音环随之丢掉）——
+     * 真机实测：回放前重建一次，回放就变成「没有数据」。
+     *
+     * ## 为什么在 Kotlin 里搬
+     *
+     * Swift 侧要逐个 `set(index:)` 写 280 万个 float，慢到能看出卡顿；
+     * 这里一次 `snapshotRecent` + 一次 `write` 就完了，
+     * 而且**非破坏性**（原实例的内容还在）。
+     *
+     * ## 名字里的坑
+     *
+     * 别叫 `copyRecordingTo` —— ObjC 里以 `copy` 开头的方法属于
+     * 「copy 方法家族」（带内存管理语义），Kotlin/Native 会自动加
+     * `do` 前缀改名成 `doCopyRecordingTo`，Swift 侧按原名找不到。
+     */
+    fun transferRecordingTo(target: ReplayBridge) {
+        val available = recorder.availableBytes()
+        if (available <= 2) return
+        val snapshot = ByteArray(available)
+        val got = recorder.snapshotRecent(snapshot, 0, available)
+        if (got > 0) target.recorder.write(snapshot, 0, got)
+    }
+
     /** 清空录音缓冲。 */
     fun clear() {
         recorder.clear()
+    }
+
+    /**
+     * 把录音环裁到最近 [seconds] 秒。
+     *
+     * ## 为什么需要
+     *
+     * 录音环容量是 30 秒，而显示窗口（也是回放窗口）默认 10 秒。
+     * 不裁的话，环里会留着**窗口以外**的旧内容 ——
+     * 真机上表现为「回放听起来放了两遍」：上一次监听唱的还留在环里，
+     * 这次的回放窗口把两段都包进去了。
+     *
+     * 裁剪之后，一条不变量成立：**回放的内容 == 曲线上显示的那一段**。
+     */
+    fun trimRecording(seconds: Int) {
+        val available = recorder.availableBytes()
+        val keep = (seconds.coerceIn(1, 30).toLong() * sampleRate * 2L)
+            .coerceAtMost(available.toLong()).toInt()
+        if (keep <= 2 || keep >= available) return
+
+        val snapshot = ByteArray(keep)
+        val got = recorder.snapshotRecent(snapshot, 0, keep)
+        if (got <= 0) return
+        recorder.clear()
+        recorder.write(snapshot, 0, got)
     }
 
     /**

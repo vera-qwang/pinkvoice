@@ -7,6 +7,18 @@ struct CurvePoint {
     let hz: Double
     /// 清晰度（0..1）。低于 0.3 的帧不画（和 Android 版同一把尺子）。
     let clarity: Double
+
+    /// 标成"无声"（丢掉过短的段时用）。
+    var asUnvoiced: CurvePoint {
+        CurvePoint(hz: 0, clarity: 0, rms: 0, timeNs: timeNs)
+    }
+
+    /// 这一帧的 RMS 电平。
+    ///
+    /// 光看清晰度不够：环境里 ~100 Hz、-68 dBFS 的嗡嗡声（空调/风扇）
+    /// 也能通过清晰度门槛，被画成一条一直在响的线。
+    /// 所以画线时还要过 `voicedMinRms` 这道电平门（和读数同一个判据）。
+    let rms: Double
     /// **绝对**时间戳（纳秒，墙钟）。
     ///
     /// ## 为什么存绝对时刻，而不是「几秒前」
@@ -104,6 +116,12 @@ struct PitchCurveView: View {
     /// 而核心里有 `VoiceBands.BOUNDARY_HZ`，两个数字各改各的迟早对不上。
     let bandBoundaryHz: Double
 
+    /// 「有声」的最低电平（RMS）—— 和读数、和统计同一个判据。
+    let voicedMinRms: Double
+
+    /// 「有声」的清晰度阈值（也来自共享核心）。
+    let voicedClarity: Double
+
     /// 主色板。
     let palette: VoicePalette
 
@@ -198,32 +216,75 @@ struct PitchCurveView: View {
         let points = pointsProvider()
         guard points.count > 1 else { return }
 
+        // 裁剪到绘图区：窗口外的线段直接裁掉 ——
+        // 既不会压住左右刻度文字，也不会像「夹紧坐标」那样
+        // 在左边缘堆出竖线（真机实测过的那个竖直红线）。
+        //
+        // `GraphicsContext` 是值类型：`clip` 只作用于这个局部拷贝，
+        // 但绘制指令写回的是同一块画布，所以这里裁剪是有效的。
+        var context = context
+        context.clip(to: Path(CGRect(
+            x: plot.left, y: plot.top, width: plot.width, height: plot.height
+        )))
+
         var path = Path()
         var started = false
+
+        // **丢掉过短的有声段**（< 4 帧 ≈ 64 ms）。
+        //
+        // 真机实测：每句话开头会闪一个 G2（≈100 Hz）——
+        // 句首噪声门打开的那几帧里，环境的 100 Hz 嗡声和起音冲击
+        // 一起被 YIN 抓成低音，持续 3~4 帧就消失。
+        //
+        // 跟踪器的起音确认（3 帧）挡不住它，而加长确认帧会破坏
+        // 低音滑音（候选计数会被上升的音高重置）。所以在**绘图**这边
+        // 事后过滤：整段有声区间只要不足 4 帧，就不画。
+        let minRunFrames = 4
+        // 预扫一遍：把过短的有声段标记成"无声"（`hz = 0`），
+        // 下面的绘制循环遇到它自然就断线了。
+        var drawPoints = points
+        var scan = 0
+        while scan < drawPoints.count {
+            let voiced = drawPoints[scan].hz > 0
+                && drawPoints[scan].clarity >= voicedClarity
+                && drawPoints[scan].rms >= voicedMinRms
+            guard voiced else {
+                scan += 1
+                continue
+            }
+            var end = scan
+            while end < drawPoints.count,
+                  drawPoints[end].hz > 0,
+                  drawPoints[end].clarity >= voicedClarity,
+                  drawPoints[end].rms >= voicedMinRms {
+                end += 1
+            }
+            if end - scan < minRunFrames {
+                for k in scan..<end { drawPoints[k] = drawPoints[k].asUnvoiced }
+            }
+            scan = end
+        }
+
         var lastTimeNs: Int64 = 0
         // 最后一个「画出来的」点 —— 用来把右边缘填满（见下面的说明）。
         var lastDrawnHz: Double = 0
         var lastDrawnTimeNs: Int64 = 0
 
-        for point in points {
+        for point in drawPoints {
             // 横坐标按**这一帧的时刻**算，不是按数据到达的时刻 ——
             // 曲线因此是**匀速**滚动的（每帧走一样的距离），
             // 而不是「数据到一批就跳一下」。
-            // 夹进绘图区：超出窗口的点会落到左右刻度栏上，
-            // 压住音名/频率文字（Android 那边一直是 `coerceIn(0, 1)`）。
-            let px = min(
-                max(
-                    plot.left + x(
-                        timeNs: point.timeNs,
-                        nowNs: nowNs,
-                        width: plot.width,
-                        windowSeconds: windowSeconds
-                    ),
-                    plot.left
-                ),
-                plot.right
+            // **不要夹坐标** —— 夹紧会把窗口外的几个点全压到 `plot.left`，
+            // 同一 x 上不同 y 的两个点连起来就是**一条竖线**
+            //（真机实测：曲线滚到最左端时出现竖直红线）。
+            // 越界交给 Canvas 裁剪（见函数开头的 `context.clip`）。
+            let px = plot.left + x(
+                timeNs: point.timeNs,
+                nowNs: nowNs,
+                width: plot.width,
+                windowSeconds: windowSeconds
             )
-            if point.hz <= 0 || point.clarity < 0.3 {
+            if point.hz <= 0 || point.clarity < voicedClarity || point.rms < voicedMinRms {
                 // 断点：不连线
                 started = false
                 continue
@@ -308,7 +369,7 @@ struct PitchCurveView: View {
             // 如果最后 200 ms 已经静音了，它会把更早的音高捞出来，
             // 在右边缘拉一条**没有数据支撑的平线**（看起来像"还在唱"）。
             if nowNs - point.timeNs > 120_000_000 { break }
-            if point.hz > 0, point.clarity >= 0.3 {
+            if point.hz > 0, point.clarity >= voicedClarity, point.rms >= voicedMinRms {
                 recent.append(point.hz)
                 if recent.count == 7 { break }
             }

@@ -660,6 +660,67 @@ iOS 用 `tanh(x * gain) * 0.95`：响的时候被压住，不爆。
 判据要收紧到「格式真的变了」：`engine.inputNode.outputFormat` 的速率
 与 `AVAudioSession.sampleRate` 不一致（即 48k ↔ 24k 这种）。
 
+### 9.8 回放：必须走媒体通道，而且要靠自己的定时泵
+
+2026-12-13 真机联调。回放从「没声音 → 声音小 → 有底噪」逐层修下来，
+最后落成下面这套结构。
+
+#### 1. 会话：回放期间切 `.playback`
+
+`.playAndRecord` + `.defaultToSpeaker` 在 iOS 里属于**通话场景**，
+走的是**通话音量曲线** —— 同一个系统音量滑块位置，比媒体播放低 6~10 dB。
+这就是「回放怎么调都小」的根因（Android 用 `STREAM_MUSIC`，从来没这个问题）。
+
+所以回放时切成 `.playback`（媒体通道），结束后切回来。
+
+#### 2. 切通道的三个连带问题（都会让回放彻底没声）
+
+| 现象 | 原因 | 修法 |
+|---|---|---|
+| `kAUStartIO` 失败 | IO 单元还是按 `.playAndRecord` 建的 | 切通道后**重建引擎** |
+| `replay: no data` | 重建把 `ReplayPlayer` 换掉，录音环跟着丢 | 重建前后**搬录音**（`ReplayBridge.transferRecordingTo`，在 Kotlin 里搬，非破坏性） |
+| 切回后采集死掉 | `setCategory` 在会话激活状态下改，`.measurement` 不生效 | 先 `deactivate()` 再 `configure()` |
+
+#### 3. `pump()` 必须有第二个驱动源
+
+`pump()` 原本只从**输入 tap** 里调用（靠"每来一块采集就喂同样多的回放数据"控节奏）。
+媒体通道下**没有 tap** → 播放器永远空着。
+
+所以回放期间用一个 **40 ms 的定时泵**喂数据。
+注意：**不要**在 `ReplayPlayer.start()` 里自动开泵 —— 那会让单测的
+缓冲计数变得不确定（`testWholeChunkFitsInOneBuffer` 就是这么挂的）。
+交给调用方在「播放模式启动完成」后调 `beginAutoPump()`。
+
+#### 4. 响度：按 RMS 归一化 + 相对电平的噪声门
+
+回放素材的原始电平很低（`.measurement` 模式没有 AGC，实测约 **-45 dBFS**），
+所以要放大 50~80 倍 —— 底噪（约 -65 dBFS）会被一起放大成 -30 dBFS，
+**扬声器上听不出来，耳机上就是一层明显的沙沙声**。
+
+两道处理：
+
+1. **RMS 归一化**到 -14 dBFS × 音量（用整段录音的 RMS **预置**增益，
+   不要从 1 慢慢追 —— 短回放会全程处于"增益还没到位"的状态）；
+2. **噪声门**，门限 = 「录音 RMS − 15 dB」。绝对值门限没用：
+   不同录音的电平差 20 dB 以上。
+
+#### 5. 一条不变量：回放内容 == 曲线窗口
+
+- 每次**开始监听**清空录音环（否则它会跨会话累积，回放听起来像"放了两遍"）；
+- 回放前把环**裁到窗口长度**（`trimRecording(seconds:)`）。
+
+#### 6. 工频嗡声：`.measurement` + 陷波，而不是换 `.voiceChat`
+
+iOS 每句话开头会闪一个 G2（≈100 Hz）：`.measurement` 关掉了系统的高通，
+环境工频的二次谐波原封不动进分析器；而 Android 的 `VOICE_RECOGNITION`
+采集源自带 ~80–100 Hz 高通，所以没这个现象。
+
+试过换 `.voiceChat`：嗡声是没了，但它**和 Bluetooth HFP 打架** ——
+真机上连 AirPods 后采集重启卡死（`dataArrival=0.0Hz`），整机没声音，已回退。
+
+最终做法：共享核心加 **100 Hz 陷波**（Q=8，只挖 ±6 Hz），
+三个单测守着（100 Hz 削 ≥10 dB / 400 Hz 不受影响 / 98 Hz + 谐波仍检出）。
+
 ## 10. iOS 端的隐私边界（与 Android 不同，必须说清楚）
 
 Android 主版的「**没有 INTERNET 权限**」是**系统级可验证**的承诺。

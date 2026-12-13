@@ -58,6 +58,32 @@ class PitchPipeline(
         cutOffRatio = 6800.0 / captureRate,
     )
 
+    /**
+     * 100 Hz 陷波（工频嗡声的二次谐波）。
+     *
+     * ## 为什么必须有
+     *
+     * 两端对「环境嗡声」的处理本来就不一样：
+     *
+     * - **Android** 用 `VOICE_RECOGNITION` 采集源，多数机型在这个源上
+     *   带 **~80–100 Hz 高通 + 噪声抑制**，嗡声进不了分析器；
+     * - **iOS** 用 `.measurement` 模式，刻意关掉所有系统处理（为了读数准确），
+     *   嗡声原封不动进分析器。
+     *
+     * 结果：真机上 iOS 每句话开头会闪一个 G2（≈100 Hz）—— 句首噪声门/
+     * 掩蔽状态一变，那 100 Hz 就被 YIN 当成音高；Android 没有这个现象。
+     *
+     * ## 为什么是陷波而不是高通
+     *
+     * 高通（比如 100 Hz）会把 65–100 Hz 全砍掉，而这个 App 支持到 65 Hz
+     * （C2，男低音）。陷波只挖掉 100 Hz 附近 ±6 Hz，其他频段原样通过；
+     * 就算真唱 G2（98 Hz），基频被削几 dB，谐波仍在 —— YIN 靠周期性判断，
+     * 照样认得出 G2。
+     *
+     * 放在**抽取之前**（48 kHz 域）：频率低、Q 小，用双二阶足够。
+     */
+    private val humNotch = BiquadNotch(sampleRate = captureRate, centerHz = 100.0, q = 8.0)
+
     /** YIN 检测器。 */
     private val detector = YinPitchDetector(sampleRate = analysisRate)
 
@@ -257,6 +283,8 @@ class PitchPipeline(
      * @return 抽取之后（16 kHz 域）的样本数
      */
     fun process(capture: FloatArray, count: Int, timeNs: Long, suspended: Boolean = false): Int {
+        // 先挖掉工频嗡声（见 `humNotch`）。
+        humNotch.process(capture, count)
         val m = decimate(capture, count)
         detect(m, timeNs, suspended)
         return m
@@ -264,6 +292,7 @@ class PitchPipeline(
 
     /** 重新开始（停止监听时调用，避免上一段的残留状态影响下一段）。 */
     fun reset() {
+        humNotch.reset()
         decimator.reset()
         detector.reset()
         history.clear()

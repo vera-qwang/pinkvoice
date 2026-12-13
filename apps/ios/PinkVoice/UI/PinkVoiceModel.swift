@@ -44,6 +44,17 @@ enum ThemeMode: String, CaseIterable {
 ///
 /// 分析算法、频率换算、音名 —— 全在共享核心里（`PinkVoiceCore`），
 /// 和 Android 共用同一份实现。这样两端读数必然一致。
+/// 从共享核心读的默认值。
+///
+/// 单独放一个 enum 是因为 `PinkVoiceModel` 的属性初始化器
+/// 不能访问实例成员（`analyzer` 是实例属性）。
+private enum PinkVoiceDefault {
+    /// -50 dBFS 对应的降噪档位。
+    static let noiseLevel: Double = PitchAnalyzerBridge(
+        captureRate: 48000, analysisRate: 16000
+    ).defaultNoiseLevel
+}
+
 @MainActor
 final class PinkVoiceModel: ObservableObject {
 
@@ -254,6 +265,94 @@ final class PinkVoiceModel: ObservableObject {
         didSet { UserDefaults.standard.set(rangeMax, forKey: Keys.rangeMax) }
     }
 
+    /// 频率范围的合法边界与最小跨度（**和 Android 的 `FrequencyRange` 一致**）。
+    static let minRangeHz: Double = 40
+    static let maxRangeHz: Double = 1000
+    /// 最小跨度（对数空间，≈ 1.22 倍 = 约 3.5 个半音）。
+    static let minLogSpan: Double = 0.2
+
+    /// 按**对数空间**平移（保持视觉跨度不变）。
+    ///
+    /// ## 为什么必须在对数空间
+    ///
+    /// 频率轴是**对数**的（人耳对音高是等比感知）。
+    /// 之前是直接给上下限加一个固定的 Hz 值（`高度 × 0.4`）——
+    /// 跨度不变的线性平移，落在对数轴上等价于**改变了缩放级别**：
+    /// 80–270 往上拖 100 pt 会变成 40–230，看起来是"放大了"而不是"平移了"。
+    ///
+    /// Android 一直是在对数空间平移的（`FrequencyRange.pan`），
+    /// 这里对齐。
+    func panRange(deltaY: Double, height: Double) {
+        guard height > 0, deltaY != 0 else { return }
+        var lo = log(rangeMin)
+        var hi = log(rangeMax)
+        let span = hi - lo
+        let delta = deltaY * span / height
+        lo += delta
+        hi += delta
+        applyLogRange(lo, hi, span: span)
+    }
+
+    /// 捏合缩放（`scale > 1` 放大，看得更细）。
+    func zoomRange(scale: Double) {
+        guard scale > 0 else { return }
+        var lo = log(rangeMin)
+        var hi = log(rangeMax)
+        let center = (lo + hi) / 2
+        var span = (hi - lo) / scale
+        span = min(max(span, PinkVoiceModel.minLogSpan), maxLogSpan())
+        lo = center - span / 2
+        hi = center + span / 2
+        applyLogRange(lo, hi, span: span)
+    }
+
+    /// 整个可用的对数跨度。
+    private func maxLogSpan() -> Double {
+        log(PinkVoiceModel.maxRangeHz) - log(PinkVoiceModel.minRangeHz)
+    }
+
+    /// 把对数范围夹回合法区间（不改变跨度）。
+    private func applyLogRange(_ newLo: Double, _ newHi: Double, span: Double) {
+        let lo = log(PinkVoiceModel.minRangeHz)
+        let hi = log(PinkVoiceModel.maxRangeHz)
+        var a = newLo
+        var b = newHi
+        if b - a < PinkVoiceModel.minLogSpan {
+            // 太窄：以中心为轴撑到最小跨度。
+            let center = (a + b) / 2
+            a = center - PinkVoiceModel.minLogSpan / 2
+            b = center + PinkVoiceModel.minLogSpan / 2
+        }
+        if a < lo { a = lo; b = lo + span }
+        if b > hi { b = hi; a = hi - span }
+        rangeMin = exp(a)
+        rangeMax = exp(b)
+    }
+
+    /// 规范化频率范围（启动时调用）。
+    ///
+    /// 修掉三种「正常 UI 写不出来、但旧版本/外部写入能造出来」的坏值：
+    /// 1. NaN / ±∞；
+    /// 2. 超出 40–1000；
+    /// 3. 下限 ≥ 上限（滑块能拖成「400–100」并持久化）。
+    ///
+    /// 坏值不修会直接崩：`rangeMin = 0` → `midiOf(0) = -∞` →
+    /// `Int(-∞)` 运行时 trap（曲线刻度就是这么算的）。
+    func sanitizeFrequencyRange() {
+        var lo = rangeMin
+        var hi = rangeMax
+        if !lo.isFinite { lo = PinkVoiceModel.defaultRangeMin }
+        if !hi.isFinite { hi = PinkVoiceModel.defaultRangeMax }
+        if lo < PinkVoiceModel.minRangeHz { lo = PinkVoiceModel.minRangeHz }
+        if hi > PinkVoiceModel.maxRangeHz { hi = PinkVoiceModel.maxRangeHz }
+        if hi - lo < 20 {
+            hi = min(PinkVoiceModel.maxRangeHz, lo + 20)
+            lo = min(lo, hi - 20)
+        }
+        if lo != rangeMin { rangeMin = lo }
+        if hi != rangeMax { rangeMax = hi }
+    }
+
     /// 频率范围（供曲线视图用）。
     var frequencyRange: ClosedRange<Double> {
         let lo = min(rangeMin, rangeMax)
@@ -334,6 +433,8 @@ final class PinkVoiceModel: ObservableObject {
             ?? PinkVoiceModel.defaultRangeMax
         analyzer.windowSeconds = Int32(windowSeconds)
         updateCurvePointCount()
+        // 持久化值可能被写坏（旧版本 / 外部写入）—— 启动时规范化一次。
+        sanitizeFrequencyRange()
 
         engine.onSamples = { [weak self] samples, offset, count, timeNs in
             self?.handleSamples(samples, offset: offset, count: count, timeNs: timeNs)
@@ -347,24 +448,29 @@ final class PinkVoiceModel: ObservableObject {
                 self.output = kind
                 // 插拔耳机要立刻反映到返听上：
                 // 插上 → 自动开返听；拔掉 → 自动退回「仅监测」。
+                // **回放期间一律不动采集**。
+                //
+                // 切到 `.playback` 本身就会触发路由变化通知 ——
+                // 那时会话没有输入，重启采集必然报「采集设备不可用」
+                //（真机实测：8 次重试全失败，然后弹错误）。
+                // 回放结束后由 `stopReplay()` 负责把采集切回来。
+                guard !self.isReplaying else { return }
                 if self.state.isRunning {
-                    self.applyMonitoring()
-                    // **光调返听不够** ——
+                    // ## 路由变化的处理顺序（真机踩出来的）
                     //
-                    // 路由一变（尤其连蓝牙：48 kHz → HFP 24 kHz），
-                    // `AVAudioEngine` 会被系统废掉：input tap **不再回调**，
-                    // 曲线和读数就冻在最后一帧（真机实测：`dataArrival=0.0Hz`）。
-                    // 所以要用**新路由**把采集整个重启一遍。
+                    // 三条都是实测结论：
                     //
-                    // ## 但只在**格式真的变了**时才重启
+                    // 1. **不要在停引擎之前动返听** —— `.voiceChat` + 切到 HFP 时，
+                    //    先 `applyMonitoring()` 再 `engine.stop()` 会卡死；
+                    // 2. **不要延后停引擎** —— 把 `engine.stop()` 放进后台重启里
+                    //    同样会卡死；
+                    // 3. **不要在这里 `deactivate()` + `configure()`** —— 也会卡死。
                     //
-                    // 会话激活 / 每次 setActive 本身也会发路由通知 ——
-                    // 无条件重启就会「重启 → 再发通知 → 再重启」死循环，
-                    // 采集永远起不来（真机实测：不连耳机的正常场景直接废掉）。
-                    //
-                    // 判据用「引擎记的格式 vs 会话的速率」：
-                    // 只有连蓝牙（48k ↔ 24k）这种真变化才会不一致。
-                    if !self.isRestartingCapture, self.engine.needsFormatRebuild {
+                    // 可靠的顺序只有一种：**立即同步停引擎**（这一步很快），
+                    // 然后交给 `restartCapture` 在后台「重建 → 启动 → 恢复返听」。
+                    // 返听由那次重建的收尾统一恢复，这里不要提前开。
+                    if !self.isRestartingCapture {
+                        self.engine.stop()
                         self.scheduleCaptureRestart()
                     }
                 }
@@ -488,6 +594,11 @@ final class PinkVoiceModel: ObservableObject {
         do {
             try AudioSession.configure(allowBluetooth: true)
             analyzer.reset()
+            // **每次开始监听都清空录音环**。
+            //
+            // 不清的话它会跨会话累积：上次唱的还留在里面，
+            // 这次的回放窗口把两段都包进去 → 听起来像"放了两遍"。
+            engine.replay.core.clear()
             try engine.start()
             output = engine.outputKind
             // 设置要显式推一遍 ——
@@ -509,8 +620,12 @@ final class PinkVoiceModel: ObservableObject {
         guard state.isRunning else { return }
         // 回放也要停 —— `engine.stop()` 里会做，这里显式写一遍意图。
         isReplaying = false
+        NSLog("[PVPerf] stop: monitor.stop begin")
         engine.monitor.stop()
+        NSLog("[PVPerf] stop: monitor.stop done")
+        NSLog("[PVPerf] stop: engine.stop begin")
         engine.stop()
+        NSLog("[PVPerf] stop: engine.stop done")
         AudioSession.deactivate()
         UIApplication.shared.isIdleTimerDisabled = false
         stopRefreshTimer()
@@ -550,40 +665,42 @@ final class PinkVoiceModel: ObservableObject {
     /// 形成啸叫，而且分析到的也是被延迟污染的声音。
     var canMonitor: Bool { output.canMonitor }
 
+    /// 「有声」的电平门限（RMS）—— 来自共享核心，曲线与读数共用。
+    var voicedMinRms: Double { analyzer.voicedMinRms }
+
+    /// 「有声」的清晰度门槛 —— 同样来自共享核心。
+    var voicedClarity: Double { analyzer.voicedClarity }
+
     /// 当前是不是「仅监测」模式。
     var isMonitorOnly: Bool { !canMonitor }
 
     /// 返听音量（0..1）。
-    @Published var monitorVolume: Double = 1.0 {
+    /// 音量（0–4，即 0–400%）。
+    ///
+    /// ## 默认 150% 而不是 100%
+    ///
+    /// 电平现在完全由系统 AGC（`.voiceChat`）决定，它比之前
+    /// 「我们的 AGC + RMS 归一化」那套低 3~6 dB —— 真机上
+    /// 回放（尤其耳机）偏小。
+    ///
+    /// 默认给 +3.5 dB，滑块的 400% 上限仍留 12 dB 余量。
+    @Published var monitorVolume: Double = 1.5 {
         didSet {
             engine.monitor.volume = Float(monitorVolume)
             engine.replay.volume = Float(monitorVolume)
         }
     }
 
-    /// 降噪强度（0..1）。
+    /// 降噪强度（0..1）—— **iOS 暂时不再使用**。
     ///
-    /// **只影响耳朵里听到的** —— 曲线和读数仍然是真实声音。
-    /// （分析走原始信号；见 `NoiseGateBridge` 的说明。）
-    @Published var noiseReductionLevel: Double = 0 {
-        didSet {
-            engine.monitor.noiseReductionLevel = noiseReductionLevel
-            engine.replay.noiseReductionLevel = noiseReductionLevel
-        }
-    }
+    /// iOS 用 `.voiceChat` 会话模式，系统已经做了降噪 + AGC；
+    /// 我们再做一遍就是三套增益叠加（真机听感是「刺啦」的削波失真）。
+    /// 保留这个属性只是为了让设置界面与 Android 的数据结构一致，
+    /// 实际不再推给播放器 —— 见 `VoiceProcessingChain` 的说明。
+    @Published var noiseReductionLevel: Double = PinkVoiceDefault.noiseLevel
 
-    /// 人声增强强度（0..1）。
-    ///
-    /// 把麦克风采到的很小的人声自动提到舒服的音量，再补一点清晰度。
-    ///
-    /// **只影响耳朵里听到的** —— 曲线和读数仍然是真实声音。
-    /// （分析走原始信号；见 `VoiceEnhancerBridge` 的说明。）
-    @Published var voiceEnhanceLevel: Double = 0.5 {
-        didSet {
-            engine.monitor.voiceEnhanceLevel = voiceEnhanceLevel
-            engine.replay.voiceEnhanceLevel = voiceEnhanceLevel
-        }
-    }
+    /// 人声增强强度（0..1）—— **iOS 暂时不再使用**（同上）。
+    @Published var voiceEnhanceLevel: Double = 0.5
 
     /// 开始回放最近 [windowSeconds] 秒。
     ///
@@ -592,29 +709,77 @@ final class PinkVoiceModel: ObservableObject {
     func startReplay() -> Bool {
         guard state.isRunning else { return false }
 
-        #if DEBUG
-        // —— 诊断：回放为什么小 ——
+        // 回放前把录音环裁到显示窗口 —— 保证「回放 == 曲线上那一段」。
+        engine.replay.core.trimRecording(seconds: Int32(windowSeconds))
+
+        // ## 按输出分流 + **回放期间一律不采集**
         //
-        // 三个可能的层级，一次全打出来：
-        // 1. 系统音量（`playAndRecord` 走的是**通话音量**，和媒体音量是分开的）；
-        // 2. 播放器音量（滑块的映射）；
-        // 3. 录音本身的电平（干声可能只有 -45 dBFS）。
+        // 分流解决**音量**，挂起采集解决**卡死**（两者缺一不可）：
+        //
+        // | 输出 | 链路 | 为什么 |
+        // |---|---|---|
+        // | 扬声器 / 有线 | `.playback` 媒体通道 | `.voiceChat` 给扬声器的输出增益明显偏低，外放又小又闷 |
+        // | 蓝牙 | 留在 `.playAndRecord` | 通话音量和媒体音量是两套，切过去回放会莫名其妙变小 |
+        //
+        // 两种情况下都要把采集挂起/停掉：音频线程不再回调，
+        // 就不可能和播放器抢锁（真机实测过「边采边放」的卡死）。
+        let useMediaPath = (output != .bluetooth)
+        if useMediaPath {
+            engine.stop()                      // 停引擎 + 摘 tap
+            AudioSession.configureForPlayback()
+            do {
+                try engine.startPlaybackOnly()
+            } catch {
+                NSLog("[PVPerf] replay: playback engine failed: %@", "\(error)")
+                stopReplay()
+                state = .failed(error.localizedDescription)
+                return false
+            }
+        } else {
+            engine.monitor.stop()
+            engine.suspendCapture()            // 只摘 tap，引擎继续跑输出
+        }
+        engine.replay.outputBoost = 1
+
+        #if DEBUG
         let session = AVAudioSession.sharedInstance()
-        NSLog("[PVPerf] replay vol sys=%.2f player=%.2f route=%@",
+        NSLog("[PVPerf] replay vol sys=%.2f player=%.2f mediaPath=%@ route=%@",
               session.outputVolume,
               engine.replay.volume,
+              useMediaPath ? "Y" : "N",
               AudioSession.describeRoute())
         #endif
 
-        let started = engine.replay.start(seconds: windowSeconds)
-        isReplaying = started
-        return started
+        guard engine.replay.start(seconds: windowSeconds) else {
+            NSLog("[PVPerf] replay: no data, rolling back")
+            stopReplay()
+            return false
+        }
+        // 采集已挂起，没有 tap 驱动 → 用播放器自己的定时泵喂数据。
+        engine.replay.beginAutoPump()
+        isReplaying = true
+        return true
     }
 
-    /// 停止回放。
+    /// 停止回放（并把采集切回录音通道）。
     func stopReplay() {
+        guard isReplaying else { return }
         engine.replay.stop()
         isReplaying = false
+
+        // 媒体通道进来的：会话是 `.playback`，要切回录音通道并重建采集；
+        // 蓝牙路径只挂起了 tap，重装即可。
+        if AudioSession.isPlaybackMode {
+            restartCapture(reconfigureSession: true)
+        } else {
+            do {
+                try engine.resumeCapture()
+                applyMonitoring()
+            } catch {
+                NSLog("[PVPerf] replay stop: resume capture failed: %@", "\(error)")
+                restartCapture(reconfigureSession: true)
+            }
+        }
     }
 
     /// 路由变化后，把采集**整个重启**一遍（防抖 0.3 秒）。
@@ -641,10 +806,10 @@ final class PinkVoiceModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
     }
 
-    private func restartCapture() {
+    private func restartCapture(reconfigureSession: Bool = false) {
         guard state.isRunning, !isRestartingCapture else { return }
         isRestartingCapture = true
-        NSLog("[PVPerf] restart capture (route settled)")
+        NSLog("[PVPerf] restart capture (reconfigure=%@)", reconfigureSession ? "Y" : "N")
 
         // ## 为什么整段搬到后台队列
         //
@@ -663,19 +828,45 @@ final class PinkVoiceModel: ObservableObject {
         let t0 = DispatchTime.now().uptimeNanoseconds
         audioRestartQueue.async { [weak self] in
             engine.stop()
+            if reconfigureSession {
+                // 从 `.playback` 切回录音通道（回放结束后走这里）。
+                //
+                // **必须先 deactivate**：会话还处于激活状态时改类别，
+                // 系统的输入处理（`.measurement` 模式）不会真正生效 ——
+                // 真机实测：切回来后环境底噪的 rms 从 0.0003 跳到 0.0076
+                //（放大约 20 倍，说明系统 AGC 又开上了），
+                // 于是 100 Hz 嗡声越过门限被当成音高，读数全是错的。
+                AudioSession.deactivate()
+                try? AudioSession.configure(allowBluetooth: true)
+            }
             engine.rebuildEngine()
             analyzer.reset()
+
+            // **带重试**：刚切完会话时输入设备还没就绪
+            //（`inputNumberOfChannels == 0`），立刻装 tap 会报
+            //「采集设备不可用」。系统通常 100~300 ms 内就绪。
             var failure: String?
-            do {
-                try engine.start()
-            } catch {
-                failure = error.localizedDescription
+            var started = false
+            for attempt in 0..<8 {
+                do {
+                    try engine.start()
+                    started = true
+                    break
+                } catch {
+                    failure = error.localizedDescription
+                    #if DEBUG
+                    NSLog("[PVPerf] capture start attempt %d failed: %@",
+                          attempt + 1, error.localizedDescription)
+                    #endif
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
             }
             let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+            let failureMessage = started ? nil : failure
             Task { @MainActor in
                 guard let self else { return }
                 self.isRestartingCapture = false
-                if let failure {
+                if let failure = failureMessage {
                     NSLog("[PVPerf] restart capture failed in %.0f ms: %@", ms, failure)
                     self.state = .failed(failure)
                 } else {
@@ -693,10 +884,7 @@ final class PinkVoiceModel: ObservableObject {
     private func pushMonitorSettings() {
         engine.monitor.volume = Float(monitorVolume)
         engine.replay.volume = Float(monitorVolume)
-        engine.monitor.noiseReductionLevel = noiseReductionLevel
-        engine.replay.noiseReductionLevel = noiseReductionLevel
-        engine.monitor.voiceEnhanceLevel = voiceEnhanceLevel
-        engine.replay.voiceEnhanceLevel = voiceEnhanceLevel
+        // 电平交给系统 AGC（`.voiceChat`）—— 我们不再做降噪/人声增强。
     }
 
     /// 把「有没有耳机」这个事实落实到返听开关上。
@@ -897,9 +1085,15 @@ final class PinkVoiceModel: ObservableObject {
         // 那时候没人调 `stopReplay()`，
         // 界面就会一直显示「■ 停止」，看着像卡住了。
         //
-        // 所以这里 30 Hz 对一次账：引擎说放完了，界面就跟着改。
+        // 所以这里 30 Hz 对一次账：引擎说放完了就**走完整的收尾**
+        //（`stopReplay` 里还要把音频会话从 `.playback` 切回 `.playAndRecord`
+        //  并重建采集 —— 只改标志位的话采集永远起不来）。
         if isReplaying != engine.replay.isReplayingNow {
-            isReplaying = engine.replay.isReplayingNow
+            if engine.replay.isReplayingNow {
+                isReplaying = true
+            } else {
+                stopReplay()
+            }
         }
 
         // 偏差指针：夹到 ±50（量程之外没有意义）。
@@ -919,10 +1113,15 @@ final class PinkVoiceModel: ObservableObject {
         // 数据本身每 102 ms 才来一批（iOS 内置麦的缓冲是 4800 帧），
         // 30 Hz 重建纯属浪费 —— 曲线视图按 vsync 重绘，
         // 滚动的匀速由**帧的时刻**决定，不由数据到达决定。
-        curveTick += 1
-        if curveTick % 3 == 0 {
-            refreshCurve()
-        }
+        // **每次刷新都重建曲线数据**（30 Hz）。
+        //
+        // 之前是每 3 次才重建一次（≈10 Hz）—— 真机上看着一顿一顿，
+        // 因为数据 100 ms 才更新一次、而画面按 vsync 在跑。
+        //
+        // 当时节流是担心开销，但实测一次重建只要 0.12~0.31 ms
+        //（主线程刷新总耗时也在 0.3 ms 量级），30 Hz 下约 1% CPU，
+        // 完全没有省的必要。
+        refreshCurve()
 
         #if DEBUG
         // —— 诊断：当前读数（每 10 次刷新打一行，约 3 次/秒）——
@@ -997,11 +1196,6 @@ final class PinkVoiceModel: ObservableObject {
     /// 不挡住的话就是「重启 → 通知 → 重启」的死循环。
     private var isRestartingCapture = false
 
-    /// 曲线重建的节流计数（每 3 次刷新重建一次 ≈ 10 Hz）。
-    ///
-    /// 名字里没有 `diag` —— 这是**功能**，不是诊断：
-    /// 数据每 102 ms 才来一批，30 Hz 重建数组是纯浪费。
-    private var curveTick = 0
 
     #if DEBUG
     private var diagRefresh = 0

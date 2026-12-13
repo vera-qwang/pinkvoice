@@ -4,6 +4,7 @@ import com.vera.pinkvoice.audio.AnalysisTiming
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
 import com.vera.pinkvoice.audio.PitchPipeline
+import com.vera.pinkvoice.audio.NoiseGate
 import com.vera.pinkvoice.audio.PitchStats
 import com.vera.pinkvoice.audio.VoiceBands
 import kotlin.concurrent.Volatile
@@ -288,7 +289,8 @@ class PitchAnalyzerBridge(
      */
     fun currentIsVoiced(): Boolean {
         val s = currentSample() ?: return false
-        return PitchStats.isVoiced(s.hz, s.clarity)
+        // 带电平门限：环境底噪（-68 dBFS 的 100 Hz 嗡嗡声）不算有声。
+        return PitchStats.isAudible(s.hz, s.clarity, s.rms)
     }
 
     /**
@@ -308,6 +310,17 @@ class PitchAnalyzerBridge(
      * 核心改阈值时它们不会跟着变，就会出现「曲线断了但读数还有值」。
      */
     val voicedClarity: Double get() = PitchStats.VOICED_CLARITY.toDouble()
+
+    /** 「有声」的最低电平（RMS）。曲线画线也要用同一个门限。 */
+    val voicedMinRms: Double get() = PitchStats.MIN_VOICED_RMS.toDouble()
+
+    /**
+     * 默认降噪强度（0..1）= -50 dBFS 对应的档位。
+     *
+     * 两端共用这一个数（详见 `NoiseGate.DEFAULT_THRESHOLD_DB` 的说明）——
+     * 之前 iOS 默认 0（完全旁路）、Android 默认 0.44，同一个 App 两套听感。
+     */
+    val defaultNoiseLevel: Double get() = NoiseGate.DEFAULT_LEVEL.toDouble()
 
     /**
      * 频率 → 音名（比如 220 Hz → 「A3」）。

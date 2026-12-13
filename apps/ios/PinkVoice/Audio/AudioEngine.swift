@@ -100,6 +100,10 @@ final class AudioEngine {
     ///
     /// **必须在主线程调用**（要动音频图和播放器节点）。
     func rebuildEngine() {
+        // 录音环挂在 `ReplayPlayer` 里，重建整个换新会把录音丢掉 ——
+        // 真机实测：不回放前重建一次引擎，回放就变成「没有数据」。
+        let oldReplay = replay
+
         engine.stop()
         let fresh = AVAudioEngine()
         engine = fresh
@@ -108,6 +112,13 @@ final class AudioEngine {
         tapInstalled = false
         converter = nil
         isRunning = false
+        tapFormatResolved = nil
+
+        // 录音整体搬过去（在 Kotlin 里搬，非破坏性、不经过逐样本编组）。
+        oldReplay.core.transferRecordingTo(target: replay.core)
+        #if DEBUG
+        NSLog("[PVPerf] carried over recording: %d bytes", replay.core.recordedBytes())
+        #endif
     }
 
     /// 正在采集吗。
@@ -139,6 +150,9 @@ final class AudioEngine {
     /// Swift 的 `try/catch` 抓不住 → **直接崩溃**。
     private var tapInstalled = false
 
+    /// 校验通过的 tap 格式（`start` 里用一次）。
+    private var tapFormatResolved: AVAudioFormat?
+
     /// 分析域数据回调（16 kHz）。
     ///
     /// AI 实时语音的上行音频要的就是这份数据 ——
@@ -157,24 +171,79 @@ final class AudioEngine {
     /// 启动采集。
     ///
     /// - Throws: 引擎启动失败（一般是权限或设备被占用）。
+    /// 挂起采集：**只摘掉 input tap**，引擎继续跑（输出照常）。
+    ///
+    /// 回放期间用它 —— 音频线程不再回调，也就不会和播放器抢锁
+    ///（真机实测过那种卡死）。
+    func suspendCapture() {
+        guard tapInstalled else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+        #if DEBUG
+        NSLog("[PVPerf] capture suspended")
+        #endif
+    }
+
+    /// 恢复采集：把 tap 重新装上（引擎一直在跑，不需要重建）。
+    func resumeCapture() throws {
+        guard !tapInstalled else { return }
+        try start()
+        #if DEBUG
+        NSLog("[PVPerf] capture resumed")
+        #endif
+    }
+
+    /// 纯播放模式启动（回放用）：**不装 input tap**。
+    ///
+    /// 回放期间会话被切成 `.playback`（媒体通道），没有输入；
+    /// 而且 IO 单元仍是按 `.playAndRecord` 建的 —— 直接 start 会报
+    /// `PerformCommand(*ioNode, kAUStartIO, ...)`，所以必须重建引擎。
+    ///
+    /// 录音不会丢：`rebuildEngine()` 会把录音整体搬过去。
+    func startPlaybackOnly() throws {
+        guard !isRunning else { return }
+        rebuildEngine()
+        engine.prepare()
+        try engine.start()
+        isRunning = true
+        #if DEBUG
+        NSLog("[PVPerf] engine started playback-only: %@", AudioSession.describeRoute())
+        #endif
+    }
+
     func start() throws {
         guard !isRunning else { return }
 
-        // **先确认引擎记的格式是现在的硬件格式**。
+        // **每次都从一张全新的音频图开始**。
         //
-        // 路由刚切过（连上 AirPods）时，引擎会报旧格式，
-        // 拿它装 tap 就是那个抓不住的 ObjC 异常（闪退）。
-        if AudioEngine.needsRebuild(engine: engine) {
+        // 只按「格式变了」重建是不够的 —— 真机实测（蓝牙 HFP）：
+        // 停止 → 再开始监听时格式没变（24 kHz），于是复用了旧引擎，
+        // `engine.start()` 成功、返听在播，但 **input tap 再也不回调**
+        //（`dataArrival=0.0Hz`），界面上什么都没了、返听也成了空信号。
+        //
+        // 复用旧图这条路在蓝牙/路由切换后太脆：`reset()` 刷不干净。
+        // 全新建图的代价约 250 ms（一次「开始监听」），
+        // 录音会由 `rebuildEngine()` 整体搬过去，不会丢。
+        //
+        // 格式校验 (`validatedTapFormat`) 仍然保留 —— 它是防崩溃的最后一道。
+        rebuildEngine()
+
+        // **装 tap 之前必须确认节点格式 == 会话格式**（见 `validatedTapFormat`）。
+        if let resolved = AudioEngine.validatedTapFormat(engine: engine) {
+            tapFormatResolved = resolved
+        } else {
             rebuildEngine()
+            guard let resolved = AudioEngine.validatedTapFormat(engine: engine) else {
+                throw AudioEngineError.inputUnavailable
+            }
+            tapFormatResolved = resolved
         }
-
-        let input = engine.inputNode
-        let format = AudioEngine.tapFormat(for: input)
-
-        // 会话没激活 / 没有麦克风时，格式是空的（采样率 0）。
-        guard let format, format.sampleRate > 0, format.channelCount > 0 else {
+        guard let format = tapFormatResolved,
+              format.sampleRate > 0, format.channelCount > 0 else {
             throw AudioEngineError.inputUnavailable
         }
+        // 重建过引擎就必须重新取节点，否则装 tap 还是旧节点。
+        let input = engine.inputNode
 
         // 采集速率**不是 App 能定的** —— 它由当前的音频路由决定：
         // 内置麦是 48 kHz，插上 AirPods 走蓝牙 HFP 链路就变成 24 kHz。
@@ -472,6 +541,34 @@ final class AudioEngine {
     ///
     /// 会话的 `sampleRate` 才是路由切换后的**权威值**，
     /// 所以两者不一致时**以会话为准**重建一个格式。
+    /// 校验过的 tap 格式：节点格式必须和**会话的采样率与声道数**一致。
+    ///
+    /// 不一致返回 `nil`（调用方重建引擎重试）—— **绝不拿不一致的格式装
+    /// tap**：`installTap` 遇到格式不匹配抛的是 ObjC 异常，Swift 抓不住。
+    ///
+    /// 真机踩过：回放期间切成 `.playback`（无输入），切回来后输入节点
+    /// 报的是 2 声道（麦克风实际单声道）→ 直接崩在 installTap 上。
+    private static func validatedTapFormat(engine: AVAudioEngine) -> AVAudioFormat? {
+        let session = AVAudioSession.sharedInstance()
+        let sessionRate = session.sampleRate
+        let sessionChannels = session.inputNumberOfChannels
+        guard sessionRate > 0, sessionChannels > 0 else { return nil }
+
+        let nodeFormat = engine.inputNode.outputFormat(forBus: 0)
+        guard nodeFormat.sampleRate > 0, nodeFormat.channelCount > 0 else { return nil }
+        let channels = max(1, min(2, nodeFormat.channelCount))
+        guard abs(nodeFormat.sampleRate - sessionRate) < 0.5,
+              channels == sessionChannels else {
+            #if DEBUG
+            NSLog("[PVPerf] tap format mismatch: node=%.0fHz/%dch session=%.0fHz/%dch",
+                  nodeFormat.sampleRate, nodeFormat.channelCount,
+                  sessionRate, sessionChannels)
+            #endif
+            return nil
+        }
+        return nodeFormat
+    }
+
     private static func tapFormat(for input: AVAudioInputNode) -> AVAudioFormat? {
         let nodeFormat = input.outputFormat(forBus: 0)
         let sessionRate = AVAudioSession.sharedInstance().sampleRate

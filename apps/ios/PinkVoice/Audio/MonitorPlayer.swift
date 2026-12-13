@@ -118,7 +118,9 @@ final class MonitorPlayer {
         NSLog("[PVPerf] monitor: refill begin")
         refillPool()
         NSLog("[PVPerf] monitor: refill done, play begin")
-        player.play()
+        controlQueue.async { [weak self] in
+            self?.player.play()
+        }
         isRunning = true
         NSLog("[PVPerf] monitor: play done")
     }
@@ -126,7 +128,14 @@ final class MonitorPlayer {
     /// 停止返听。
     func stop() {
         guard isRunning else { return }
-        player.stop()
+        isRunning = false
+        // **`player.stop()` 放后台**（见 `controlQueue`）。
+        // 它要同步到播放器的命令队列，而那个队列在等渲染线程 ——
+        // 渲染线程不响应时主线程会死等（真机实测：回放中点停止，
+        // 间歇性卡住、难复现）。
+        controlQueue.async { [weak self] in
+            self?.player.stop()
+        }
         lock.lock()
         inFlight = 0
         lock.unlock()
@@ -162,9 +171,22 @@ final class MonitorPlayer {
         didSet { player.volume = isMuted ? 0 : volume }
     }
 
-    /// 音量（0..1）。
+    /// 音量（**0..4，即 0–400%**）。
+    ///
+    /// ## 为什么能到 200%
+    ///
+    /// 播放器的硬件音量上限是 1.0，超过 100% 的部分走**软件增益**
+    /// （`VoiceProcessingChain.gain`，配软削波）——
+    /// 和 Android 的 `applyPcm16Gain` 是同一个思路。
+    ///
+    /// 麦克风原始电平约 -45 dBFS，只到 100% 的话一点余量都没有；
+    /// Android 那边滑块是 0–200%，两端现在一致了。
     var volume: Float = 1.0 {
-        didSet { player.volume = isMuted ? 0 : max(0, min(1, volume)) }
+        didSet {
+            let v = max(0, min(VoiceProcessingChain.maxGain, volume))
+            player.volume = isMuted ? 0 : min(1, v)
+            // >100% 的软件增益在 `write` 里叠加（见那里的说明）。
+        }
     }
 
     /// 写入一块采集数据（返听用）。
@@ -179,68 +201,37 @@ final class MonitorPlayer {
     func write(_ samples: [Float], count: Int) {
         guard isRunning, count > 0 else { return }
 
-        // 降噪（共享实现，参数与 Android 版一致）。
+        // **不做任何二次处理** —— 电平交给系统 AGC。
         //
-        // ## 为什么复用缓冲
+        // ## 为什么去掉了降噪门和人声增强
         //
-        // 这段代码在**音频线程**上跑。每块都新分配数组的话，
-        // 分配器抖动可能造成爆音 —— 50 块/秒 × 3 个数组不算多，
-        // 但音频线程上的分配能少就少。
+        // 会话模式是 `.voiceChat`，系统已经做了高通 + 降噪 + **AGC**。
+        // 我们后面再做一遍降噪门和 AGC，等于三套增益叠加：
         //
-        // （剩下那一次在 Kotlin 侧的 `copyOf` 里，改不了 ——
-        // 那边的约定是「返回一份拷贝」。真要再省，
-        // 得让共享核心直接吐 PCM16 字节，Swift 用 Int16 格式播。）
-        // 要播的数据与它的长度。
+        // - 系统 AGC 把电平拉到 -20 dBFS 左右；
+        // - 我们的 AGC 再往上补最多 9 dB；
+        // - 回放还要按 RMS 归一化再放大 5~50 倍。
         //
-        // 不再复制到新数组 —— 直接指向 `outputBuffer` 或原始 `samples`。
-        var source: [Float]
-        var sourceCount: Int
-        if noiseGate.level > 0 {
-            let kotlinArray = inputBuffer(count: count)
+        // 结果是**长期贴着限幅器跑**，听感就是「刺啦刺啦」的削波失真；
+        // 底噪也被反复放大。
+        //
+        // 现在只保留**音量（软件增益）**和**限幅器**（防 400% 时数字削顶），
+        // 其余全部交给系统。
+        //
+        // 音量 >100% 的部分仍然是软件增益（硬件音量上限 1.0）。
+        let gain = max(1, min(VoiceProcessingChain.maxGain, volume))
+        if gain > 1.001 {
             for i in 0..<count {
-                kotlinArray.set(index: Int32(i), value: samples[i])
+                sourceScratch[i] = samples[i] * gain
             }
-            let processed = noiseGate.process(samples: kotlinArray, count: Int32(count))
-            let n = Int(processed.size)
-            if outputBuffer.count < n {
-                outputBuffer = [Float](repeating: 0, count: n)
-            }
-            for i in 0..<n {
-                outputBuffer[i] = processed.get(index: Int32(i))
-            }
-            source = outputBuffer
-            sourceCount = n
+            limiter.process(&sourceScratch, count: count)
         } else {
-            source = samples
-            sourceCount = count
+            for i in 0..<count {
+                sourceScratch[i] = samples[i]
+            }
         }
-
-        // 人声增强（共享实现，参数与 Android 版一致）。
-        //
-        // 真机实测：麦克风采到的电平在 -45 dBFS 左右，
-        // 耳机里听着就是「嗯…？听不见」。增强器会自动把人声提到
-        // 舒服的音量，再补一点清晰度。
-        //
-        // 放在降噪**之后**：先去掉环境底噪，剩下的才是人声，
-        // 自动增益才不会把房间的嗡嗡声也一起抬起来。
-        if voiceEnhancer.strength > 0 {
-            let kotlinArray = enhanceInputBuffer(count: sourceCount)
-            for i in 0..<sourceCount {
-                kotlinArray.set(index: Int32(i), value: source[i])
-            }
-            let processed = voiceEnhancer.process(samples: kotlinArray, count: Int32(sourceCount))
-            let n = Int(processed.size)
-            if enhanceOutputBuffer.count < n {
-                enhanceOutputBuffer = [Float](repeating: 0, count: n)
-            }
-            for i in 0..<n {
-                enhanceOutputBuffer[i] = processed.get(index: Int32(i))
-            }
-            source = enhanceOutputBuffer
-            sourceCount = n
-        }
-
-        let n = min(count, sourceCount)
+        let source = sourceScratch
+        let n = count
         guard n > 0 else { return }
 
         // **分块**：一块装不下就排多块。
@@ -312,23 +303,15 @@ final class MonitorPlayer {
         return created
     }
 
-    /// 降噪（共享实现）。
-    private let noiseGate = NoiseGateBridge(sampleRate: 48000)
+    /// 返听用的复用缓冲（避免音频线程每块分配）。
+    private var sourceScratch = [Float](repeating: 0, count: 8192)
 
-    /// 降噪强度（0..1）。
-    var noiseReductionLevel: Double = 0 {
-        didSet { noiseGate.level = Float(noiseReductionLevel) }
-    }
+    /// 峰值限幅器（防音量拖到 400% 时数字削顶）。
+    private var limiter = PeakLimiter()
 
-    /// 人声增强（共享实现）。
-    private let voiceEnhancer = VoiceEnhancerBridge(sampleRate: 48000)
+    /// 播放器控制队列（`play` / `stop` 都走它，见 `stop` 的说明）。
+    private let controlQueue = DispatchQueue(label: "pinkvoice.monitor.control")
 
-    /// 人声增强强度（0..1）。
-    ///
-    /// 0 = 关闭（完全透明），1 = 最强。
-    var voiceEnhanceLevel: Double = 0 {
-        didSet { voiceEnhancer.strength = Float(voiceEnhanceLevel) }
-    }
 
     /// 启动引擎前把池子填满。
     ///

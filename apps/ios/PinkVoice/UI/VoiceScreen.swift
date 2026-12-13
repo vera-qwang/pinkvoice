@@ -38,7 +38,14 @@ struct VoiceScreen: View {
     @State private var showSettings = false
 
     /// 拖动开始时的频率范围（拖动过程中不改它）。
-    @State private var dragBase: (Double, Double)?
+    /// 上一次的拖动位移（算增量用）。
+    @State private var lastTranslation: CGFloat?
+
+    /// 上一次的捏合倍率（算增量用）。
+    @State private var lastMagnification: CGFloat?
+
+    /// 曲线绘图区高度（平移时把像素换算成对数距离）。
+    @State private var curveHeight: CGFloat = 300
 
     var body: some View {
         let palette = VoicePalette.of(colorScheme)
@@ -311,6 +318,8 @@ struct VoiceScreen: View {
                 range: model.frequencyRange,
                 currentHz: model.currentHz,
                 bandBoundaryHz: model.bandBoundaryHz,
+                voicedMinRms: model.voicedMinRms,
+                voicedClarity: model.voicedClarity,
                 palette: palette
             )
             // 下边距给最下面那条音名标签留位（和 Android 一样只留 2）。
@@ -319,41 +328,63 @@ struct VoiceScreen: View {
             .padding(.top, 12)
             .padding(.bottom, 2)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 量一下实际高度：平移要把像素换算成对数距离，得知道绘图区多高。
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { curveHeight = geo.size.height }
+                        .onChange(of: geo.size.height) { _, h in curveHeight = h }
+                }
+            )
             .contentShape(Rectangle())
             .gesture(
+                // 上下滑动 = **对数空间**平移（保持视觉跨度不变）。
+                //
+                // 之前是直接给上下限加固定 Hz 值（`高度 × 0.4`），
+                // 在频率轴（对数）上等价于"改变缩放"而不是"平移"——
+                // 80–270 往上拖 100 pt 会变成 40–230，看起来是放大了。
                 DragGesture(minimumDistance: 8)
                     .onChanged { value in
-                        // `translation` 是**累计**位移 ——
-                        // 必须从「拖动开始时」的范围算，不能每帧在当前范围上叠。
-                        let base = dragBase ?? (model.rangeMin, model.rangeMax)
-                        if dragBase == nil { dragBase = base }
-                        let delta = Double(value.translation.height) * 0.4
-                        let span = base.1 - base.0
-                        var lo = base.0 + delta
-                        lo = max(40, min(1000 - span, lo))
-                        model.rangeMin = lo
-                        model.rangeMax = lo + span
+                        // translation 是**累计**位移，所以每帧的增量 = 本次 − 上次。
+                        let previous = lastTranslation ?? 0
+                        lastTranslation = value.translation.height
+                        let dy = Double(value.translation.height - previous)
+                        guard abs(dy) > 0.01 else { return }
+                        model.panRange(deltaY: dy, height: curveHeight)
                     }
-                    .onEnded { _ in dragBase = nil }
+                    .onEnded { _ in lastTranslation = nil }
+            )
+            .simultaneousGesture(
+                // 双指捏合 = 缩放（文档和 design-spec 里一直写着，但之前**没实现**）。
+                MagnificationGesture()
+                    .onChanged { scale in
+                        // 用增量而不是绝对倍率，避免手势开始时的跳变。
+                        let previous = lastMagnification ?? 1
+                        lastMagnification = scale
+                        let ratio = scale / max(previous, 0.01)
+                        guard abs(ratio - 1) > 0.001 else { return }
+                        model.zoomRange(scale: Double(ratio))
+                    }
+                    .onEnded { _ in lastMagnification = nil }
             )
 
-            // 底部信息条：频率范围 / 窗口秒数 / 对齐值。
+            // 底部信息条：频率范围 / 窗口秒数。
+            //
+            // ## 为什么删掉了「对齐 ≈ X ms」
+            //
+            // 那个数字是**系统报的估计值**（iOS 没有 Android 的
+            // `AudioTimestamp`），而且**从来没有真的用在渲染上** ——
+            // 曲线和读数都没按它偏移，显示它等于给用户一个
+            // 看起来精确、实际不参与任何计算的数。
+            //
+            // 实测 AirPods 的回放延迟在这种用法下可以接受，
+            // 这个数既没用又误导，删掉比留着好（见 `docs/ios-port.md` §9.3）。
             HStack(alignment: .center) {
                 rangeChip(palette)
                 Spacer()
-                HStack(spacing: 10) {
-                    Text("\(model.windowSeconds) 秒")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.axisLabel)
-                    // 「≈」是**必须的** —— iOS 没有 Android 那种实测延迟
-                    // （`AudioTimestamp` / `AudioTrack.getTimestamp()`），
-                    // 这里显示的是系统**报的**估计值，蓝牙链路上尤其不准。
-                    // 设置面板原来还有一栏写着「（估计值）」，那一栏已经删掉，
-                    // 所以这里的「≈」是界面上唯一的诚实标注（见 `docs/ios-port.md` §9.3）。
-                    Text("对齐 ≈ \(Int(model.estimatedLatencyMs.rounded())) ms")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.axisLabel)
-                }
+                Text("\(model.windowSeconds) 秒")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.axisLabel)
             }
             // 与绘图区左缘对齐：卡片内边距 14 + 坐标栏 22。
             .padding(.leading, 36)

@@ -46,6 +46,22 @@ enum AudioSession {
     ///     蓝牙（A2DP）延迟很大（Android 版实测 378–410 ms），
     ///     戴蓝牙练实时音准效果差，但**能返听**总比不能强。
     /// - Throws: 配置失败（一般是权限没给，或者别的 App 正占着麦克风）。
+    /// 当前用的会话模式（`configure` 时记下来）。
+    ///
+    /// `.voiceChat` 和 Bluetooth HFP 是雷区：真机上路由切到 HFP 时，
+    /// 后台重启的第一步 `engine.stop()` 就会永久卡住，
+    /// 之后用户按停止又去动同一个引擎 → 双双卡死。
+    /// 所以模型层要知道「现在是不是 `.voiceChat`」，好决定路由变化时
+    /// 是「重启」还是「优雅停止」。
+    private(set) static var currentMode: AVAudioSession.Mode = .measurement
+
+    static var isVoiceChatMode: Bool { currentMode == .voiceChat }
+
+    /// 现在是不是媒体播放通道（回放期间）。
+    ///
+    /// 单独一个标志 —— `.playback` 是**类别**不是模式，塞不进 `currentMode`。
+    private(set) static var isPlaybackMode = false
+
     static func configure(allowBluetooth: Bool) throws {
         let session = AVAudioSession.sharedInstance()
 
@@ -67,11 +83,71 @@ enum AudioSession {
             options.insert(.allowBluetooth)
         }
 
+        // ## 为什么是 `.voiceChat` 而不是 `.measurement`
+        //
+        // `.measurement` 会关掉系统的**全部**处理（AGC / 降噪 / 高通），
+        // 换来的是绝对准确的声学读数。但它也意味着：
+        //
+        // - 环境的 50 Hz 工频及其 100 Hz 谐波原封不动进分析器 →
+        //   真机上**每句话开头闪一个 G2**（≈100 Hz）；
+        // - Android 用 `VOICE_RECOGNITION` 采集源，自带 ~80–100 Hz 高通，
+        //   从来没有这个问题 —— 两端因此行为不一致。
+        //
+        // 换成 `.voiceChat`：走系统的语音处理链（高通 + 降噪 + AGC + 回波消除），
+        // 嗡声被系统滤掉，和 Android 的口径接近。
+        //
+        // **代价**：「环境响度 / 响度范围」变成**相对值**
+        //（AGC 会把电平拉平，不再是绝对 dBFS）。用户已确认接受这个取舍。
+        //
+        // 另外顺带的好处：系统回波消除开着，扬声器下也不容易啸叫。
+        // ## 统一用 `.voiceChat`（2026-12-13 真机结论）
+        //
+        // `.measurement` 关掉系统全部处理，读数绝对准确，但**底噪大**：
+        // 环境工频的 100 Hz 谐波进分析器（句首闪 G2），
+        // 返听和回放也都带着明显的沙沙声。
+        //
+        // `.voiceChat` 走系统的语音处理（NS + AGC + 回波消除），干净得多。
+        //
+        // 曾经怀疑 `.voiceChat` 和 Bluetooth HFP 冲突导致卡死 ——
+        // **实测证伪**：真正的原因是「路由变化时在后台重启里调
+        // `deactivate()` + 重建引擎」。现在路由变化只做
+        // 「立刻停引擎 → 延后重建」，两条路都稳。
+        //
+        // 代价：「环境响度 / 响度范围」变成**相对值**（AGC 会拉平电平），
+        // 用户已确认接受。
+        //
+        // 工频嗡声另有共享核心的 100 Hz 陷波兜底
+        //（`PitchPipeline.humNotch`，有单测守着）。
+        let mode: AVAudioSession.Mode = .voiceChat
+
         try session.setCategory(
             .playAndRecord,
-            mode: .measurement,
+            mode: mode,
             options: options
         )
+        // **`.voiceChat` 会把输出默认送到听筒**（它按"打电话"理解）。
+        //
+        // `.defaultToSpeaker` 在这个模式下不保证生效 —— 真机上表现为
+        // 外放时声音从听筒出来（又小又闷），插上耳机反而正常。
+        // 所以显式覆盖一次：没耳机 → 强制扬声器；有耳机 → 还原。
+        let wiredOrWirelessHeadphone: Set<AVAudioSession.Port> = [
+            .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio,
+        ]
+        let usingHeadphones = session.currentRoute.outputs.contains {
+            wiredOrWirelessHeadphone.contains($0.portType)
+        }
+        do {
+            try session.overrideOutputAudioPort(usingHeadphones ? .none : .speaker)
+            #if DEBUG
+            NSLog("[AudioSession] overrideOutputAudioPort: %@",
+                  usingHeadphones ? "none" : "speaker")
+            #endif
+        } catch {
+            #if DEBUG
+            NSLog("[AudioSession] overrideOutputAudioPort failed: %@", "\(error)")
+            #endif
+        }
+
         try session.setPreferredSampleRate(sampleRate)
         // 缓冲越小延迟越低，但太小会频繁丢样。
         // 20 ms 是个折中：够小，返听跟手；够大，蓝牙也能稳定跑。
@@ -96,6 +172,37 @@ enum AudioSession {
     }
 
     /// 停掉会话（停止监听时调用，释放麦克风）。
+    /// 回放专用：切成**媒体播放**通道。
+    ///
+    /// ## 为什么必须换
+    ///
+    /// App 平时用 `.playAndRecord` + `.defaultToSpeaker` ——
+    /// 这在 iOS 里属于**通话场景**，系统给它的是**通话音量曲线**，
+    /// 同一个滑块位置比媒体播放低 6~10 dB。
+    ///
+    /// 真机实测：数字信号推到 -14 dBFS、系统音量 50%，用户仍觉得"回放很小"；
+    /// 而 Android 端一直用 `STREAM_MUSIC`（媒体流）——
+    /// 两端在同一个滑块位置本来就不该差这么多（这条是我 review 漏掉的）。
+    ///
+    /// 回放不需要麦克风，所以切成 `.playback`：走媒体音量曲线，
+    /// 也不经过 `.playAndRecord` 的通话处理。
+    static func configureForPlayback() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+            isPlaybackMode = true
+            #if DEBUG
+            NSLog("[AudioSession] playback category: %@ vol=%.2f",
+                  describeRoute(), session.outputVolume)
+            #endif
+        } catch {
+            #if DEBUG
+            NSLog("[AudioSession] playback configure failed: %@", "\(error)")
+            #endif
+        }
+    }
+
     static func deactivate() {
         try? AVAudioSession.sharedInstance().setActive(
             false,

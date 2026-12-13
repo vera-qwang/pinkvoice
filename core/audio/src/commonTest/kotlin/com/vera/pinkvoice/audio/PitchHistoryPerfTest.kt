@@ -211,7 +211,13 @@ class PitchHistoryPerfTest {
         }
     }
 
-    /** 朴素统计：有声帧（清晰度 ≥ 0.3 且音高 > 0）算音高平均，全部帧算 RMS。 */
+    /**
+     * 朴素统计：**有声帧**（清晰度 ≥ 0.3、音高 > 0、且电平过 `MIN_VOICED_RMS`）
+     * 算音高平均，全部帧算 RMS。
+     *
+     * 电平这道门是后加的：真机上环境里 -68 dBFS 的 ~100 Hz 嗡嗡声
+     * 能通过清晰度门槛，静音时界面上会出现一个音高和一段音域。
+     */
     private fun naiveStats(recs: List<Rec>): Tuple4<Float?, Float, Float, Float>? {
         if (recs.isEmpty()) return null
         var voiced = 0
@@ -221,7 +227,7 @@ class PitchHistoryPerfTest {
         for (r in recs) {
             rmsSum += r.rms
             if (r.rms > peak) peak = r.rms
-            if (r.hz > 0f && r.clarity >= 0.3f) {
+            if (PitchStats.isAudible(r.hz, r.clarity, r.rms)) {
                 voiced++
                 hzSum += r.hz
             }

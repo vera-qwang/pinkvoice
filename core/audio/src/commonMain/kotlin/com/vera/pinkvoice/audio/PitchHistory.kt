@@ -225,7 +225,10 @@ class PitchHistory(
                 rmsSum += r
                 if (r > peak) peak = r
                 val h = hz[idx]
-                if (PitchStats.isVoiced(h, clarity[idx])) {
+                // **带电平门限**：只用清晰度的话，环境里 -68 dBFS 的
+                // ~100 Hz 嗡嗡声会被算进「平均音高 / 音域」——
+                // 静音时界面上会出现一个音高和一段音域（真机实测过）。
+                if (PitchStats.isAudible(h, clarity[idx], rms[idx])) {
                     voiced++
                     hzSum += h
                     if (voicedN < voicedScratch.size) {

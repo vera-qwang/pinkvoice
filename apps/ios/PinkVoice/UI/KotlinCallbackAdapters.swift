@@ -40,6 +40,7 @@ final class CurvePointCollector: PitchAnalyzerBridgeCurveListener {
             CurvePoint(
                 hz: hz,
                 clarity: clarity,
+                rms: rms,
                 timeNs: timeNs
             )
         )

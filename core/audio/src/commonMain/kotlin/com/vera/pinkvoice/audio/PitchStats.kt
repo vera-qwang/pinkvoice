@@ -47,6 +47,20 @@ object PitchStats {
     const val VOICED_CLARITY: Float = 0.3f
 
     /**
+     * 「有声」的最低电平（RMS，-55 dBFS）。
+     *
+     * ## 为什么光靠清晰度不够
+     *
+     * 真机实测：环境里有个 **~100 Hz、-68 dBFS** 的成分
+     * （空调 / 风扇 / 充电器的嗡嗡声），YIN 照样能找出周期性、
+     * `clarity` 也能过 0.3 —— 于是界面上一直挂着一个"G2"。
+     *
+     * 真人声最低也有 -45 dBFS 量级（`docs/technical-notes.md` 的实测），
+     * 所以在清晰度之外再加一道**电平**门限，比人声最低电平低 10 dB。
+     */
+    const val MIN_VOICED_RMS: Float = 0.0018f   // 10^(-55/20)
+
+    /**
      * 有声帧的 F0 分布。
      *
      * @param count 有声帧数
@@ -85,6 +99,17 @@ object PitchStats {
      */
     fun isVoiced(hz: Float, clarity: Float): Boolean =
         hz > 0f && hz.isFinite() && clarity >= VOICED_CLARITY
+
+    /**
+     * 带电平门限的「有声」判定（界面用这个）。
+     *
+     * 和 [isVoiced] 的区别：多一道 [MIN_VOICED_RMS]。
+     * **统计**（平均音高、分位数）仍然用 [isVoiced] —— 那是统计口径，
+     * 不该被"太轻所以不算"影响；但**显示**（读数、曲线）必须过这道门，
+     * 否则环境底噪会被画成一个一直在响的音。
+     */
+    fun isAudible(hz: Float, clarity: Float, rms: Float): Boolean =
+        isVoiced(hz, clarity) && rms >= MIN_VOICED_RMS
 
     /**
      * type-7 分位数。

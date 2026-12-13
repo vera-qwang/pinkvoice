@@ -71,6 +71,7 @@ import com.vera.pinkvoice.audio.EngineStatus
 import com.vera.pinkvoice.audio.LatencyInfo
 import com.vera.pinkvoice.audio.NoiseGate
 import com.vera.pinkvoice.audio.PitchMath
+import com.vera.pinkvoice.audio.PitchStats
 import com.vera.pinkvoice.Prefs
 import com.vera.pinkvoice.audio.ReplayAction
 import com.vera.pinkvoice.audio.AnalysisTiming
@@ -189,7 +190,7 @@ fun MonitorContent(
                 val endNs =
                     engine.history.latestTimeNs - offsetMs.toLong() * 1_000_000L
                 val s = engine.history.sampleAt(endNs)
-                val next = if (s == null || s.hz <= 0f || s.clarity < 0.3f) {
+                val next = if (s == null || !PitchStats.isAudible(s.hz, s.clarity, s.rms)) {
                     Readout()
                 } else {
                     val midi = PitchMath.hzToMidiInt(s.hz.toDouble())
@@ -659,12 +660,13 @@ private fun rmsToRatio(rms: Float): Float {
  * -50 dB：比室内底噪（约 -60 dB）高一点，
  * 安静说话不会被切掉，但空调、风扇那种持续底噪会被压下去。
  */
-private const val DEFAULT_NOISE_THRESHOLD_DB = -50f
-
-/** 对应 [DEFAULT_NOISE_THRESHOLD_DB] 的降噪强度（0..1）。 */
-internal val DEFAULT_NOISE_LEVEL =
-    (DEFAULT_NOISE_THRESHOLD_DB - NoiseGate.MIN_THRESHOLD_DB) /
-        (NoiseGate.MAX_THRESHOLD_DB - NoiseGate.MIN_THRESHOLD_DB)
+/**
+ * 默认降噪强度（0..1）。
+ *
+ * **从共享核心读** —— 之前这里自己算了一份（-50 dBFS），
+ * 而 iOS 默认是 0（完全旁路），两端默认听感不一致。
+ */
+internal val DEFAULT_NOISE_LEVEL: Float = NoiseGate.DEFAULT_LEVEL
 
 /**
  * 降噪强度对应的门限（dBFS）。

@@ -100,39 +100,13 @@ struct SettingsSheet: View {
                 }
 
                 // ---- 返听 ----
+                //
+                // 这一节原来还有「降噪」「人声增强」两个滑块，已移除：
+                // iOS 用 `.voiceChat` 会话模式，**系统已经做了降噪 + AGC**，
+                // 再做一遍就是三套增益叠加（真机听感是「刺啦」的削波失真）。
+                //
+                // **音量滑块保留** —— 它是唯一还由 App 控制的增益。
                 Section("返听") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("降噪")
-                            Spacer()
-                            Text("\(Int(model.noiseReductionLevel * 100))%")
-                                .foregroundStyle(palette.axisLabel)
-                        }
-                        Slider(
-                            value: $model.noiseReductionLevel,
-                            in: 0...1
-                        )
-                        Text("降噪只影响耳朵里听到的声音，曲线和读数仍是真实声音。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.axisLabel)
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("人声增强")
-                            Spacer()
-                            Text("\(Int(model.voiceEnhanceLevel * 100))%")
-                                .foregroundStyle(palette.axisLabel)
-                        }
-                        Slider(
-                            value: $model.voiceEnhanceLevel,
-                            in: 0...1
-                        )
-                        Text("把人声自动提到舒服的音量，再补一点清晰度。同样只影响耳朵，曲线和读数不变。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.axisLabel)
-                    }
-
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("音量")
@@ -140,12 +114,15 @@ struct SettingsSheet: View {
                             Text("\(Int(model.monitorVolume * 100))%")
                                 .foregroundStyle(palette.axisLabel)
                         }
-                        Slider(
-                            value: $model.monitorVolume,
-                            in: 0...1
-                        )
+                        Slider(value: $model.monitorVolume, in: 0...4)
+                        if !model.canMonitor {
+                            Text("没接耳机：只监测不返听（防啸叫）。这个音量影响回放；插上耳机后也影响返听。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.axisLabel)
+                        }
                     }
                 }
+
 
                 // ---- 频率范围 ----
                 Section {
@@ -156,7 +133,17 @@ struct SettingsSheet: View {
                             Text("\(Int(model.rangeMin)) Hz")
                                 .foregroundStyle(palette.axisLabel)
                         }
-                        Slider(value: $model.rangeMin, in: 40...400, step: 10)
+                        // **两个滑块互斥**：下限不能超过上限 − 20 Hz。
+                        // 之前各自独立，能拖成「400–100 Hz」倒置并持久化，
+                        // 界面显示 400–100、曲线却按 100–400 画。
+                        Slider(
+                            value: Binding(
+                                get: { model.rangeMin },
+                                set: { model.rangeMin = min($0, model.rangeMax - 20) }
+                            ),
+                            in: 40...400,
+                            step: 10
+                        )
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -165,7 +152,14 @@ struct SettingsSheet: View {
                             Text("\(Int(model.rangeMax)) Hz")
                                 .foregroundStyle(palette.axisLabel)
                         }
-                        Slider(value: $model.rangeMax, in: 100...1000, step: 10)
+                        Slider(
+                            value: Binding(
+                                get: { model.rangeMax },
+                                set: { model.rangeMax = max($0, model.rangeMin + 20) }
+                            ),
+                            in: 100...1000,
+                            step: 10
+                        )
                     }
                 } header: {
                     Text("频率范围")

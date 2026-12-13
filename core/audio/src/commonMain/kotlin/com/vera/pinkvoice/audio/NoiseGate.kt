@@ -203,6 +203,31 @@ class NoiseGate(private val sampleRate: Int) {
         /** 高通上限（Hz）：再高就会削男声基频。 */
         const val MAX_HIGHPASS_HZ = 80f
 
+        /**
+         * 默认门限（dBFS）—— **两端共用这一个数**。
+         *
+         * -50 dBFS 比室内底噪（约 -60 dBFS）高一点：
+         * 安静说话不会被切掉，但空调、风扇那种持续底噪会被压掉。
+         *
+         * ## 为什么要收进核心
+         *
+         * 之前两端各写各的：Android 是 -50 dBFS（UI 里算成 0.44），
+         * iOS 直接默认 **0（完全旁路）** —— 同一个 App 两套默认听感，
+         * 而且都跟 README 的「默认关着」对不上。
+         * 现在默认值只有一个来源，两端都读它。
+         */
+        const val DEFAULT_THRESHOLD_DB = -50f
+
+        /** 默认门限对应的 [level]（0..1）。 */
+        val DEFAULT_LEVEL: Float
+            get() = (DEFAULT_THRESHOLD_DB - MIN_THRESHOLD_DB) /
+                (MAX_THRESHOLD_DB - MIN_THRESHOLD_DB)
+
+        /** [level] 对应的门限（dBFS）—— UI 显示用。 */
+        fun thresholdDb(level: Float): Float =
+            MIN_THRESHOLD_DB + (MAX_THRESHOLD_DB - MIN_THRESHOLD_DB) *
+                level.coerceIn(0f, 1f)
+
         /** 包络时间常数（秒）。 */
         private const val ENV_TAU_S = 0.010f
 
