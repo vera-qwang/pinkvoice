@@ -12,9 +12,9 @@ settings:
     # 版本号默认值。CI 会用 tag 和 run number 覆盖 ——
     # 每次上传的 build 号必须不同，否则 App Store Connect 拒收。
     MARKETING_VERSION: "0.2.2"
-    # build 11 = 本轮（设置持久化 / 设备名芯片 / 扬声器补偿）的待上传构建。
-    # 10 号已经传过了（tag v0.2.2），再传会被 App Store Connect 拒收。
-    CURRENT_PROJECT_VERSION: "13"
+    # build 13 已上传 TestFlight（2026-12-14，含隐私清单 / 死锁 / 回放 / 设置面板修复）。
+    # 14 是下一次上传的号 —— 同一个 build 号传第二次会被 App Store Connect 拒收。
+    CURRENT_PROJECT_VERSION: "14"
     # ---- 共享核心的 framework（两个 target 都要）----
     #
     # 放在**项目级**而不是 PinkVoice target 级 ——
