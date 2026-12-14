@@ -755,6 +755,29 @@ final class PinkVoiceModel: ObservableObject {
     func startReplay() -> Bool {
         guard state.isRunning else { return false }
 
+        // ## 先把「正在回放」立起来 —— **在动会话之前**
+        //
+        // 下面 `configureForPlayback()` 会切会话类别 → 系统发路由变化通知 →
+        // 路由变化的处理里有一句 `guard !self.isReplaying else { return }`。
+        //
+        // 以前 `isReplaying = true` 是在函数**末尾**才置的，
+        // 于是「切会话」引来的那条通知看到的是 `isReplaying == false` ——
+        // 它就当成了「设备插拔」，去重启采集、重装 tap。
+        //
+        // **采集回来 = tap 又开始泵回放数据**（tap 一次要 4800 帧，
+        // 定时器一次只要 1920），快照被吃快一倍多 → 回放提前结束、
+        // 听起来像快进。真机抓到过：6.4 秒的快照只播了 3.46 秒。
+        //
+        // 提前置位顺带修掉另一个毛病：失败回滚路径上的 `stopReplay()`
+        // 原本会因为 `isReplaying` 还是 false 而**直接返回**，
+        // 什么都不会清理。
+        isReplaying = true
+
+        // 待执行的采集重启也要取消 —— 它是「路由变了要重启采集」的防抖任务，
+        // 在回放期间执行就等于把麦克风又请回来了。
+        routeRestartWorkItem?.cancel()
+        routeRestartWorkItem = nil
+
         // 回放前把录音环裁到显示窗口 —— 保证「回放 == 曲线上那一段」。
         engine.replay.core.trimRecording(seconds: Int32(windowSeconds))
 
@@ -818,7 +841,6 @@ final class PinkVoiceModel: ObservableObject {
         }
         // 采集已挂起，没有 tap 驱动 → 用播放器自己的定时泵喂数据。
         engine.replay.beginAutoPump()
-        isReplaying = true
         return true
     }
 
@@ -868,6 +890,18 @@ final class PinkVoiceModel: ObservableObject {
     }
 
     private func restartCapture(reconfigureSession: Bool = false) {
+        // 回放期间**不重启采集** ——
+        //
+        // 采集一回来，input tap 就又开始回调，而 tap 那边还有一条
+        // 「泵回放数据」的路径（一次要 4800 帧）——
+        // 两路一起吃快照，回放会快进、提前结束。
+        //
+        // （根因在 `startReplay` 里已经堵了：标志位提前置位 +
+        // 取消待执行的重启。这里是兜底 —— 任何路径都不许在回放中重启采集。）
+        guard !isReplaying else {
+            NSLog("[PVPerf] restart capture skipped (replaying)")
+            return
+        }
         guard state.isRunning, !isRestartingCapture else { return }
         isRestartingCapture = true
         NSLog("[PVPerf] restart capture (reconfigure=%@)", reconfigureSession ? "Y" : "N")

@@ -475,13 +475,31 @@ final class AudioEngine: @unchecked Sendable {
             replay.record(samples, count: frameCount)
         }
 
-        // 回放推进：读一段播出去。
+        // ## 这里**不再**泵回放
         //
-        // 回放的数据**不喂分析** —— 分析要喂的是「正在播的内容」，
-        // 那由 ReplayPlayer 单独提供给模型（见 PinkVoiceModel）。
-        if replay.isPlaying {
-            replay.pump(frames: frameCount)
-        }
+        // 以前这里是 `if replay.isPlaying { replay.pump(frames: frameCount) }` ——
+        // 回放由**采集回调**驱动。现在回放由播放器自己的**定时泵**驱动
+        // （见 `ReplayPlayer.beginAutoPump`），采集这条路上不该再有泵。
+        //
+        // ## 为什么必须删掉
+        //
+        // 回放期间采集是**挂起**的（tap 摘掉了），正常情况下这条路根本走不到。
+        // 但只要有一个**待执行的采集重启**在回放期间插进来
+        // （路由变化的防抖任务），tap 就会回来 ——
+        // 于是两条泵一起吃快照：
+        //
+        // | 泵源 | 一次要多少 |
+        // |---|---|
+        // | 定时泵 | 1920 帧（40 ms） |
+        // | 采集 tap | **4800 帧**（硬件给的整块） |
+        //
+        // 快照提前见底 → 回放提前结束、听感是快进。
+        // 真机抓到过：6.4 秒的快照只播了 3.46 秒（每次取 3531 帧）。
+        //
+        // 删掉这条泵源，「回放只有一个时钟」就是硬约束。
+        //
+        // （回放数据**不喂分析** —— 分析要喂的是「正在播的内容」，
+        // 那由 ReplayPlayer 单独提供给模型，见 PinkVoiceModel。）
 
         if replay.isPlaying {
             // ## 回放期间**不许切块**

@@ -352,17 +352,35 @@ final class ReplayPlayer {
         startPumpTimer()
     }
 
-    /// 启动定时泵：每 40 ms 喂一次（约 1/25 秒的数据量。
+    /// 启动定时泵：每 40 ms 喂一次。
     ///
     /// 40 ms 比一个缓冲小得多，能保证播放器队列里始终有 2~3 块，
     /// 不会因为调度抖动而断流。
+    ///
+    /// ## 喂多少：**按上一次到现在过了多久**算
+    ///
+    /// 回放必须和录音**同速**（1:1）—— 这个不变量由**时间**保证。
+    /// 定时器偶尔会被系统拖一下（后台、别的 App 抢 CPU），
+    /// 那一次就该多喂那么多，否则回放会越走越慢（听着像慢放）。
+    ///
+    /// 上限 160 ms：拖太久就慢慢补，不一口气把好几秒的快照吞掉
+    /// （那样会攒出一大截延迟）。
     private func startPumpTimer() {
         stopPumpTimer()
+        var lastTickNs = DispatchTime.now().uptimeNanoseconds
         let timer = DispatchSource.makeTimerSource(queue: pumpQueue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(40))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            _ = self.pump(frames: Int(0.04 * Double(self.format.sampleRate)))
+            let now = DispatchTime.now().uptimeNanoseconds
+            let elapsed = now - lastTickNs
+            lastTickNs = now
+            // 过了多久就喂多少（40 ms → 1920 帧）。
+            let frames = min(
+                max(Int(elapsed) * 48_000 / 1_000_000_000, 1),
+                48_000 * 160 / 1_000
+            )
+            _ = self.pump(frames: frames)
         }
         timer.resume()
         pumpTimer = timer
@@ -431,7 +449,13 @@ final class ReplayPlayer {
     /// 那会跟播放器的命令队列死锁（见 [stop] 的说明）。
     /// 数据播完时走 [finishOnAudioThread]：只停数据，播放器继续把尾巴播完。
     ///
-    /// @param frames 要读的帧数
+    /// ## 读多少：调用方要多少就取多少（**最多**这么多）
+    ///
+    /// 「回放和录音同速」这个不变量由**调用方**保证 ——
+    /// 定时泵按「距上一次过了多久」算要多少帧（见 [startPumpTimer]）。
+    /// 这里只管执行，不掺时间判断，**单测才能确定性地驱动它**。
+    ///
+    /// @param frames 要读的帧数（上限）
     /// - Returns: 读到的帧数。0 = 放完了。
     @discardableResult
     func pump(frames: Int) -> Int {
@@ -442,12 +466,23 @@ final class ReplayPlayer {
 
         // 读 + 解码都在 Kotlin 那边做完（见 `ReplayBridge.readReplaySamples`）。
         //
-        // **要传 `frames`**：回放是按采集的节奏喂的 ——
-        // 每来一块采集数据就读同样多的回放数据。
-        // 不传的话 Kotlin 那边「有多少读多少」，
+        // **要传帧数**：Kotlin 那边「有多少读多少」的话，
         // 读的速度远快于播放速度，回放听起来就是**快进**。
         let kotlinSamples = bridge.readReplaySamples(maxSamples: Int32(frames))
         let count = Int(kotlinSamples.size)
+        #if DEBUG
+        // —— 诊断：这次要了多少、实际读到多少（每 10 次打一行）——
+        // 正常情况：定时泵 1920/次、40 ms 一次 → 1.00× 实时。
+        // 如果出现 4800 → 采集 tap 还在泵（回放期间麦克风没关干净）。
+        //
+        // **自己的计数器** —— 不跟下面那个 `pump vol=` 的诊断共用：
+        // 共用的话两边都只在一半的次数上命中（一个在偶数位、一个在奇数位），
+        // 看着像「泵的次数对不上」。
+        diagReqPumpCount += 1
+        if diagReqPumpCount == 1 || diagReqPumpCount % 10 == 0 {
+            NSLog("[PVPerf] pump req=%d got=%d", frames, count)
+        }
+        #endif
         guard count > 0 else {
             finishOnAudioThread()
             return 0
@@ -635,6 +670,9 @@ final class ReplayPlayer {
 
     #if DEBUG
     private var diagPumpCount = 0
+
+    /// 「这次要了多少帧」的诊断计数（**独立于** `diagPumpCount`）。
+    private var diagReqPumpCount = 0
     private var diagInPeak: Float = 0
     private var diagOutPeak: Float = 0
 
