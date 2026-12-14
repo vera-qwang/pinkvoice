@@ -1,7 +1,18 @@
 # App Store 上架材料
 
-> 这份文档是**填 App Store Connect 时直接抄的**。
+> 这份文档讲的是**怎么把东西传上去**。
 > 文案口径与 README、应用内设置页保持一致 —— 不一致会被审核挑出来。
+>
+> **文案本体在 [app-store-listing.md](app-store-listing.md)** ——
+> 推广文本 / 描述 / 关键词（中英各一份）都放那儿，
+> 连同创意素材的用法和「为什么这么写」。
+>
+> 改文案时改 [app-store-listing.md](app-store-listing.md)，
+> 改完跑一次校验：
+
+```bash
+python3 tools/check_store_copy.py docs/app-store-listing.md
+```
 
 ---
 
@@ -13,51 +24,32 @@
 | 名称 | PinkVoice |
 | 副标题 | 实时音高监测与练声 |
 | 主类别 | 音乐（Music） |
-| 次类别 | 健康健美（Health & Fitness） |
+| 次类别 | 工具（Utilities） |
 | 年龄分级 | 4+ |
 | 价格 | 免费（无内购、无广告） |
+| 隐私政策 URL（中英同页） | <https://vera-qwang.github.io/pinkvoice/> |
+
+> **次类别是「工具」，不是「健康健美」。**
+> 这个 App 的实际功能是音高测量 + 同步返听，属于音乐工具。
+> 挂在健康健美下面，审核会按健康类应用的口径看它，
+> 文案里任何涉及发声训练的表述都容易被要求补医疗免责声明。
+> 改成「工具」之后，文案只讲测量功能，分类和文案是自洽的。
+>
+> 连带影响：文案里**不出现**任何健康建议类表述
+> （治疗 / 康复 / 改善音质 / 保护声带 / 正确发声方法 …）。
+> 具体避开哪些词、替代说法是什么，见
+> [app-store-listing.md](app-store-listing.md) 的「为什么这么写」。
 
 ---
 
 ## 描述
 
-```
-PinkVoice 是一个用来练声的实时音高监测工具。
+> 全文在 [app-store-listing.md](app-store-listing.md) 的「描述」一节，
+> **直接抄那一段**。那里有中英两版，
+> 并且已经跑过字符数（≤4000）和禁用字眼检查。
 
-对着屏幕唱，曲线上立刻画出你的音高；音分指针表告诉你现在是偏高还是偏低。
-接了耳机就能同步返听，随时把刚才那几秒回放一遍对比。
-
-它不评分、不排名、不打分卡。练声需要的是看见自己的变化，而不是被评判。
-
-■ 主要功能
-· 实时音高曲线（对数频率轴，半音辅助线）
-· 音分指针表（±50 cent，±10 内为「唱准」）
-· 男女声参考区色带（以 E3 分界，是参考范围，不是身份判定）
-· 同步返听（接耳机时自动开启；没接耳机时只做监测，避免啸叫）
-· 最近 10/20/30 秒的内存回放
-· 频率范围可调、可拖动
-· 深浅色主题
-
-■ 隐私
-
-麦克风音频只在设备内存里流转，不落盘、不上传、不用于任何分析以外的用途。
-这个 App **不联网**：没有服务器，也没有账号系统，收集不到任何数据。
-更多见：<隐私政策链接>
-
-■ 说明
-
-音高分析用的是 YIN 算法。读数反映的是测量结果，不是对声音好坏的评价。
-```
-
----
-
-## 关键词
-
-```
-音高,练声,音准,调音,音域,vocal,pitch,唱歌,声乐,trans
-```
-
-（100 字符以内。不带二维码、不带"最好的"这类夸大词。）
+关键词同理，在 [app-store-listing.md](app-store-listing.md) 的「关键词」一节
+（≤100 字符。不带二维码、不带"最好的"这类夸大词）。
 
 ---
 
@@ -73,6 +65,10 @@ App Store Connect → App 隐私 → 逐项填：
 | 标识符 | 否 | 不采集 IDFA / IDFV |
 | 使用数据 | 否 | 没有统计 SDK |
 | 诊断 | 否 | 没有崩溃上报 SDK |
+
+> 「健康与健身」这一行是 **ASC 隐私标签的固定数据类型清单**，不是我们的文案。
+> 那一栏问的是「你有没有收集健康健身类数据」，答案是「否」——
+> 和分类、文案都没关系，也不出现在商店页上。不用改，也不用删。
 
 **「否」的依据**：iOS 版**零第三方依赖，而且不含任何网络代码**。
 2026-12 起 iOS 版删掉了 AI 对话，连带把共享核心里的网络层
@@ -93,6 +89,10 @@ nm -a PinkVoice.app/PinkVoice.debug.dylib | grep -c "QwenSession"   # 0
 ## 审核备注（App Review Information）
 
 ```
+这是一个音高测量工具（音乐 / 工具分类）：对着麦克风唱，屏幕上实时画出音高曲线，
+并用音分指针显示偏高还是偏低。插上耳机可同步返听。它只做测量和显示，
+不提供任何健康、医疗或发声训练方面的建议。
+
 麦克风用途：实时分析音高并做同步返听。音频只在内存中处理，不落盘、不上传。
 
 这个 App 不联网：没有 AI 对话、没有账号、没有服务端。
@@ -409,10 +409,16 @@ App Store Connect 会拒收（"The bundle version must be higher"）。
       本机脚本会自动 +1。同一个 build 号传第二次会被 App Store Connect 拒收
       （"The bundle version must be higher"）。
 - [ ] **App 图标**：`apps/ios/PinkVoice/Assets.xcassets/AppIcon.appiconset/`
-      里是 1024×1024。**注意**：现在这张是从 `docs/logo.png`（512×512）
-      放大来的，会略软。如果有 1024 的原始图，替换掉更清楚。
+      里是 1024×1024。**已解决**：`docs/appstore-assets/AppIcon-1024.png` 是矢量重绘版，
+      几何和现在这张完全一致（逐像素量过），只是边缘不糊。
+      替换：`cp docs/appstore-assets/AppIcon-1024.png apps/ios/PinkVoice/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png`
+      （图标进了二进制，换完要重新出包上传）
+- [ ] **创意素材**：产品页面标题 / 搜索结果素材，
+      文件和上传方式见 [app-store-listing.md](app-store-listing.md) 的「创意素材」一节
 - [ ] 截图（6.9" 与 6.5" 各一组，至少 3 张）
-- [ ] 隐私政策 URL 可访问（用仓库里的 `docs/privacy.md` 发布成一页）
+- [ ] 隐私政策 URL 可访问：**https://vera-qwang.github.io/pinkvoice/**
+      （由仓库里的 `site/` 经 GitHub Pages 发布，内容与 `docs/privacy.md` 一致；
+      改了政策先跑 `python3 scripts/check-privacy-page.py`）
 - [ ] **App 内不能出现引导下载 Android 版的文案**
       （审核红线 3.1.1 / 4.2；跨平台说明只放在仓库 README 里）
 - [ ] 用真机跑一遍：麦克风权限弹窗、开始/停止监听、拔插耳机、回放
@@ -436,8 +442,10 @@ PinkVoice 是一个练声用的实时音高监测工具。请这样测试：
 3. 插上耳机后会有同步返听（耳机里能听到自己的声音，有延迟）。
    没插耳机时只做监测、不外放，避免啸叫。
 4. 点「▶ 回放」可以重放最近 10/20/30 秒，对比刚才唱得怎么样。
-5. 右上角齿轮进入设置页：降噪、人声增强、返听音量、频率范围
-   （也可以直接在曲线上拖动）、回放时长。
+5. 右上角齿轮进入设置页：外观（主题）、返听音量、频率范围（上下限，
+   也可以直接在曲线上拖动）、回放窗口时长。
+   （iOS 用系统的 .voiceChat 会话模式，降噪和人声增强由系统处理，
+   设置页里没有这两个滑块 —— 别按 Android 版写。）
 
 希望重点反馈的：
 · 音高读数是否稳定，尤其是低音区（C2–C4）
@@ -462,8 +470,10 @@ PinkVoice is a real-time pitch monitor for vocal practice. How to test it:
    with a small delay). Without headphones it only monitors and never plays
    the mic out loud, to avoid feedback.
 4. Tap 「▶ 回放」 (Replay) to play back the last 10/20/30 seconds and compare.
-5. The gear icon opens settings: noise reduction, voice enhancement, monitor
-   volume, frequency range (also draggable directly on the curve), replay length.
+5. The gear icon opens settings: appearance (theme), monitor volume, frequency
+   range (also draggable directly on the curve), and replay window length.
+   (iOS uses the system's .voiceChat session mode, so noise reduction and
+   voice enhancement are handled by the OS — there are no such sliders here.)
 
 What we would like feedback on:
 · Whether pitch readings stay stable, especially in the low range (C2–C4)
@@ -481,8 +491,14 @@ to disk and never uploaded.
    也从 iOS 构建里移除了）。描述里写了、和实际不符，审核会挑出来。
 2. **别写「Android 版更好」「去下载 Android 版」** —— 审核红线 3.1.1 / 4.2，
    跨平台说明只能放仓库 README。
-3. **别承诺 iOS 没有的功能** —— 比如云同步、账号、导出音频。
-4. 中文和英文分别填在各自语言的版本里；App 的主要语言是简体中文。
+3. **别承诺 iOS 没有的功能** —— 比如云同步、账号、导出音频、
+   F1/F2 共振峰页（那是 Android 版的第二页）、降噪 / 人声增强滑块。
+4. **别写健康建议类表述** —— 分类是「音乐 / 工具」，文案只讲测量功能。
+   治疗 / 康复 / 改善音质 / 保护声带 / 正确发声方法这类词一律不写，
+   也不加「本 App 不构成医疗建议」之类的免责声明
+   —— 提了医疗，反而说明自己像医疗类应用。
+   详见 [app-store-listing.md](app-store-listing.md) 的「为什么这么写」。
+5. 中文和英文分别填在各自语言的版本里；App 的主要语言是简体中文。
 
 ---
 
