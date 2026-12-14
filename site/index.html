@@ -3,42 +3,120 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PinkVoice</title>
-<meta name="description" content="PinkVoice —— 实时音高监测 + 同步返听。Real-time pitch monitor with live monitoring.">
+<title>PinkVoice —— 实时音高监测 + 同步返听</title>
+<meta name="description" content="PinkVoice：实时音高（F0）监测与同步返听。麦克风音频只在本机内存里流转，不落盘、不上传。">
 <link rel="canonical" href="https://vera-qwang.github.io/pinkvoice/">
+<link rel="icon" href="logo.png">
 <style>
-  body {
-    max-width: 44rem;
-    margin: 0 auto;
-    padding: 3rem 1.25rem 4rem;
-    font: 16px/1.8 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    color: #1c1c1e;
-    background: #fff;
+  :root {
+    --bg: #fbfbfd;
+    --fg: #17171a;
+    --muted: #6a6a72;
+    --line: #e6e6ec;
+    --card: #ffffff;
+    --accent: #b4536b;
+    --accent-soft: #fdf1f4;
   }
   @media (prefers-color-scheme: dark) {
-    body { color: #e8e8ea; background: #16161a; }
-    a { color: #e58aa2; }
+    :root {
+      --bg: #131317;
+      --fg: #ececef;
+      --muted: #9d9da6;
+      --line: #2b2b32;
+      --card: #1b1b20;
+      --accent: #e78ea6;
+      --accent-soft: #241a1e;
+    }
   }
-  h1 { font-size: 1.9rem; margin: 0 0 .2rem; }
-  p { margin: .4rem 0; }
-  ul { padding-left: 1.2rem; }
-  li { margin: .3rem 0; }
-  a { color: #b4536b; }
-  .sub { color: #666; font-size: .95rem; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 4rem 1.25rem 3.5rem;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 42rem; margin: 0 auto; }
+
+  .logo {
+    width: 88px; height: 88px; border-radius: 22px; display: block;
+    box-shadow: 0 6px 24px rgba(180, 83, 107, .18);
+  }
+  h1 {
+    font-size: 2.3rem; line-height: 1.15; letter-spacing: -.02em;
+    margin: 1.4rem 0 .4rem;
+  }
+  .tagline { font-size: 1.12rem; margin: 0 0 .3rem; }
+  .sub { color: var(--muted); font-size: .95rem; margin: 0; }
+
+  .promise {
+    margin: 2rem 0 2.2rem;
+    padding: .95rem 1.1rem;
+    background: var(--accent-soft);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: 10px;
+    font-size: .95rem;
+  }
+  .promise p { margin: 0; }
+
+  .links { display: grid; gap: .7rem; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+  .links a {
+    display: block; padding: .9rem 1.1rem;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    text-decoration: none; color: inherit;
+    transition: border-color .15s, transform .15s;
+  }
+  .links a:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .links b { display: block; font-size: 1rem; margin-bottom: .1rem; }
+  .links span { color: var(--muted); font-size: .85rem; }
+
+  footer {
+    margin-top: 3rem; padding-top: 1.2rem; border-top: 1px solid var(--line);
+    color: var(--muted); font-size: .85rem;
+    display: flex; flex-wrap: wrap; gap: .5rem 1.2rem;
+  }
+  footer a { color: var(--muted); }
 </style>
 </head>
 <body>
+<div class="wrap">
 
-<h1>PinkVoice</h1>
-<p>实时音高监测 + 同步返听。麦克风音频只在本机内存里流转，不落盘、不上传。</p>
-<p class="sub">Real-time pitch monitor with live monitoring. Microphone audio stays in device memory — never written to disk, never uploaded.</p>
+  <img class="logo" src="logo.png" width="88" height="88" alt="PinkVoice 图标">
 
-<ul>
-  <li><a href="privacy/">隐私政策 / Privacy Policy</a></li>
-  <li><a href="https://github.com/vera-qwang/pinkvoice">源码 / Source code</a></li>
-  <li><a href="https://github.com/vera-qwang/pinkvoice/releases/latest">下载 / Download</a></li>
-</ul>
+  <h1>PinkVoice</h1>
+  <p class="tagline">实时音高监测 + 同步返听。</p>
+  <p class="sub">边唱边看自己的音高曲线，同时在耳机里听到自己的声音。<br>
+  Real-time pitch monitor with live monitoring.</p>
 
+  <div class="promise">
+    <p><strong>麦克风音频只在本机内存里流转</strong> —— 不落盘、不上传、不用于训练。
+    没有服务器，没有账号，没有广告，没有统计 SDK。</p>
+  </div>
+
+  <div class="links">
+    <a href="privacy/">
+      <b>隐私政策</b>
+      <span>Privacy Policy</span>
+    </a>
+    <a href="https://github.com/vera-qwang/pinkvoice">
+      <b>源码</b>
+      <span>GitHub · Apache-2.0</span>
+    </a>
+    <a href="https://github.com/vera-qwang/pinkvoice/releases/latest">
+      <b>下载</b>
+      <span>Android APK · TestFlight</span>
+    </a>
+  </div>
+
+  <footer>
+    <span>PinkVoice · 开源练声工具</span>
+    <span>Android 8.0+ · iOS 17+</span>
+    <a href="https://github.com/vera-qwang/pinkvoice/issues">反馈 / Feedback</a>
+  </footer>
+
+</div>
 </body>
 </html>

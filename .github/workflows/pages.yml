@@ -50,6 +50,26 @@ jobs:
         with:
           path: site
 
+      - name: 等产物可见
+        # 刚上传的 artifact 偶尔还没进列表，部署那一步会报
+        # 「No artifacts named "github-pages" were found」。
+        # 先给它十秒钟落地。
+        run: sleep 10
+
+      # GitHub 的 artifact API 偶尔会把刚上传的 artifact 当成不存在
+      # （同一类抖动，平台侧的问题，不是本仓库配置的问题）。
+      # 所以：失败不当成致命错误，再试一次。
       - name: 部署
         id: deployment
+        continue-on-error: true
         uses: actions/deploy-pages@v4
+
+      - name: 重试部署
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+      - name: 部署失败
+        if: steps.deployment.outcome == 'failure'
+        run: |
+          echo "::error::两次部署都没成功 —— 去 Actions 里点 Re-run all jobs"
+          exit 1
