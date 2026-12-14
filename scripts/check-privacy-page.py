@@ -7,13 +7,14 @@
 被审核一眼看穿的不一致 —— 这个脚本就是用来挡这种事的。
 
 检查项：
-  1. site/index.html 在，且非空（中文和英文在同一页）
+  1. site/privacy/index.html（政策页）和 site/index.html（落地页）都在，且非空
   2. 关键承诺在「网页」和「docs/privacy.md」里都出现（中英文各一遍）
   3. 网页里没有别人的邮箱（防止把网上抄来的模板里的联系邮箱带上线）
   4. 网页里没有混进 Android / AI 版的内容（这一页只讲 iOS 版）
   5. 联系方式是仓库 Issues 链接，且页面上不出现邮箱
   6. 网页的「最近更新」日期 == docs/privacy.md 的「最后更新」日期
-  7. docs/app-store.md 里的隐私政策链接 == 实际发布网址（且不再指向已删掉的 /en/）
+  7. 上架材料里的隐私政策链接 == 实际发布网址（且不再指向已删掉的 /en/）
+  8. 落地页要链得到政策页
 
 用法：
     python3 scripts/check-privacy-page.py
@@ -28,11 +29,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SITE = ROOT / "site" / "index.html"
+SITE = ROOT / "site" / "privacy" / "index.html"
+HOME = ROOT / "site" / "index.html"
 PRIVACY_MD = ROOT / "docs" / "privacy.md"
 APP_STORE_MD = ROOT / "docs" / "app-store.md"
 
-PUBLIC_URL = "https://vera-qwang.github.io/pinkvoice/"
+PUBLIC_URL = "https://vera-qwang.github.io/pinkvoice/privacy/"
 ISSUES_URL = "https://github.com/vera-qwang/pinkvoice/issues"
 
 # 页面里必须出现的关键承诺 —— 每一条都对应代码里的具体做法。
@@ -100,11 +102,12 @@ def main() -> int:
     errors: list[str] = []
 
     site = read(SITE)
+    home = read(HOME)
     privacy_md = read(PRIVACY_MD)
     app_store_md = read(APP_STORE_MD)
 
     # 1. 文件存在
-    for path, text in ((SITE, site),):
+    for path, text in ((SITE, site), (HOME, home)):
         if not text.strip():
             errors.append(f"缺少或为空：{path.relative_to(ROOT)}")
     if not privacy_md.strip():
@@ -168,8 +171,14 @@ def main() -> int:
     # 7. 上架材料指向的网址
     if PUBLIC_URL not in app_store_md:
         errors.append(f"docs/app-store.md 里没有指向 {PUBLIC_URL} 的隐私政策链接")
+    if PUBLIC_URL not in privacy_md:
+        errors.append(f"docs/privacy.md 里没有指向 {PUBLIC_URL} 的隐私政策链接")
     if "/pinkvoice/en/" in app_store_md or "/pinkvoice/en/" in privacy_md:
         errors.append("中英已经合并到同一页，材料里还留着已删掉的 /en/ 链接")
+
+    # 8. 落地页要链得到政策页（根目录留给别的页面了）
+    if "privacy/" not in home:
+        errors.append("site/index.html（落地页）里没有链到隐私政策页")
 
     report(errors)
     return 1 if errors else 0

@@ -27,7 +27,7 @@ python3 tools/check_store_copy.py docs/app-store-listing.md
 | 次类别 | 工具（Utilities） |
 | 年龄分级 | 4+ |
 | 价格 | 免费（无内购、无广告） |
-| 隐私政策 URL（中英同页） | <https://vera-qwang.github.io/pinkvoice/> |
+| 隐私政策 URL（中英同页） | <https://vera-qwang.github.io/pinkvoice/privacy/> |
 
 > **次类别是「工具」，不是「健康健美」。**
 > 这个 App 的实际功能是音高测量 + 同步返听，属于音乐工具。
@@ -416,7 +416,7 @@ App Store Connect 会拒收（"The bundle version must be higher"）。
 - [ ] **创意素材**：产品页面标题 / 搜索结果素材，
       文件和上传方式见 [app-store-listing.md](app-store-listing.md) 的「创意素材」一节
 - [ ] 截图（6.9" 与 6.5" 各一组，至少 3 张）
-- [ ] 隐私政策 URL 可访问：**https://vera-qwang.github.io/pinkvoice/**
+- [ ] 隐私政策 URL 可访问：**https://vera-qwang.github.io/pinkvoice/privacy/**
       （由仓库里的 `site/` 经 GitHub Pages 发布，内容与 `docs/privacy.md` 一致；
       改了政策先跑 `python3 scripts/check-privacy-page.py`）
 - [ ] **App 内不能出现引导下载 Android 版的文案**

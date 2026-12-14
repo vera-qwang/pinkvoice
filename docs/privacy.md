@@ -6,7 +6,7 @@
 >
 > **本文与上架用的「隐私政策 URL」的关系**：
 > 本文是仓库内的完整版；上架填的 URL 指向
-> <https://vera-qwang.github.io/pinkvoice/>（由 `site/` 目录经 GitHub Pages
+> <https://vera-qwang.github.io/pinkvoice/privacy/>（由 `site/` 目录经 GitHub Pages
 > 发布）。**公开的那一页只讲 iOS 版** —— Android 主版和 AI 版的说明留在本文里。
 > 两份文档各写各的迟早会跑偏 ——
 > `python3 scripts/check-privacy-page.py` 会检查关键承诺、日期、
@@ -129,7 +129,8 @@ nm -a PinkVoice.app/PinkVoice.debug.dylib | grep -c "QwenSession\|SecItemAdd"   
 本项目用 GitHub Pages 托管，页面源文件在 `site/`：
 
 ```
-site/index.html      → https://vera-qwang.github.io/pinkvoice/
+site/privacy/index.html → https://vera-qwang.github.io/pinkvoice/privacy/
+site/index.html      → https://vera-qwang.github.io/pinkvoice/  （落地页）
 ```
 
 **中英在同一个页面**（上面先中文、下面再英文）——
