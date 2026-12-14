@@ -68,6 +68,11 @@ public func XCTAssertGreaterThan<T: Comparable>(_ expression1: T, _ expression2:
     fatalError("桩：只在类型检查时存在")
 }
 
+/// 大于等于断言。
+public func XCTAssertGreaterThanOrEqual<T: Comparable>(_ expression1: T, _ expression2: T, _ message: String = "") {
+    fatalError("桩：只在类型检查时存在")
+}
+
 /// 小于断言。
 public func XCTAssertLessThan<T: Comparable>(_ expression1: T, _ expression2: T, _ message: String = "") {
     fatalError("桩：只在类型检查时存在")

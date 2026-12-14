@@ -115,11 +115,6 @@ struct SettingsSheet: View {
                                 .foregroundStyle(palette.axisLabel)
                         }
                         Slider(value: $model.monitorVolume, in: 0...4)
-                        if !model.canMonitor {
-                            Text("没接耳机：只监测不返听（防啸叫）。这个音量影响回放；插上耳机后也影响返听。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.axisLabel)
-                        }
                     }
                 }
 
@@ -176,9 +171,6 @@ struct SettingsSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    Text("只回放最近这一段，音频只在内存里，不落盘不上传。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.axisLabel)
                 }
             }
             .navigationTitle("设置")

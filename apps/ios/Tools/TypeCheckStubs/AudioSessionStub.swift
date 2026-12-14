@@ -39,38 +39,55 @@ enum AudioSession {
         fatalError("桩：只在类型检查时存在")
     }
 
+    /// 回放专用：切成媒体播放通道（桩：只声明签名）。
+    static func configureForPlayback() {
+        fatalError("桩：只在类型检查时存在")
+    }
+
+    /// 现在是不是 `.voiceChat` 模式（桩：只声明签名）。
+    static var isVoiceChatMode: Bool {
+        fatalError("桩：只在类型检查时存在")
+    }
+
     /// 采集 + 播放的固有延迟（毫秒）—— 估计值。
     static var estimatedLatencyMs: Double {
         fatalError("桩：只在类型检查时存在")
     }
 
     /// 当前的输出设备（桩：只声明签名）。
-    static func currentOutput() -> OutputKind {
+    static func currentOutput() -> OutputDevice {
         fatalError("桩：只在类型检查时存在")
     }
 
-    /// 输出设备的类型。
-    enum OutputKind: Equatable {
-        case bluetooth
-        case wired
-        case speaker
-        case other
+    /// 当前的音频路由（人类可读，桩：只声明签名）。
+    static func describeRoute() -> String {
+        fatalError("桩：只在类型检查时存在")
+    }
 
+    /// 输出设备（类型 + 名字）。
+    struct OutputDevice: Equatable {
+
+        /// 设备类型。
+        enum Kind: Equatable {
+            case bluetooth
+            case wired
+            case speaker
+            case other
+        }
+
+        /// 类型。
+        let kind: Kind
+
+        /// 显示用的名字。
+        let name: String
+
+        /// 能不能返听。
         var canMonitor: Bool {
-            switch self {
+            switch kind {
             case .bluetooth, .wired:
                 return true
             case .speaker, .other:
                 return false
-            }
-        }
-
-        var displayName: String {
-            switch self {
-            case .bluetooth: return "蓝牙"
-            case .wired: return "耳机"
-            case .speaker: return "扬声器"
-            case .other: return "未知设备"
             }
         }
     }

@@ -14,7 +14,7 @@ import SwiftUI
 /// │   平均音高 · 平均响度 · 峰值                      │
 /// ├ 曲线卡（吃掉剩余空间）──────────────────────────┤
 /// │   [曲线]                                         │
-/// │   80–270 Hz            10 秒 · 对齐 42 ms        │
+/// │   90–280 Hz            10 秒 · 对齐 42 ms        │
 /// ├ 控制条 ─────────────────────────────────────────┤
 /// │   [开始监听]  [回放]  [AI]                        │
 /// └──────────────────────────────────────────────────┘
@@ -99,6 +99,11 @@ struct VoiceScreen: View {
                 + Text("Voice").foregroundColor(palette.primaryText)
             )
             .font(.system(size: 19, weight: .bold))
+            // 标题**不参与压缩** ——
+            // 蓝牙设备名可能很长（用户在「设置 → 蓝牙」里改的名字），
+            // 挤不下时应该让**设备名**先截断（芯片里是 `…`），
+            // 而不是把「PinkVoice」压扁。
+            .fixedSize(horizontal: true, vertical: false)
 
             Spacer()
 
@@ -121,18 +126,26 @@ struct VoiceScreen: View {
 
     /// 设备芯片。
     ///
-    /// 没接耳机时显示「仅监测」并带一个警告图标 ——
-    /// 因为那时**不会返听**（扬声器返听会啸叫）。
+    /// 只显示**输出到哪儿**（设备名），不显示状态。
+    ///
+    /// ## 为什么没有 ⚠ 图标
+    ///
+    /// 以前没接耳机时会在「扬声器」旁边加一个警告三角 ——
+    /// 意思是「扬声器返听会啸叫，所以返听关着」。
+    ///
+    /// 但这个芯片说的是「**输出到哪儿**」，
+    /// 塞一个状态图标进去就变成了两件事挤在一格：
+    /// 用户看到「⚠ 扬声器」会以为扬声器**有问题**。
+    ///
+    /// 返听能不能用是**另一个问题** ——
+    /// 它由「有没有耳机」决定，在设置面板的音量滑块那里说。
     private func deviceChip(_ palette: VoicePalette) -> some View {
         HStack(spacing: 4) {
-            if !model.canMonitor {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.axisLabel)
-            }
             Text(deviceLabel)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(palette.axisLabel)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -143,14 +156,27 @@ struct VoiceScreen: View {
         .onTapGesture { showSettings = true }
     }
 
-    /// 设备芯片上的文字（口径与 Android 的 `DeviceChip` 一致）。
+    /// 设备芯片上的文字。
+    ///
+    /// ## 蓝牙为什么显示**设备名**
+    ///
+    /// 以前一律写「蓝牙」—— 插着 AirPods 和插着另一副耳机，
+    /// 用户看到的字**一模一样**，根本不知道声音从哪儿出来。
+    ///
+    /// 现在蓝牙显示设备真名（路由端口的 `portName`，
+    /// 用户在「设置 → 蓝牙」里改过名也算），
+    /// 比如「AirPods Pro」「WH-1000XM5」。
+    ///
+    /// ## 为什么「扬声器」而不是「仅监测」
+    ///
+    /// 芯片这一格说的是**输出到哪儿**（设备），
+    /// 不是「当前在干什么」——「仅监测」是状态，
+    /// 放在这个位置会让人以为芯片在说功能。
+    ///
+    /// （iOS 上蓝牙输出由**系统**决定，App 不能自己切，
+    /// 所以这里显示的就是系统此刻选中的那一副。）
     private var deviceLabel: String {
-        switch model.output {
-        case .bluetooth: return "蓝牙"
-        case .wired: return "有线"
-        case .speaker: return "仅监测"
-        case .other: return "未知"
-        }
+        model.output.name
     }
 
     // MARK: - 读数卡
@@ -393,7 +419,7 @@ struct VoiceScreen: View {
         .background(cardBackground(palette))
     }
 
-    /// 频率范围芯片。改过范围时变成「⟲ 80–270 Hz」并可点复位。
+    /// 频率范围芯片。改过范围时变成「⟲ 90–280 Hz」并可点复位。
     private func rangeChip(_ palette: VoicePalette) -> some View {
         let changed = !(abs(model.rangeMin - PinkVoiceModel.defaultRangeMin) < 0.5
                         && abs(model.rangeMax - PinkVoiceModel.defaultRangeMax) < 0.5)

@@ -356,15 +356,15 @@ final class AudioEngine: @unchecked Sendable {
         replay.stop()
     }
 
-    /// 当前有没有耳机（决定能不能返听）。
-    var outputKind: AudioSession.OutputKind {
+    /// 当前的输出设备（类型 + 名字）。
+    var outputDevice: AudioSession.OutputDevice {
         AudioSession.currentOutput()
     }
 
     /// 监听音频路由变化（插拔耳机）。
     ///
     /// 回调在**主线程**上。
-    func observeRouteChanges(_ handler: @escaping (AudioSession.OutputKind) -> Void) {
+    func observeRouteChanges(_ handler: @escaping (AudioSession.OutputDevice) -> Void) {
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,

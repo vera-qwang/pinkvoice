@@ -12,7 +12,9 @@ settings:
     # 版本号默认值。CI 会用 tag 和 run number 覆盖 ——
     # 每次上传的 build 号必须不同，否则 App Store Connect 拒收。
     MARKETING_VERSION: "0.2.2"
-    CURRENT_PROJECT_VERSION: "10"
+    # build 11 = 本轮（设置持久化 / 设备名芯片 / 扬声器补偿）的待上传构建。
+    # 10 号已经传过了（tag v0.2.2），再传会被 App Store Connect 拒收。
+    CURRENT_PROJECT_VERSION: "12"
     # ---- 共享核心的 framework（两个 target 都要）----
     #
     # 放在**项目级**而不是 PinkVoice target 级 ——
@@ -168,6 +170,9 @@ targets:
       # MonitorPlayer / ReplayPlayer 依赖 AudioSession.sampleRate ——
       # 它也是 iOS 专有的类型，测试 target 里要有一份。
       - path: PinkVoice/Audio/AudioSession.swift
+      # 设置持久化 —— **纯 Foundation，不碰 SwiftUI/UIKit**，
+      # 所以能单独编进测试 target（模型本身不行：它拖着 AudioEngine 一大串）。
+      - path: PinkVoice/Prefs.swift
     dependencies:
       - target: PinkVoice
     settings:

@@ -124,8 +124,12 @@ final class PinkVoiceModel: ObservableObject {
     /// 麦克风权限状态。
     @Published private(set) var micPermission: MicPermissionState = .unknown
 
-    /// 当前输出设备（有没有耳机）。
-    @Published private(set) var output: AudioSession.OutputKind = .speaker
+    /// 当前输出设备（类型 + 名字）。
+    ///
+    /// 名字是**设备真名**（蓝牙时是「AirPods Pro」这样的），
+    /// 界面上直接显示它 —— 插着哪副耳机一目了然。
+    @Published private(set) var output: AudioSession.OutputDevice =
+        AudioSession.OutputDevice(kind: .speaker, name: "扬声器")
 
     /// 曲线数据。
     ///
@@ -205,13 +209,13 @@ final class PinkVoiceModel: ObservableObject {
             // Kotlin 的 Int 在 Swift 侧是 Int32。
             analyzer.windowSeconds = Int32(windowSeconds)
             updateCurvePointCount()
-            UserDefaults.standard.set(windowSeconds, forKey: Keys.windowSeconds)
+            Prefs.setWindowSeconds(windowSeconds)
         }
     }
 
     /// 外观。
-    @Published var themeMode: ThemeMode = ThemeMode(rawValue: UserDefaults.standard.string(forKey: Keys.theme) ?? "system") ?? .system {
-        didSet { UserDefaults.standard.set(themeMode.rawValue, forKey: Keys.theme) }
+    @Published var themeMode: ThemeMode = ThemeMode(rawValue: Prefs.themeRaw() ?? "system") ?? .system {
+        didSet { Prefs.setThemeRaw(themeMode.rawValue) }
     }
 
     /// **系统**当前的配色方案（深 / 浅）。
@@ -294,25 +298,29 @@ final class PinkVoiceModel: ObservableObject {
     }
 
     /// 频率范围下限（Hz）。
-    /// 默认频率范围。**和 Android 的 `rememberFrequencyRange(defaultMin, defaultMax)` 一致**。
+    /// 默认频率范围。
+    ///
+    /// ## 和 Android 现在不一样了
+    ///
+    /// 以前这里是 80–270，和 Android 的 `rememberFrequencyRange(defaultMin, defaultMax)`
+    /// （80f / 270f）**一样**。现在改成 **90–280** ——
+    /// Android 那边还是老值，两端的默认视野因此差了一档。
+    /// 要对齐的话改 `FrequencyRange.kt` 的默认参数。
     ///
     /// 这几个数字以前在界面里抄了 5 份（复位、判「有没有改过」、持久化默认值……），
     /// 任何一处改漏都会让「复位」和「改过没有」对不上。现在只有这一份。
-    static let defaultRangeMin: Double = 80
-    static let defaultRangeMax: Double = 270
+    static let defaultRangeMin: Double = 90
+    static let defaultRangeMax: Double = 280
 
     @Published var rangeMin: Double = PinkVoiceModel.defaultRangeMin {
-        didSet { UserDefaults.standard.set(rangeMin, forKey: Keys.rangeMin) }
+        didSet { Prefs.setRangeMin(rangeMin) }
     }
 
     /// 频率范围上限（Hz）。
     @Published var rangeMax: Double = PinkVoiceModel.defaultRangeMax {
-        didSet { UserDefaults.standard.set(rangeMax, forKey: Keys.rangeMax) }
+        didSet { Prefs.setRangeMax(rangeMax) }
     }
 
-    /// 频率范围的合法边界与最小跨度（**和 Android 的 `FrequencyRange` 一致**）。
-    static let minRangeHz: Double = 40
-    static let maxRangeHz: Double = 1000
     /// 最小跨度（对数空间，≈ 1.22 倍 = 约 3.5 个半音）。
     static let minLogSpan: Double = 0.2
 
@@ -353,13 +361,13 @@ final class PinkVoiceModel: ObservableObject {
 
     /// 整个可用的对数跨度。
     private func maxLogSpan() -> Double {
-        log(PinkVoiceModel.maxRangeHz) - log(PinkVoiceModel.minRangeHz)
+        log(Prefs.maxRangeHz) - log(Prefs.minRangeHz)
     }
 
     /// 把对数范围夹回合法区间（不改变跨度）。
     private func applyLogRange(_ newLo: Double, _ newHi: Double, span: Double) {
-        let lo = log(PinkVoiceModel.minRangeHz)
-        let hi = log(PinkVoiceModel.maxRangeHz)
+        let lo = log(Prefs.minRangeHz)
+        let hi = log(Prefs.maxRangeHz)
         var a = newLo
         var b = newHi
         if b - a < PinkVoiceModel.minLogSpan {
@@ -372,30 +380,6 @@ final class PinkVoiceModel: ObservableObject {
         if b > hi { b = hi; a = hi - span }
         rangeMin = exp(a)
         rangeMax = exp(b)
-    }
-
-    /// 规范化频率范围（启动时调用）。
-    ///
-    /// 修掉三种「正常 UI 写不出来、但旧版本/外部写入能造出来」的坏值：
-    /// 1. NaN / ±∞；
-    /// 2. 超出 40–1000；
-    /// 3. 下限 ≥ 上限（滑块能拖成「400–100」并持久化）。
-    ///
-    /// 坏值不修会直接崩：`rangeMin = 0` → `midiOf(0) = -∞` →
-    /// `Int(-∞)` 运行时 trap（曲线刻度就是这么算的）。
-    func sanitizeFrequencyRange() {
-        var lo = rangeMin
-        var hi = rangeMax
-        if !lo.isFinite { lo = PinkVoiceModel.defaultRangeMin }
-        if !hi.isFinite { hi = PinkVoiceModel.defaultRangeMax }
-        if lo < PinkVoiceModel.minRangeHz { lo = PinkVoiceModel.minRangeHz }
-        if hi > PinkVoiceModel.maxRangeHz { hi = PinkVoiceModel.maxRangeHz }
-        if hi - lo < 20 {
-            hi = min(PinkVoiceModel.maxRangeHz, lo + 20)
-            lo = min(lo, hi - 20)
-        }
-        if lo != rangeMin { rangeMin = lo }
-        if hi != rangeMax { rangeMax = hi }
     }
 
     /// 频率范围（供曲线视图用）。
@@ -471,26 +455,33 @@ final class PinkVoiceModel: ObservableObject {
         systemScheme = UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
 
         let defaults = UserDefaults.standard
-        windowSeconds = defaults.object(forKey: Keys.windowSeconds) as? Int ?? 10
-        rangeMin = defaults.object(forKey: Keys.rangeMin) as? Double
-            ?? PinkVoiceModel.defaultRangeMin
-        rangeMax = defaults.object(forKey: Keys.rangeMax) as? Double
-            ?? PinkVoiceModel.defaultRangeMax
+        windowSeconds = Prefs.windowSeconds(default: 10, in: defaults)
+        // 持久化值可能被写坏（旧版本 / 外部写入）——
+        // `Prefs.frequencyRange` 读的时候就地修好并写回去。
+        let range = Prefs.frequencyRange(
+            defaultMin: PinkVoiceModel.defaultRangeMin,
+            defaultMax: PinkVoiceModel.defaultRangeMax,
+            in: defaults
+        )
+        rangeMin = range.min
+        rangeMax = range.max
+        monitorVolume = Prefs.monitorVolume(
+            default: PinkVoiceModel.defaultMonitorVolume,
+            in: defaults
+        )
         analyzer.windowSeconds = Int32(windowSeconds)
         updateCurvePointCount()
-        // 持久化值可能被写坏（旧版本 / 外部写入）—— 启动时规范化一次。
-        sanitizeFrequencyRange()
 
         engine.onSamples = { [weak self] samples, offset, count, timeNs in
             self?.handleSamples(samples, offset: offset, count: count, timeNs: timeNs)
         }
 
-        engine.observeRouteChanges { [weak self] kind in
+        engine.observeRouteChanges { [weak self] device in
             Task { @MainActor in
                 guard let self else { return }
                 NSLog("[PVPerf] route change: applying (running=%@)", self.state.isRunning ? "Y" : "N")
                 // 先立刻反映到界面（顶部芯片要马上变）。
-                self.output = kind
+                self.output = device
                 // 插拔耳机要立刻反映到返听上：
                 // 插上 → 自动开返听；拔掉 → 自动退回「仅监测」。
                 // **回放期间一律不动采集**。
@@ -645,7 +636,7 @@ final class PinkVoiceModel: ObservableObject {
             // 这次的回放窗口把两段都包进去 → 听起来像"放了两遍"。
             engine.replay.core.clear()
             try engine.start()
-            output = engine.outputKind
+            output = engine.outputDevice
             // 设置要显式推一遍 ——
             // `@Published` 的初始赋值**不会**触发 didSet，
             // 所以不推的话，用户第一次听到的就是「没增强/没降噪」。
@@ -719,8 +710,12 @@ final class PinkVoiceModel: ObservableObject {
     /// 当前是不是「仅监测」模式。
     var isMonitorOnly: Bool { !canMonitor }
 
-    /// 返听音量（0..1）。
-    /// 音量（0–4，即 0–400%）。
+    /// 返听音量的默认值（150%）。
+    ///
+    /// 为什么不是 100%，见下面 [monitorVolume] 的说明。
+    static let defaultMonitorVolume: Double = 1.5
+
+    /// 返听音量（0–4，即 0–400%）。
     ///
     /// ## 默认 150% 而不是 100%
     ///
@@ -729,10 +724,16 @@ final class PinkVoiceModel: ObservableObject {
     /// 回放（尤其耳机）偏小。
     ///
     /// 默认给 +3.5 dB，滑块的 400% 上限仍留 12 dB 余量。
-    @Published var monitorVolume: Double = 1.5 {
+    ///
+    /// ## 要存下来
+    ///
+    /// 音量是**耳朵里的手感** —— 用户按自己的耳机调过一次，
+    /// 下次开 App 不该又变回默认（和 Android 存「人声增强」是同一个道理）。
+    @Published var monitorVolume: Double = PinkVoiceModel.defaultMonitorVolume {
         didSet {
             engine.monitor.volume = Float(monitorVolume)
             engine.replay.volume = Float(monitorVolume)
+            Prefs.setMonitorVolume(monitorVolume)
         }
     }
 
@@ -768,7 +769,7 @@ final class PinkVoiceModel: ObservableObject {
         //
         // 两种情况下都要把采集挂起/停掉：音频线程不再回调，
         // 就不可能和播放器抢锁（真机实测过「边采边放」的卡死）。
-        let useMediaPath = (output != .bluetooth)
+        let useMediaPath = (output.kind != .bluetooth)
         if useMediaPath {
             engine.stop()                      // 停引擎 + 摘 tap
             AudioSession.configureForPlayback()
@@ -784,7 +785,22 @@ final class PinkVoiceModel: ObservableObject {
             engine.monitor.stop()
             engine.suspendCapture()            // 只摘 tap，引擎继续跑输出
         }
-        engine.replay.outputBoost = 1
+        // 扬声器补偿：耳机听着「正合适」的时候，外放偏小。
+        //
+        // 手机**内置扬声器**的声压比耳机的同一副耳朵低一截
+        // （同样数字电平下差 8–10 dB），所以外放要补 **3.5 倍（+11 dB）**。
+        // 耳机 / 蓝牙路径**不补** —— 那里本来就合适。
+        //
+        // 倍数是按用户的耳朵定的：
+        // 2.5 倍（+8 dB）时评价「差不多合适，稍微有点小」，
+        // 于是再加 3 dB → 3.5 倍。
+        //
+        // 真机实测（iPhone 15 Pro Max / 外放 / 系统音量 0.55 / 滑块 100%）：
+        //   录音快照 peak=0.0333 rms=0.0048（crest 16.7 dB）
+        //   回放输出（2.5 倍时）outPeak 0.0029–0.0222、outRms −33…−50 dBFS
+        // —— 回放是「录音原样 × 音量」，一点补偿都没有，
+        // 正好差在扬声器那 8–10 dB 上。
+        engine.replay.outputBoost = output.kind == .speaker ? 3.5 : 1
 
         #if DEBUG
         let session = AVAudioSession.sharedInstance()
@@ -916,7 +932,7 @@ final class PinkVoiceModel: ObservableObject {
                     self.state = .failed(failure)
                 } else {
                     NSLog("[PVPerf] restart capture done in %.0f ms", ms)
-                    self.output = self.engine.outputKind
+                    self.output = self.engine.outputDevice
                     self.pushMonitorSettings()
                     self.applyMonitoring()
                     self.state = .running
@@ -1284,13 +1300,5 @@ final class PinkVoiceModel: ObservableObject {
     private func stopRefreshTimer() {
         refreshTimer?.invalidate()
         refreshTimer = nil
-    }
-
-    /// 设置项的键名。
-    private enum Keys {
-        static let windowSeconds = "pinkvoice.windowSeconds"
-        static let theme = "pinkvoice.theme"
-        static let rangeMin = "pinkvoice.rangeMin"
-        static let rangeMax = "pinkvoice.rangeMax"
     }
 }

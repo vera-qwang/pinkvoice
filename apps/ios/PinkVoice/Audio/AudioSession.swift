@@ -220,38 +220,55 @@ enum AudioSession {
         )
     }
 
-    /// 当前的输出设备类型。
+    /// 当前的输出设备。
     ///
-    /// 用来判断「有没有耳机」—— 没有耳机时**不能返听**
-    /// （扬声器会把麦克风的声音再播回来，形成啸叫，而且分析到的
-    /// 也是被延迟污染的声音）。
+    /// ## 它带名字，不只是类型
+    ///
+    /// 以前只有一个 `Kind` 枚举，芯片上写「蓝牙」——
+    /// 插着 AirPods 和插着另一副耳机，用户看到的字**一模一样**，
+    /// 根本不知道声音现在从哪儿出来。
+    ///
+    /// 现在把**设备名**一起带上（路由端口的 `portName`），
+    /// 芯片直接显示「AirPods Pro」这样的真名。
+    ///
+    /// ## 能不能返听
+    ///
+    /// 没有耳机时**不能返听**（扬声器会把麦克风的声音再播回来，
+    /// 形成啸叫，而且分析到的也是被延迟污染的声音）。
     ///
     /// 与 Android 的判定口径一致：
     /// 蓝牙（.bluetoothA2DP / .bluetoothHFP / .bluetoothLE）、
     /// 有线耳机（.headphones）、USB 耳机都算「有耳机」。
-    enum OutputKind: Equatable {
-        case bluetooth
-        case wired
-        case speaker
-        case other
+    struct OutputDevice: Equatable {
+
+        /// 设备类型。
+        enum Kind: Equatable {
+            /// 蓝牙（.bluetoothA2DP / .bluetoothHFP / .bluetoothLE）。
+            case bluetooth
+            /// 有线耳机 / USB 耳机。
+            case wired
+            /// 内置扬声器（或听筒）。
+            case speaker
+            /// 认不出来的设备。
+            case other
+        }
+
+        /// 类型。
+        let kind: Kind
+
+        /// 显示用的名字。
+        ///
+        /// - 蓝牙：**设备真名**（用户在「设置 → 蓝牙」里改过的名字也算）；
+        /// - 其他情况：固定文案（「有线」「扬声器」「未知」）。
+        let name: String
 
         /// 能不能返听。
         var canMonitor: Bool {
-            switch self {
+            switch kind {
             case .bluetooth, .wired:
                 return true
             case .speaker, .other:
                 return false
-            }
-        }
-
-        /// 给界面显示的名字。
-        var displayName: String {
-            switch self {
-            case .bluetooth: return "蓝牙"
-            case .wired: return "耳机"
-            case .speaker: return "扬声器"
-            case .other: return "未知设备"
             }
         }
     }
@@ -271,11 +288,13 @@ enum AudioSession {
         return (session.inputLatency + session.outputLatency) * 1000
     }
 
-    /// 当前的输出设备。
-    static func currentOutput() -> OutputKind {
+    /// 当前的输出设备（类型 + 名字）。
+    static func currentOutput() -> OutputDevice {
         let session = AVAudioSession.sharedInstance()
         let outputs = session.currentRoute.outputs
-        guard let port = outputs.first else { return .other }
+        guard let port = outputs.first else {
+            return OutputDevice(kind: .other, name: "未知")
+        }
 
         #if DEBUG
         // 真机排查用：端口类型不在已知列表里时，界面上只会显示「未知」，
@@ -285,9 +304,9 @@ enum AudioSession {
 
         switch port.portType {
         case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
-            return .bluetooth
+            return OutputDevice(kind: .bluetooth, name: bluetoothName(port.portName))
         case .headphones, .usbAudio:
-            return .wired
+            return OutputDevice(kind: .wired, name: "有线")
         case .builtInSpeaker, .builtInReceiver:
             // `.builtInReceiver` = **听筒**（`AVAudioSessionPortBuiltInReceiver`）。
             //
@@ -300,11 +319,44 @@ enum AudioSession {
             //
             // 听筒和扬声器一样**不是耳机**，所以同样不能返听
             // （扬声器/听筒返听都会啸叫）。
-            return .speaker
+            return OutputDevice(kind: .speaker, name: "扬声器")
         default:
             // AirPods 在 iOS 上会报 .bluetoothA2DP，Mac 上可能报 .headphones。
-            return .other
+            //
+            // 认不出来的端口就只说「未知」——
+            // 设备真名只给**蓝牙**用（蓝牙才是「哪一副」的疑问所在）。
+            return OutputDevice(kind: .other, name: "未知")
         }
+    }
+
+    /// 蓝牙设备的名字（用户给设备起的名字）。
+    ///
+    /// ## 为什么要去掉「免提」后缀
+    ///
+    /// 同一副耳机在 A2DP 和 HFP 两条链路上，端口名不一样：
+    /// 「AirPods Pro」和「AirPods Pro Hands-Free」。
+    /// 芯片上显示哪个取决于系统此刻选哪条链路 ——
+    /// 用户动一下手机就变字，很莫名其妙。
+    ///
+    /// ## 为什么拿不到别的设备
+    ///
+    /// `currentRoute.outputs` **只有系统当前选中的那一个**。
+    /// iOS 没有公开 API 能列出「所有已连接的蓝牙音频设备」，
+    /// 更没有 API 能把输出切到指定的那一副 ——
+    /// 音频路由归系统管，App 只能**读**当前状态。
+    /// （Android 那边有 `setPreferredDevice`，iOS 这边对不上。）
+    ///
+    /// 所以「多副蓝牙时让用户选」在 iOS 上**做不到**，
+    /// 能做的只有：把当前这一副的真名显示出来 + 引导用户去控制中心切换。
+    private static func bluetoothName(_ portName: String) -> String {
+        var name = portName
+        for suffix in [" Hands-Free", " Handsfree", "麦克风", " Microphone"] {
+            if name.hasSuffix(suffix) {
+                name = String(name.dropLast(suffix.count))
+            }
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "蓝牙" : trimmed
     }
 
     /// 当前的音频路由（人类可读）。
