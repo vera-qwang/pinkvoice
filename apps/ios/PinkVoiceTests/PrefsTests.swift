@@ -85,6 +85,9 @@ final class PrefsTests: XCTestCase {
     }
 
     /// 写的时候越界就夹回去（不让坏值进盘）。
+    ///
+    /// 下限是 **1**（界面刻度 0% = 硬件音量拉满，不再有「静音」那一档 ——
+    /// 静音靠系统音量）。
     func testMonitorVolumeClampsOnWrite() {
         Prefs.setMonitorVolume(9, in: defaults)
         XCTAssertEqual(
@@ -95,8 +98,8 @@ final class PrefsTests: XCTestCase {
         Prefs.setMonitorVolume(-1, in: defaults)
         XCTAssertEqual(
             Prefs.monitorVolume(default: 1.5, in: defaults),
-            0,
-            "写的时候应该夹到下限 0"
+            1,
+            "写的时候应该夹到下限 1（= 硬件音量拉满）"
         )
     }
 

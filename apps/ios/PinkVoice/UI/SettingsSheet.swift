@@ -60,6 +60,22 @@ struct SettingsSheet: View {
     /// 色板（按当前配色方案取）。
     private var palette: VoicePalette { VoicePalette.of(colorScheme) }
 
+    /// 音量滑块的刻度（0–100）。
+    ///
+    /// 模型里存的是**增益**（1–4 倍），界面上要的是刻度 ——
+    /// 换算在 [VolumeScale]。
+    private var volumeDisplay: Double {
+        VolumeScale.display(forGain: model.monitorVolume)
+    }
+
+    /// 音量滑块的绑定（刻度 ↔ 增益）。
+    private var volumeBinding: Binding<Double> {
+        Binding(
+            get: { VolumeScale.display(forGain: model.monitorVolume) },
+            set: { model.monitorVolume = VolumeScale.gain(forDisplay: $0) }
+        )
+    }
+
     var body: some View {
         // `NavigationStack` 是 iOS 16+；macOS 12 只有老的 `NavigationView`。
         //
@@ -106,15 +122,18 @@ struct SettingsSheet: View {
                 // 再做一遍就是三套增益叠加（真机听感是「刺啦」的削波失真）。
                 //
                 // **音量滑块保留** —— 它是唯一还由 App 控制的增益。
+                //
+                // 刻度是 0–100%，底下的增益是 1–4 倍 —— 见 [VolumeScale]。
+                // 「150%」「400%」那种数字看着像坏了。
                 Section("返听") {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("音量")
                             Spacer()
-                            Text("\(Int(model.monitorVolume * 100))%")
+                            Text("\(Int(volumeDisplay))%")
                                 .foregroundStyle(palette.axisLabel)
                         }
-                        Slider(value: $model.monitorVolume, in: 0...4)
+                        Slider(value: volumeBinding, in: 0...VolumeScale.displayMax, step: 1)
                     }
                 }
 

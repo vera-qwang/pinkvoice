@@ -173,6 +173,8 @@ targets:
       # 设置持久化 —— **纯 Foundation，不碰 SwiftUI/UIKit**，
       # 所以能单独编进测试 target（模型本身不行：它拖着 AudioEngine 一大串）。
       - path: PinkVoice/Prefs.swift
+      # 音量刻度换算 —— 纯数学，同理能单独编进测试 target。
+      - path: PinkVoice/UI/VolumeScale.swift
     dependencies:
       - target: PinkVoice
     settings:

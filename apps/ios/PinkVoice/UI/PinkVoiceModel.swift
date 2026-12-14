@@ -710,12 +710,15 @@ final class PinkVoiceModel: ObservableObject {
     /// 当前是不是「仅监测」模式。
     var isMonitorOnly: Bool { !canMonitor }
 
-    /// 返听音量的默认值（150%）。
+    /// 返听音量的默认值（增益 1.5 倍 = 界面上的 50%）。
     ///
     /// 为什么不是 100%，见下面 [monitorVolume] 的说明。
-    static let defaultMonitorVolume: Double = 1.5
+    static let defaultMonitorVolume: Double = VolumeScale.defaultGain
 
-    /// 返听音量（0–4，即 0–400%）。
+    /// 返听音量（**增益 1–4 倍**；界面上是 0–100% 的刻度）。
+    ///
+    /// 界面刻度和增益的换算见 [VolumeScale] ——
+    /// 存的是增益，所以换刻度不用迁移用户的设置。
     ///
     /// ## 默认 150% 而不是 100%
     ///
@@ -723,7 +726,7 @@ final class PinkVoiceModel: ObservableObject {
     /// 「我们的 AGC + RMS 归一化」那套低 3~6 dB —— 真机上
     /// 回放（尤其耳机）偏小。
     ///
-    /// 默认给 +3.5 dB，滑块的 400% 上限仍留 12 dB 余量。
+    /// 默认给 +3.5 dB，滑块的上限还留 12 dB 余量。
     ///
     /// ## 要存下来
     ///

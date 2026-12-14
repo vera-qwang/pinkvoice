@@ -78,11 +78,14 @@ enum Prefs {
     /// 上下限至少差这么多 —— 再窄就没有音高可看了。
     static let minRangeSpanHz: Double = 20
 
-    /// 返听音量的合法范围（0…4，即 0–400%）。
+    /// 返听音量的合法范围（**增益** 1–4 倍；界面上是 0–100% 的刻度）。
     ///
     /// 上限 4 对应 `VoiceProcessingChain.maxGain` ——
     /// 超过 100% 的部分走软件增益（配软削波），再高就削顶了。
-    static let monitorVolumeRange: ClosedRange<Double> = 0...4
+    ///
+    /// 存的是**增益**而不是界面刻度 ——
+    /// 换刻度不用迁移用户的设置（见 `VolumeScale`）。
+    static let monitorVolumeRange: ClosedRange<Double> = 1...4
 
     // MARK: 回放窗口
 
