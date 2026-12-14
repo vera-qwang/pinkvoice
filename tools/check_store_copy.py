@@ -20,6 +20,10 @@ import sys
 
 LIMITS = {"promotional": 170, "description": 4000, "keywords": 100}
 
+# ASC 里「推广文本」和「关键词」是**单行**输入框（描述才是多行文本域）。
+# 粘进去带换行会被 ASC 拒收，所以这两个字段禁止换行。
+SINGLE_LINE = {"promotional", "keywords"}
+
 # 禁用字眼：疗效承诺 / 医学话术 / 健康建议。
 # 「训练」「练声」这类中性词不在表里 —— 它们是音乐/学习用语，不是健康用语。
 FORBIDDEN = [
@@ -43,6 +47,8 @@ def check_field(name, text, limit):
     problems = []
     if n > limit:
         problems.append(f"{name}：{n} 字符，超出上限 {limit}（超 {n - limit}）")
+    if name in SINGLE_LINE and ("\n" in text.strip("\n") or "\r" in text):
+        problems.append(f"{name}：ASC 里这是单行输入框，不能有换行")
     hits = []
     for w in FORBIDDEN:
         if w in text:

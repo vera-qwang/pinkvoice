@@ -336,9 +336,47 @@ func drawBackground(_ canvas: Canvas, W: Double, H: Double, gridSpacing: Double)
 
 let wordmarkPink = "Pink"
 let wordmarkVoice = "Voice"
-let tagline = "实时音高曲线 · 音分指针 · 同步返听"
 
 // MARK: - 产品页面标题（21:9，3840×1646）
+
+/// 在安全区里居中画「logo + PinkVoice 字标」。
+///
+/// **不带任何标语文字** —— 商店文案改了也不用重出图，
+/// 而且产品页头和搜索结果图是长期挂着的，写死的文案迟早会过期。
+/// 宽度放不下时 logo 和字标一起等比缩小，保证一定在安全区里。
+func drawLockup(
+    _ canvas: Canvas,
+    in safe: CGRect,
+    logoH: Double,
+    wordSize: Double,
+    wordGap: Double,
+    markGap: Double
+) {
+    var h = logoH
+    var size = wordSize
+    var markW = logoWidth(height: h)
+    var font = NSFont.systemFont(ofSize: size, weight: .bold)
+    var pinkRun = TextRun(string: wordmarkPink, font: font, color: brandPink, tracking: 4)
+    var voiceRun = TextRun(string: wordmarkVoice, font: font, color: darkPrimaryText, tracking: 4)
+    var totalW = markW + markGap + measure(pinkRun) + wordGap + measure(voiceRun)
+
+    let maxW = safe.width - 40
+    while totalW > maxW && h > 40 {
+        h *= 0.94
+        size *= 0.94
+        markW = logoWidth(height: h)
+        font = NSFont.systemFont(ofSize: size, weight: .bold)
+        pinkRun = TextRun(string: wordmarkPink, font: font, color: brandPink, tracking: 4)
+        voiceRun = TextRun(string: wordmarkVoice, font: font, color: darkPrimaryText, tracking: 4)
+        totalW = markW + markGap + measure(pinkRun) + wordGap + measure(voiceRun)
+    }
+
+    let leftX = safe.midX - totalW / 2
+    let markTop = safe.midY - h / 2
+    drawLogo(canvas, in: CGRect(x: leftX, y: markTop, width: markW, height: h))
+    drawRunSequence(canvas, runs: [pinkRun, voiceRun], totalWidth: totalW,
+                    leftX: leftX + markW + markGap, baselineY: markTop + h * 0.74, gap: wordGap)
+}
 
 func renderHeader(to dir: URL) {
     let W = 3840.0, H = 1646.0
@@ -362,29 +400,7 @@ func renderHeader(to dir: URL) {
 
     // ---- Art Safe Area: 1646 × 661 @ (1097, 493) ----
     let safe = CGRect(x: 1097, y: 493, width: 1646, height: 661)
-    let centerX = safe.midX
-
-    let logoH = 340.0
-    let markW = logoWidth(height: logoH)
-    let wordSize = 160.0
-    let wordFont = NSFont.systemFont(ofSize: wordSize, weight: .bold)
-    let pinkRun = TextRun(string: wordmarkPink, font: wordFont, color: brandPink, tracking: 4)
-    let voiceRun = TextRun(string: wordmarkVoice, font: wordFont, color: darkPrimaryText, tracking: 4)
-    let wordGap = 16.0
-    let totalW = markW + 44 + measure(pinkRun) + wordGap + measure(voiceRun)
-    let leftX = centerX - totalW / 2
-    // 内容块（logo + 标语）整体在安全区里**垂直居中**。
-    let contentH = logoH + 88 + 16
-    let markTop = safe.midY - contentH / 2
-
-    drawLogo(canvas, in: CGRect(x: leftX, y: markTop, width: markW, height: logoH))
-    drawRunSequence(canvas, runs: [pinkRun, voiceRun], totalWidth: totalW,
-                    leftX: leftX + markW + 44, baselineY: markTop + logoH * 0.74, gap: wordGap)
-
-    drawTextCentered(canvas,
-        TextRun(string: tagline, font: NSFont.systemFont(ofSize: 54, weight: .medium),
-                color: darkAxisLabel, tracking: 2),
-        centerX: centerX, baselineY: markTop + logoH + 88)
+    drawLockup(canvas, in: safe, logoH: 380, wordSize: 172, wordGap: 16, markGap: 48)
 
     let suffix = maskMode ? "-keyart" : ""
     canvas.write(to: dir.appendingPathComponent("pinkvoice-header-3840x1646\(suffix).png"))
@@ -413,35 +429,7 @@ func renderSearch(to dir: URL) {
 
     // ---- Art Safe Area: 最大 2168 × 1030 @ (836, 765) ----
     let safe = CGRect(x: 836, y: 765, width: 2168, height: 1030)
-    let centerX = safe.midX
-
-    let logoH = 430.0
-    let markW = logoWidth(height: logoH)
-    let wordSize = 200.0
-    let wordFont = NSFont.systemFont(ofSize: wordSize, weight: .bold)
-    let pinkRun = TextRun(string: wordmarkPink, font: wordFont, color: brandPink, tracking: 5)
-    let voiceRun = TextRun(string: wordmarkVoice, font: wordFont, color: darkPrimaryText, tracking: 5)
-    let wordGap = 18.0
-    let totalW = markW + 52 + measure(pinkRun) + wordGap + measure(voiceRun)
-    let leftX = centerX - totalW / 2
-    // 内容块（logo + 两行字）在安全区里垂直居中。
-    let contentH = logoH + 240 + 20
-    let markTop = safe.midY - contentH / 2
-
-    drawLogo(canvas, in: CGRect(x: leftX, y: markTop, width: markW, height: logoH))
-    drawRunSequence(canvas, runs: [pinkRun, voiceRun], totalWidth: totalW,
-                    leftX: leftX + markW + 52, baselineY: markTop + logoH * 0.74, gap: wordGap)
-
-    drawTextCentered(canvas,
-        TextRun(string: tagline, font: NSFont.systemFont(ofSize: 82, weight: .semibold),
-                color: darkPrimaryText, tracking: 1),
-        centerX: centerX, baselineY: markTop + logoH + 148)
-
-    drawTextCentered(canvas,
-        TextRun(string: "10 / 20 / 30 秒内存回放 · 音域统计 · 深浅色主题",
-                font: NSFont.systemFont(ofSize: 52, weight: .regular),
-                color: darkAxisLabel, tracking: 1),
-        centerX: centerX, baselineY: markTop + logoH + 240)
+    drawLockup(canvas, in: safe, logoH: 520, wordSize: 235, wordGap: 18, markGap: 56)
 
     let suffix = maskMode ? "-keyart" : ""
     canvas.write(to: dir.appendingPathComponent("pinkvoice-search-3840x2560\(suffix).png"))
@@ -470,28 +458,7 @@ func renderUniversal(to dir: URL) {
 
     // ---- Art Safe Area: 1402 × 962 @ (1921, 660) ----
     let safe = CGRect(x: 1921, y: 660, width: 1402, height: 962)
-    let centerX = safe.midX
-
-    let logoH = 300.0
-    let markW = logoWidth(height: logoH)
-    let wordSize = 150.0
-    let wordFont = NSFont.systemFont(ofSize: wordSize, weight: .bold)
-    let pinkRun = TextRun(string: wordmarkPink, font: wordFont, color: brandPink, tracking: 4)
-    let voiceRun = TextRun(string: wordmarkVoice, font: wordFont, color: darkPrimaryText, tracking: 4)
-    let wordGap = 14.0
-    let totalW = markW + 40 + measure(pinkRun) + wordGap + measure(voiceRun)
-    let leftX = centerX - totalW / 2
-    let contentH = logoH + 82 + 14
-    let markTop = safe.midY - contentH / 2
-
-    drawLogo(canvas, in: CGRect(x: leftX, y: markTop, width: markW, height: logoH))
-    drawRunSequence(canvas, runs: [pinkRun, voiceRun], totalWidth: totalW,
-                    leftX: leftX + markW + 40, baselineY: markTop + logoH * 0.74, gap: wordGap)
-
-    drawTextCentered(canvas,
-        TextRun(string: tagline, font: NSFont.systemFont(ofSize: 50, weight: .medium),
-                color: darkAxisLabel, tracking: 2),
-        centerX: centerX, baselineY: markTop + logoH + 82)
+    drawLockup(canvas, in: safe, logoH: 330, wordSize: 150, wordGap: 14, markGap: 40)
 
     let suffix = maskMode ? "-keyart" : ""
     canvas.write(to: dir.appendingPathComponent("pinkvoice-universal-5244x2950\(suffix).png"))

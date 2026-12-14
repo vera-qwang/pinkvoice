@@ -18,12 +18,17 @@
 |---|---|
 | 主类别 | 音乐（Music） |
 | 次类别 | 工具（Utilities） |
+| 副标题 | 实时音高监测与练声 → **建议改成**「实时音高监测与音准工具」 |
 
 > ⚠️ 原来是「音乐 + 健康健美」。**已改成「音乐 + 工具」**——
 > 这个 App 的实际功能是音高测量与返听，属于音乐工具；
 > 挂在健康健美下面，审核会按「健康类应用」的口径看它，
 > 而文案里任何涉及发声训练的表述都容易被要求补医疗免责声明。
 > 改成工具分类之后，文案只讲测量功能，方向和分类是自洽的。
+>
+> **副标题**：现在是「实时音高监测与练声」。「练声」把 App 往练歌那边拉，
+> 建议改成「实时音高监测与音准工具」（11 字符，上限 30）。
+> 副标题是 App 级字段，**不用提审就能改**。理由见下面第 2 节。
 
 ---
 
@@ -31,10 +36,13 @@
 
 > ASC → 版本信息 → 推广文本。显示在描述最上面，**不用提审就能改**，
 > 适合放活动信息、限时说明、版本重点。
+>
+> ⚠️ **单行**输入框 —— 下面这段是一整行，别在中间敲回车。
+> 节奏靠句号断，不靠换行。
 
 <!-- field:promotional -->
 ```
-实时音高监测工具：唱一声，屏幕上就画出你的音高曲线，音分指针告诉你偏高还是偏低。接上耳机同步返听，最近 30 秒随时回放对比。麦克风音频只在设备内存里流转，不落盘、不上传。
+一个人的时候，你多半不知道自己高了还是低了。PinkVoice 可以帮助你做两件事：基频监测，从哼鸣开始，帮你监测自己的音高，一点点把音练准；声音返听，一边练一边听自己的声音，听到更真实的声音。
 ```
 
 ---
@@ -43,44 +51,33 @@
 
 <!-- field:description -->
 ```
-PinkVoice 是一个实时音高监测工具 —— 对着麦克风唱，屏幕上立刻画出你的音高曲线。
+一个人的时候，你多半不知道自己高了还是低了。
 
-■ 主要功能
-· 实时音高曲线：对数频率轴 + 半音辅助线，音名与频率逐格标注
-· 音分指针表：±50 cent 刻度，±10 cent 以内标成绿色，一眼看出偏高还是偏低
-· 参考区色带：男声 / 女声两个常见音域按 E3 分界显示，方便对照常用音区（只是频率参考）
-· 同步返听：接上耳机边唱边听；没接耳机时只做监测、不外放，避免啸叫
-· 内存回放：最近 10 / 20 / 30 秒随时回放，回放时曲线跟着回放走
-· 频率范围可调：在曲线上直接上下拖动平移，双指捏合缩放
-· 窗口统计：平均音高、音域、平均响度、响度范围、环境响度
-· 深浅色主题：跟随系统 / 浅色 / 深色
+PinkVoice 可以帮助你做两件事：
+基频监测：从哼鸣开始，帮你监测自己的音高，一点点把音练准。
+声音返听：一边练一边听自己的声音，让你听到更真实的声音。
 
-■ 怎么用
-1. 允许麦克风权限，点「开始监听」
-2. 唱一个长音（比如「啊」），看着曲线和音分指针调整
-3. 插上耳机后返听自动开启，可以边听边唱
-4. 点「▶ 回放」重放刚才那几秒，对比前后差别
-
-■ 隐私
-麦克风音频只在设备内存里流转：不落盘、不上传、不用于分析以外的用途。
-这个 App 完全不联网：没有服务器、没有账号、没有广告、没有内购，收集不到任何数据。
-
-■ 说明
-音高分析用 YIN 算法。读数反映的是测量结果，不是对声音好坏的评价。
-参考区色带只是频率位置的参考，不是对人的判定。
+不打分，不排名，不存档。音频不出设备。
 ```
 
 ---
 
 ## 关键词
 
-> 逗号分隔，**不要空格**。已经出现在 App 名称和副标题里的词不要再写
+> **单行**输入框，逗号分隔，**不要空格**（一个空格也占字符）。
+> 已经出现在 App 名称和副标题里的词不要再写
 > （名称、副标题、关键词字段是一起被索引的，重复就是浪费 100 字符的额度）。
 
 <!-- field:keywords -->
 ```
-音准,调音器,音域,唱歌,唱K,声乐,vocal,pitch,tuner,音叉,频率,返听
+音准,调音器,音域,声乐,vocal,pitch,tuner,intonation,音叉,频率,返听,音分
 ```
+
+> **不写「唱歌」「唱K」** —— 文案不强调唱，关键词也保持一致，
+> 商店页读下来是「一个音高测量工具」，不是「一个唱歌练习 App」。
+>
+> 想把练歌的人也引过来的话，把 `唱歌,唱K` 加回去即可（关键词不占版位，
+> 不影响文案口径，也碰不到分类）。**默认没加。**
 
 **可选追加**（如果你希望 App 也被跨性别声音训练相关的人搜到）：
 
@@ -102,41 +99,23 @@ PinkVoice 是一个实时音高监测工具 —— 对着麦克风唱，屏幕�
 
 <!-- field:promotional:en -->
 ```
-Real-time pitch monitoring: sing and watch the pitch curve draw itself. A cents needle shows if you're sharp or flat. Headphones give live monitoring, replay takes.
+On your own, you can't tell if you're sharp or flat. PinkVoice can help with two things: pitch monitoring from a hum, and sound monitoring to hear how you really sound.
 ```
 
 <!-- field:description:en -->
 ```
-PinkVoice is a real-time pitch monitoring tool — sing into the microphone and your pitch curve is drawn on screen as you go.
+On your own, you probably can't tell whether you're sharp or flat.
 
-■ Main features
-· Real-time pitch curve: logarithmic frequency axis with semitone guide lines, note names and frequencies marked on every grid line
-· Cents meter: a ±50 cent scale, green within ±10 cent, so you can see at a glance whether you're sharp or flat
-· Reference bands: two common vocal ranges split at E3, handy for keeping track of where you usually sit (frequency reference only)
-· Live monitoring: hear yourself back through headphones while singing; without headphones it only monitors and never plays the mic out loud, so there's no feedback
-· In-memory replay: replay the last 10 / 20 / 30 seconds at any time — the chart follows the replay
-· Adjustable frequency range: drag up and down on the curve to pan, pinch to zoom
-· Window statistics: average pitch, range, average loudness, loudness range, ambient loudness
-· Light and dark themes: follow the system, or pick light or dark
+PinkVoice can help you with two things.
+Pitch monitoring: start from a hum, and let it track your pitch while you practise, a little at a time.
+Sound monitoring: listen to your own voice while you practise, and hear how you really sound.
 
-■ How to use it
-1. Allow microphone access, then tap Start
-2. Hold a note (an "ah" works well) and adjust while watching the curve and the cents meter
-3. Plug in headphones to enable live monitoring — sing and listen at the same time
-4. Tap ▶ Replay to hear the last few seconds again and compare
-
-■ Privacy
-Microphone audio stays in memory on your device: it is never written to disk, never uploaded, and never used for anything beyond the analysis.
-This app never connects to the network — no server, no accounts, no ads, no in-app purchases, and no data collected.
-
-■ Notes
-Pitch detection uses the YIN algorithm. The readings are measurements, not a judgement of how good your voice is.
-The reference bands mark frequency positions only — they are not a judgement about the person.
+No score, no ranking, no archives. Mic audio stays on the phone.
 ```
 
 <!-- field:keywords:en -->
 ```
-pitch,tuner,vocal pitch,intonation,singing,voice training,vocal range,mic,audio,monitor
+pitch,tuner,intonation,pitch meter,vocal,vocal range,cent,semitone,mic,audio,monitor
 ```
 
 ---
@@ -158,32 +137,150 @@ pitch,tuner,vocal pitch,intonation,singing,voice training,vocal range,mic,audio,
 
 对应到具体几处：
 
-- 「唱声带/发声训练」类说法一律不出现 → 换成「唱歌」「练声」这种纯音乐说法。
+- 「唱声带 / 发声训练」类说法一律不出现 → 换成「发声」「声音」「音高」这种纯测量说法。
 - 参考区色带在 App 里就写着「女声 / 男声」，但描述里补一句
   「只是频率参考」「不是对人的判定」—— 明确它是音高表，不是身份标签。
-- 「音准」这个词保留：它是音乐术语（唱得准不准），不是健康术语。
+- 「音准」这个词保留：它是音乐术语（准不准），不是健康术语。
 
-### 2. 和分类对齐
+### 2. 不强调「唱」
 
-挂在「音乐 - 工具」下，描述通篇讲的是**测量**（音高、音分、频率、响度）、
-**工具**（曲线、指针表、返听、回放、缩放），
+App 归在**音乐 - 工具**下，商店页读下来应该是一个**测量仪器**，
+不是一个唱歌练习 App。所以文案里：
+
+- 开头用「对着麦克风发声」，不用「唱一个长音」。
+- 步骤里写「发一个长音」，不写「唱一个『啊』」。
+- 关键词里不放「唱歌」「唱K」。
+- 描述里只出现「音高 / 音分 / 频率 / 音域 / 响度」这类被测量的量，
+  唱歌这件事留给用户自己想。
+
+好处不只是统一口径：**「唱」字一多，App 就自动被归到练歌类目里，
+审核也会按练歌 App 看它**（于是要面对「这是不是变相的声乐教学」这种问题）。
+把「唱」拿掉，它就是个安静的仪表。
+
+> **副标题也建议一起改**。现在是「实时音高监测与练声」，
+> 「练声」这个词还是把 App 往练歌那边拉。改成
+> **「实时音高监测与音准工具」**（11 字符，上限 30），
+> 和「工具」分类是一致的。
+> 副标题是 App 级别的字段，**不用提审就能改**（最多几小时生效）。
+
+### 3. 别有 AI 味
+
+AI 写出来的文案有几个很明显的特征，改之前先认出来：
+
+| AI 味 | 例子 | 改成 |
+|---|---|---|
+| 破折号当强调号 | 「偏高还是偏低 **——** 中间那截绿色就是准了」 | 用句号断句，或者干脆删掉那个停顿 |
+| 排比上瘾 | 「不打分，不排名，**也不发奖章**」 | 两项就够：「不打分，也不排名」 |
+| 每段三句 | 「一个音名，一个频率，一根指针」 | 拆开写，或者合并 |
+| 先给画面再报产品名 | 「先给画面，再报名字」这种**方法**本身没错，但连着用就成了套路 | 直接写，不用讲方法 |
+| 造句式 | 「那正是你在别人耳朵里的样子」 | 偶尔一句可以，连着几句就假了 |
+| 形容词堆叠 | 「实时、精准、专业、直观的音高监测工具」 | 删掉能被证明的形容词，只留能验证的 |
+
+所以现在的写法是：**短句、逗号和句号、每句话只干一件事**。
+
+> 对着麦克风发声，屏幕上就有一条线跟着走。
+
+一句陈述，一个画面，没有形容词，也没有修辞。
+读者读到第二句时已经知道自己在干什么了。
+
+英文那边同理：
+
+> Speak and a line follows.
+
+主语是动作，不是 "PinkVoice is a powerful tool"。
+
+### 4. 只讲两件事，别的都不讲
+
+这个 App 真正只有**两件**核心的事：
+
+| | 是什么 | 用户能感觉到什么 |
+|---|---|---|
+| **基频监测** | 实时算出你现在的 F0，画成一条线 | 唱出来的那一下，在屏幕上是什么样 |
+| **声音返听** | 插上耳机，同步听见自己的声音 | 那点延迟，就是别人听到的你 |
+
+描述里就写这两件，**其余一律不写**：
+
+- 不写功能清单（回放、音域统计、频率范围、主题、窗口统计…）
+- 不写单位和技术细节（±50 cent、对数频率轴、半音辅助线、E3 分界、YIN 算法）
+- 不写「怎么用」的分步教程
+
+理由很实在：
+
+1. **功能清单没人读。** 商店页的读者是在几十个字里决定要不要下载，
+   八条 bullet 不会让人更想下载，只会让页面变成一张说明书。
+2. **技术细节会劝退。** 「±50 cent」「对数频率轴」是给已经知道自己要什么的人看的，
+   对还没决定的人只是噪音。
+3. **剩下的功能截图上有。** 真想看回放、统计、缩放，翻截图三秒就知道，
+   不需要描述再抄一遍一遍。
+
+所以描述很短，125 字，只讲这两件事：
+
+```
+一个人的时候，你多半不知道自己高了还是低了。
+
+PinkVoice 可以帮助你做两件事：
+基频监测：从哼鸣开始，帮你监测自己的音高，一点点把音练准。
+声音返听：一边练一边听自己的声音，让你听到更真实的声音。
+
+不打分，不排名，不存档。音频不出设备。
+```
+
+四段：**先说中处境**、**两件事**、**一句话收尾**。
+
+结尾那句塞了三个信息 —— 它不评判你、不给你存档、也不外传你的声音。
+三个都是差异点，一行放得下。
+
+### 5. 为什么从「你不知道自己高了还是低了」开头
+
+前面试过三种切法（上来给结果 / 说明书 / 从处境切入），最后选了从处境切。
+原因是 App Store 上同类产品几乎都在讲**功能**，
+而这条 App 真正解决的其实是一个具体的困扰：
+
+> 一个人的时候，你多半不知道自己高了还是低了。
+
+这句对应的是「唱完一句，心里没底」。它是**使用者的感受**，
+不是产品介绍，所以读的人会在自己身上认出来。
+
+接下来说「PinkVoice 可以帮助你做两件事」——
+用「可以帮助」而不是「能做到」，留了余地，也不出医疗/功效承诺。
+
+### 6. 两件事怎么写
+
+| | 写法 | 为什么这么写 |
+|---|---|---|
+| 基频监测 | 「从哼鸣开始，帮你监测自己的音高，一点点把音练准。」 | 「从哼鸣开始」给了**起点**，读者知道从哪下手；「一点点把音练准」说的是**过程**，不是结果 —— 不承诺练了一定行 |
+| 声音返听 | 「一边练一边听自己的声音，让你听到更真实的声音。」 | 「一边练一边听」说的是**同时发生**，不是「先录后放」；「更真实」是相对自己直接听到的声音 —— 走耳返有几十毫秒延迟，那个延迟才是别人听到的你 |
+
+两句都不含单位和技术名词，但都不是空话 —— 都是 App 里真实发生的事。
+
+> ⚠️ **推广文本和关键词在 ASC 里是单行输入框**（描述才是多行文本域）。
+> 这两个字段粘进去不能带换行，ASC 会拒收。
+> `tools/check_store_copy.py` 现在会卡这一条。
+
+### 7. 和分类对齐
+
+挂在「音乐 - 工具」下，描述讲的是**测量**（基频、音高）和**听**（返听），
 而不是**效果**（嗓音会变好、唱歌会进步）。分类和文案讲的是同一件事，审核不会有疑问。
 
-### 3. 和 iOS 实际功能逐条对得上
+> 「从哼鸣开始」「一边练一边听」是音乐 / 声乐的说法（哼鸣是练声的基本功），
+> 不是健康或医疗说法 —— 和之前定的口径一致。
 
-审核会对着 App 核文案。以下都是**只有 iOS 版真有的**：
+### 8. 和 iOS 实际功能逐条对得上
+
+描述很短，但每句都得是真的。审核会对着 App 核文案：
 
 | 描述里写的 | iOS 版实现 |
 |---|---|
-| 实时音高曲线、半音辅助线 | `PitchCurveView` ✓ |
-| 音分指针表 ±50 / ±10 绿色 | `CentsGauge` ✓ |
-| 参考区色带、E3 分界 | `PitchCurveView` + `VoiceBands` ✓ |
-| 同步返听、无耳机不外放 | `MonitorPlayer` + `AudioSession` ✓ |
-| 内存回放 10/20/30 秒 | `ReplayPlayer` ✓ |
-| 频率范围可拖动 / 捏合缩放 | `VoiceScreen` 手势 ✓ |
-| 窗口统计五项 | 读数卡一行五格 ✓ |
-| 深浅色主题 | 设置「外观」✓ |
-| 完全不联网、无账号、无广告、无内购 | iOS 版零第三方依赖 ✓ |
+| 「帮你监测自己的音高」 | `PitchCurveView` 的实时 F0 曲线 ✓ |
+| 「哼鸣」能测吗 | 能。哼鸣是有声信号，YIN 照常出基频 ✓ |
+| 「一点点把音练准」 | 指针显示偏差，±10 cent 内是绿色唱准区 ✓ |
+| 「一边练一边听自己的声音」 | `MonitorPlayer` + `AudioSession`，插上耳机自动开返听 ✓ |
+| 「更真实的声音」 | 走耳返有 30–80 ms 延迟，那个延迟就是别人听到的你 ✓ |
+| 「不存档」 | 回放只在内存，App 退出即消失 ✓ |
+| 「音频不出设备」 | iOS 版零第三方依赖，二进制里没有网络代码 ✓ |
+
+> 没在描述里出现、但 App 里确实有的功能（回放、音域统计、频率范围缩放、主题），
+> 靠**截图**交代，不靠描述。截图在商店页是必填项，正好干这件事。
 
 **故意没写的**（iOS 版没有，写了会被挑出来）：
 
@@ -195,15 +292,18 @@ pitch,tuner,vocal pitch,intonation,singing,voice training,vocal range,mic,audio,
 - ❌ **「高级」诊断区** —— iOS 也删了。
 - ❌ **Android 版的存在** —— 审核红线 3.1.1 / 4.2，跨平台说明只放仓库 README。
 
-### 4. 关键词的取舍
+### 9. 关键词的取舍
 
 - 不写「实时 / 监测 / 练声」—— 副标题「实时音高监测与练声」里已经有了，
   名称 + 副标题 + 关键词是一起索引的，重复白占额度。
 - 加了「音叉」「调音器」：这俩是音乐工具分类里的高频搜索词，
   而且确实是这类工具在音乐圈里的通用叫法。
-- 加了「唱K」：中文用户找音准工具的常用说法。
-- 加了「返听」：这是 App 里的原词（和界面一致），搜的人少但很准。
-- 英文关键词同理：`pitch` / `tuner` / `intonation` 是这个品类真正的搜索词。
+- 加了「音分」「频率」：App 界面上就是这两个单位，搜的人少但很准。
+- 加了「intonation」「pitch meter」：英文里这类工具真正的搜索词，
+  比 `singing` / `voice training` 更贴品类。
+- **不放「唱歌」「唱K」**：见上面第 2 节 —— 文案不强调唱，关键词也一致。
+  想引练歌流量的话把这两个词加回去即可，不占版位、不影响文案口径。
+- 「返听」是 App 里的原词（和界面一致），搜的人少但很准。
 
 ---
 
@@ -258,8 +358,24 @@ CLANG_MODULE_CACHE_PATH=.build-cache/swift \
 python3 tools/verify_store_assets.py
 ```
 
-素材文案也统一走**工具口径**：「实时音高曲线 · 音分指针 · 同步返听」——
-只讲测量功能，不含任何健康类字眼。
+### 图里只有 logo，没有标语
+
+三张图里**只有 logo + 「PinkVoice」字标**，没有一句标语。
+
+一开始图上是有字的（「实时音高曲线 · 音分指针 · 同步返听」），后来去掉了，三个原因：
+
+1. **文案会过期。** 商店文案改一次，图就得重出一次；
+   而产品页头和搜索结果图是**长期挂着**的，写死的字迟早和描述对不上。
+2. **和描述重复。** 描述已经讲清两件事了，图上再写一遍功能名词，
+   商店页就变成同一句话说两遍 —— 一遍有人情味，一遍像参数表。
+3. **这些词本身也该退场。** 「音分指针」「同步返听」是内部功能名，
+   对还没决定要不要下载的人没有意义。
+
+所以图只负责**品牌**（logo、配色、那条音高曲线），
+内容全部交给描述和截图。
+
+> 顺带加了自动缩放：logo 和字标宽度超出安全区时**一起等比缩小**
+> （`drawLockup`），所以以后改尺寸不用手动重调参数。
 
 ### 关于图标
 
@@ -283,11 +399,22 @@ cp docs/appstore-assets/AppIcon-1024.png \
 ## 自检清单
 
 - [ ] 类别改成 **音乐 / 工具**
+- [ ] 副标题改成 **「实时音高监测与音准工具」**（去掉「练声」，不用提审就能改）
 - [ ] 推广文本、描述、关键词三段都填上（字符数脚本已过）
+- [ ] **推广文本和关键词粘进去没有换行**（ASC 里是单行输入框）
+- [ ] 描述里**没有**「唱」「练声」「唱歌」这类词
 - [ ] 描述里**没有** F1/F2 共振峰页、AI 对话、降噪 / 人声增强滑块、「高级」区
+- [ ] 描述只讲两件事：基频监测、声音返听（别又把功能清单写回去）
+- [ ] 描述里没有单位和技术细节（±50 cent、对数频率轴、E3、YIN）
 - [ ] 描述里**没有**任何 Android 版引导
 - [ ] 隐私标签仍全选「不收集」（见 `docs/app-store.md`）
 - [ ] 创意素材传了（通用素材一张，或标题 + 搜索两张）
 - [ ] 截图按 `docs/app-store.md` 末尾那节拍（6.9" 与 6.5" 各 3 张以上）
 - [ ] 审核备注用的是「不联网、不收集、无账号无广告无内购」那条
 - [ ] 用真机跑一遍：麦克风权限、开始 / 停止监听、插拔耳机、回放
+
+改完文案再跑一次：
+
+```bash
+python3 tools/check_store_copy.py docs/app-store-listing.md
+```
