@@ -14,7 +14,7 @@ settings:
     MARKETING_VERSION: "0.2.2"
     # build 11 = 本轮（设置持久化 / 设备名芯片 / 扬声器补偿）的待上传构建。
     # 10 号已经传过了（tag v0.2.2），再传会被 App Store Connect 拒收。
-    CURRENT_PROJECT_VERSION: "12"
+    CURRENT_PROJECT_VERSION: "13"
     # ---- 共享核心的 framework（两个 target 都要）----
     #
     # 放在**项目级**而不是 PinkVoice target 级 ——
