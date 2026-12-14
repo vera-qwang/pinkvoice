@@ -90,7 +90,15 @@ enum AudioSession {
             //
             // 它管的是 **HFP**（通话链路）那条 —— 和 `.allowBluetoothA2DP`
             // （立体声链路）不是一回事，两个都要才能「蓝牙耳机都能用」。
+            //
+            // `.allowBluetoothHFP` 是新 SDK 才有的名字（本地 Xcode 27 才有），
+            // CI 的 Xcode 16.4（iOS 18.5 SDK）没有 —— 旧 SDK 用回老名字，
+            // 两者是同一个选项。不这样分，CI 的类型检查会挂在这。
+            #if compiler(>=6.4)
             options.insert(.allowBluetoothHFP)
+            #else
+            options.insert(.allowBluetooth)
+            #endif
         }
 
         // ## 为什么是 `.voiceChat` 而不是 `.measurement`
