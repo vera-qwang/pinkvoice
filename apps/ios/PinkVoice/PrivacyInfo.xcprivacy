@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  PinkVoice 隐私清单（Privacy Manifest）。
+
+  为什么必须有：
+  App 用了 UserDefaults 存设置（`Prefs.swift`），它属于 Apple 的
+  Required Reason API。从 2024 年起，用了这类 API 却没在隐私清单里
+  声明原因，App Store Connect 处理构建时会报 ITMS-91053
+  （Missing API declaration），正式提审会被拦下。
+
+  只声明真正用到的那一类：
+  - UserDefaults：本 App 的品牌内设置（主题 / 频率范围 / 回放时长 / 返听音量），
+    仅自己读写、不跨 App 共享 → CA92.1。
+  - 没用到文件时间戳、磁盘空间、系统启动时间、活跃键盘等其它类，
+    不要顺手加进去。
+
+  本 App 不追踪、不收集任何数据、无第三方 SDK，所以
+  NSPrivacyTracking / NSPrivacyCollectedDataTypes 都是空的。
+-->
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

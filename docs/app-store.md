@@ -403,6 +403,13 @@ App Store Connect 会拒收（"The bundle version must be higher"）。
       会让审核以为音频会被发到服务器）
 - [ ] `Info.plist` 里有 `ITSAppUsesNonExemptEncryption = false`
       （没有这一行，每个构建在 ASC 里都会显示「Missing Compliance」）
+- [ ] **`PrivacyInfo.xcprivacy` 已打进包**
+      （`apps/ios/PinkVoice/PrivacyInfo.xcprivacy`）。
+      App 用 `UserDefaults` 存设置，属于 required reason API；
+      缺这份清单 App Store Connect 会报 ITMS-91053（Missing API declaration），
+      正式提审会被拦。清单只声明了 `NSPrivacyAccessedAPICategoryUserDefaults`
+      （原因 `CA92.1`），没加的类不要乱加。
+      验：`find <PinkVoice.app> -name PrivacyInfo.xcprivacy`
 - [ ] **build 号必须每次不同**。
       现在 `Info.plist` 用的是 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`，
       默认值在 `project.yml`；CI 会用 **tag** 当版本号、**run number** 当 build 号，
