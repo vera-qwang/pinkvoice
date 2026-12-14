@@ -276,6 +276,8 @@ AI 说完曲线自动恢复，中间留一段干净的断口。
 ## 隐私
 
 完整的隐私说明见 [`docs/privacy.md`](docs/privacy.md)（iOS 与 Android 同一份承诺）。
+上线后对外公开的那一页（隐私政策 URL，**只讲 iOS 版**）：
+<https://vera-qwang.github.io/pinkvoice/>
 
 分两个版本说。**主版**保持原来的强承诺；**AI 版**是单独构建的 APK，边界不同，但同样可审计。
 
@@ -586,3 +588,10 @@ start rate=48000 analysis=16000 recBuf=4096 trackBuf=0 monitor=off
 | 手动对齐补偿滑块 | 系统测得到蓝牙延迟，自动对齐已经算进去 | 本文「为什么手动对齐补偿滑块被删掉了」 |
 
 分析口径本身**全部保留** —— 删掉的只是界面上那些够不到、或者会判错的东西。
+
+---
+
+## 联系
+
+- 问题与建议：<https://github.com/vera-qwang/pinkvoice/issues>
+- 隐私政策：<https://vera-qwang.github.io/pinkvoice/>

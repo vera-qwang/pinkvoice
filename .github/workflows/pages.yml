@@ -1,0 +1,55 @@
+name: Pages
+
+# 把 site/ 发布到 GitHub Pages。
+#
+# 网址：https://vera-qwang.github.io/pinkvoice/
+#
+# 一次性设置（Settings → Pages → Build and deployment → Source）：
+#   Source 选 **GitHub Actions**。其余（分支 / 自定义域名）不用管。
+#
+# 仓库必须是 **公开**的：公开仓库的 Pages 免费，私有仓库需要 GitHub Pro/Team。
+# 每次改完 site/ 推 main，这个工作流会自动重新发布。
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: 发布隐私政策页面
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Pages
+        uses: actions/configure-pages@v5
+
+      # site/ 里的内容就是站点根目录：
+      #   site/index.html  → https://vera-qwang.github.io/pinkvoice/
+      #   site/en/index.html → https://vera-qwang.github.io/pinkvoice/en/
+      - name: 上传站点产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: 部署
+        id: deployment
+        uses: actions/deploy-pages@v4

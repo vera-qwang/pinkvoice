@@ -152,3 +152,19 @@ jobs:
           name: core-test-reports
           path: core/*/build/test-results/**
           retention-days: 7
+
+  # ---------------------------------------------------------------
+  # 隐私政策页面：上架材料里填的「隐私政策 URL」就是 site/ 发布出去的那一页。
+  # 它必须和 docs/privacy.md 说的是同一件事 —— 跑偏了审核一眼就能看出来，
+  # 所以这里做成门禁，而不是靠人记得两边一起改。
+  # ---------------------------------------------------------------
+  privacy:
+    name: 隐私政策页面一致性
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 检查网页与 docs/privacy.md 是否一致
+        run: python3 scripts/check-privacy-page.py

@@ -1,8 +1,16 @@
 # 隐私说明
 
-> 最后更新：2026-12-07
+> 最后更新：2026-12-14
 >
 > 适用范围：PinkVoice 的 iOS 版与 Android 版。
+>
+> **本文与上架用的「隐私政策 URL」的关系**：
+> 本文是仓库内的完整版；上架填的 URL 指向
+> <https://vera-qwang.github.io/pinkvoice/>（由 `site/` 目录经 GitHub Pages
+> 发布）。**公开的那一页只讲 iOS 版** —— Android 主版和 AI 版的说明留在本文里。
+> 两份文档各写各的迟早会跑偏 ——
+> `python3 scripts/check-privacy-page.py` 会检查关键承诺、日期、
+> 联系方式和链接有没有对不上。
 >
 > **两个平台的边界不一样**，下面分开写清楚：
 >
@@ -55,6 +63,7 @@ API Key，并且主动接通 AI 对话 —— 这时音频会发往**你自己**
   （Android 主版连 WebSocket 库都没有；**iOS 版连网络代码都没有** ——
   删掉 AI 之后，二进制里不链接 `CFNetwork`，也不链接 `Network.framework`）。
 - **没有账号系统**：不收集手机号、邮箱、设备标识符。
+- **是开源软件**（Apache-2.0）：源码公开可审查，你可以自己核我们到底收没收集数据。
 
 ### AI 对话时的网络行为（仅 Android AI 版）
 
@@ -92,8 +101,8 @@ nm -a PinkVoice.app/PinkVoice.debug.dylib | grep -c "QwenSession\|SecItemAdd"   
 | 数据 | 怎么删 |
 |---|---|
 | 音频 | **没有存储**，不存在可删的东西。 |
-| AI 的 API Key | **仅 Android AI 版**：设置页里「清除 API Key」；或者删掉 App。 |
-| 设置项 | 删掉 App。 |
+| AI 的 API Key | **仅 Android AI 版**：设置页里「清除 API Key」；或者卸载 App。 |
+| 设置项 | 卸载 App。 |
 
 ---
 
@@ -109,4 +118,38 @@ nm -a PinkVoice.app/PinkVoice.debug.dylib | grep -c "QwenSession\|SecItemAdd"   
 这份说明改了的话，会跟着 App 的版本一起改，
 并在 App Store 的隐私标签里同步更新。
 
-联系邮箱见仓库 README。
+联系入口：仓库 Issues
+<https://github.com/vera-qwang/pinkvoice/issues>
+
+---
+
+## 附：网页版是怎么发布的
+
+上架要的「隐私政策 URL」是一个**公开可访问的网页**，不是一个 `.md` 文件。
+本项目用 GitHub Pages 托管，页面源文件在 `site/`：
+
+```
+site/index.html      → https://vera-qwang.github.io/pinkvoice/
+```
+
+**中英在同一个页面**（上面先中文、下面再英文）——
+App Store Connect 里两个语言版本都填这一个地址就行。
+
+**一次性设置**：GitHub 仓库 → Settings → Pages → Build and deployment →
+Source 选 **GitHub Actions**。之后每次改 `site/` 推 main，
+`.github/workflows/pages.yml` 会自动重新发布。
+
+> 仓库是**公开**的 —— 公开仓库的 Pages 免费；私有仓库要 GitHub Pro/Team。
+> 网址是 `https://<用户名>.github.io/<仓库名>/`，仓库名是 `pinkvoice`。
+
+**改政策的流程**：改 `site/index.html`（和 `site/en/index.html`）→ 同步改本文
+→ 跑 `python3 scripts/check-privacy-page.py` → 推 main。
+这个脚本会检查关键承诺、日期、联系方式、上架材料里的链接有没有对不上，
+防止「网页说一套、App 说明说另一套」这种一眼就被审核看穿的不一致。
+
+**两个小提醒**：
+
+- 页面里**不要**放任何第三方请求（统计脚本、图片外链、字体 CDN）——
+  一个宣称不收集数据的 App，它的隐私政策页面自己却在往外发请求，很尴尬。
+- 页面链接必须**直接可访问**：不登录、不需要 JS、不跳转到别的域名
+  （Apple 和 Google 都会实际去打开它）。
