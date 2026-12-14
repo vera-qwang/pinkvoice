@@ -213,6 +213,25 @@ final class PinkVoiceModel: ObservableObject {
         }
     }
 
+    /// 设置面板是否在前台。
+    ///
+    /// ## 为什么要有这个标志
+    ///
+    /// `SettingsSheet` 也是 `@ObservedObject model` —— 只要模型里的读数
+    /// `@Published` 每 1/30 秒变一次，整个面板就要跟着重画一次。
+    /// 面板里的分段控件（回放窗口 10/20/30）在这种高频重画里会**漏掉点击**
+    ///（真机反馈：有时候点了切不过去）。
+    ///
+    /// 面板盖住主界面的时候，背后的读数和曲线本来也看不见，所以面板打开期间
+    /// 直接跳过读数发布（回放状态的收尾对账还要继续，见 `refreshReadouts`），
+    /// 关掉面板后下一拍自动恢复。
+    private var isSettingsSheetPresented = false
+
+    /// 设置面板出现 / 消失时由 `SettingsSheet` 调用。
+    func setSettingsSheetPresented(_ presented: Bool) {
+        isSettingsSheetPresented = presented
+    }
+
     /// 外观。
     @Published var themeMode: ThemeMode = ThemeMode(rawValue: Prefs.themeRaw() ?? "system") ?? .system {
         didSet { Prefs.setThemeRaw(themeMode.rawValue) }
@@ -479,9 +498,30 @@ final class PinkVoiceModel: ObservableObject {
         engine.observeRouteChanges { [weak self] device in
             Task { @MainActor in
                 guard let self else { return }
+                // 旧的输出设备（下面 `self.output` 会被新的覆盖）——
+                // 用来判断这次路由变化是不是真的换了设备。
+                let previousOutput = self.output
                 NSLog("[PVPerf] route change: applying (running=%@)", self.state.isRunning ? "Y" : "N")
                 // 先立刻反映到界面（顶部芯片要马上变）。
                 self.output = device
+
+                // **输出设备真的切了（扬声器 ↔ 耳机 / 蓝牙）→ 清空回放缓存。**
+                //
+                // 回放缓存里录的是**旧路由**下的声音：外放时麦克风会收进扬声器的
+                // 回声，切到耳机后再回放它，听到的就不是你刚刚的声音；反过来
+                //（耳机 → 外放）也一样，旧路由下的内容不该从新路由放出来。
+                //
+                // 只比较 OutputDevice，并且两边都必须是已知设备：
+                // - 回放开始 / 结束时切会话类别也会发路由变化通知，但输出设备没变
+                //   （相等），不会误清 —— 否则连按两次回放，第二次就没东西可放；
+                // - 会话刚切换的瞬间 `currentRoute.outputs` 可能是空的（→「未知」），
+                //   那不是真的换了设备，跳过。
+                if previousOutput != device,
+                   previousOutput.kind != .other,
+                   device.kind != .other {
+                    self.engine.replay.core.clear()
+                }
+
                 // 插拔耳机要立刻反映到返听上：
                 // 插上 → 自动开返听；拔掉 → 自动退回「仅监测」。
                 // **回放期间一律不动采集**。
@@ -1128,8 +1168,38 @@ final class PinkVoiceModel: ObservableObject {
     /// 同上：**只有音频线程碰**，所以可以安全共享。
     nonisolated let audioDiag = AudioThreadDiag()
 
+    /// 回放状态要**跟着引擎走**。
+    ///
+    /// ## 为什么不能只靠 start/stop 改
+    ///
+    /// 回放会**自己播完**（数据读完就没了）——
+    /// 那时候没人调 `stopReplay()`，
+    /// 界面就会一直显示「■ 停止」，看着像卡住了。
+    ///
+    /// 所以界面刷新时 30 Hz 对一次账：引擎说放完了就**走完整的收尾**
+    ///（`stopReplay` 里还要把音频会话从 `.playback` 切回 `.playAndRecord`
+    ///  并重建采集 —— 只改标志位的话采集永远起不来）。
+    ///
+    /// 设置面板打开时读数刷新会暂停，但这条对账**不能**停
+    /// （否则回放播完后会卡在停止状态）。
+    private func reconcileReplayState() {
+        if isReplaying != engine.replay.isReplayingNow {
+            if engine.replay.isReplayingNow {
+                isReplaying = true
+            } else {
+                stopReplay()
+            }
+        }
+    }
+
     /// 刷新界面读数。
     private func refreshReadouts() {
+        // 设置面板在前台：读数没人看得见，但回放状态的收尾对账还得继续，
+        // 所以只跳过读数发布（见 `isSettingsSheetPresented` 的说明）。
+        if isSettingsSheetPresented {
+            reconcileReplayState()
+            return
+        }
         #if DEBUG
         let mainT0 = DispatchTime.now().uptimeNanoseconds
         #endif
@@ -1178,24 +1248,8 @@ final class PinkVoiceModel: ObservableObject {
         // 环形缓冲里只要有数据就够回放（哪怕只有 0.1 秒）。
         canReplay = engine.replay.core.recordedBytes() > 0
 
-        // 回放状态要**跟着引擎走**。
-        //
-        // ## 为什么不能只靠 start/stop 改
-        //
-        // 回放会**自己播完**（数据读完就没了）——
-        // 那时候没人调 `stopReplay()`，
-        // 界面就会一直显示「■ 停止」，看着像卡住了。
-        //
-        // 所以这里 30 Hz 对一次账：引擎说放完了就**走完整的收尾**
-        //（`stopReplay` 里还要把音频会话从 `.playback` 切回 `.playAndRecord`
-        //  并重建采集 —— 只改标志位的话采集永远起不来）。
-        if isReplaying != engine.replay.isReplayingNow {
-            if engine.replay.isReplayingNow {
-                isReplaying = true
-            } else {
-                stopReplay()
-            }
-        }
+        // 回放状态要**跟着引擎走** —— 详见 `reconcileReplayState()`。
+        reconcileReplayState()
 
         // 偏差指针：夹到 ±50（量程之外没有意义）。
         displayCents = max(-50, min(50, currentCents))

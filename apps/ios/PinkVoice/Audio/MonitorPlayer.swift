@@ -251,7 +251,14 @@ final class MonitorPlayer {
             scheduledCount += 1
             lock.unlock()
 
-            guard let channelData = buffer.floatChannelData else { return }
+            guard let channelData = buffer.floatChannelData else {
+                // 拿不到通道数据 = 这块用不了：还回去，别漏掉。
+                lock.lock()
+                inFlight -= 1
+                pool.append(buffer)
+                lock.unlock()
+                return
+            }
             let frames = min(n - offset, Int(buffer.frameCapacity))
             buffer.frameLength = AVAudioFrameCount(frames)
             for i in 0..<frames {
@@ -259,12 +266,36 @@ final class MonitorPlayer {
             }
 
             // 播完还回池子。
-            player.scheduleBuffer(buffer) { [weak self] in
+            //
+            // ## **绝不能在这里（tap 回调 / 音频线程）直接 scheduleBuffer**
+            //
+            // tap 回调是 `AVAudioEngine` 的 `RealtimeMessenger` 调的 ——
+            // 它调用回调时**握着**自己的锁；而 `scheduleBuffer` 要拿引擎的图锁。
+            // 主线程的 `removeTap`（路由变化 → `engine.stop()` → `teardown()`）
+            // 正好反过来：拿着图锁等 `RealtimeMessenger` 的锁。
+            // 两边一交叉就死锁，主线程卡满 5 秒会被看门狗杀掉
+            //（`0x8BADF00D`，build 12 真机实测：监听中插拔耳机）。
+            //
+            // 所以 `scheduleBuffer` 一律扔到 `controlQueue`（串行）上做 ——
+            // 和 `play()` / `stop()` 同一条队列，顺序和结束后的清理都由它保证。
+            // 音频线程只负责填 buffer，不碰引擎。
+            controlQueue.async { [weak self] in
                 guard let self else { return }
-                self.lock.lock()
-                self.inFlight -= 1
-                self.pool.append(buffer)
-                self.lock.unlock()
+                // 停止之后才轮到的调度：把 buffer 还回池子，不要再排。
+                guard self.isRunning else {
+                    self.lock.lock()
+                    self.inFlight -= 1
+                    self.pool.append(buffer)
+                    self.lock.unlock()
+                    return
+                }
+                self.player.scheduleBuffer(buffer) { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    self.inFlight -= 1
+                    self.pool.append(buffer)
+                    self.lock.unlock()
+                }
             }
 
             offset += frames

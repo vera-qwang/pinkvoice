@@ -202,5 +202,11 @@ struct SettingsSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
+            // 面板打开期间暂停 30 Hz 的读数刷新 ——
+            // 否则这个面板（它也是 `@ObservedObject model`）每秒会被重画 30 次，
+            // 里面的分段控件会漏点击（真机反馈：回放窗口有时候点了切不过去）。
+            // 见 `PinkVoiceModel.isSettingsSheetPresented`。
+            .onAppear { model.setSettingsSheetPresented(true) }
+            .onDisappear { model.setSettingsSheetPresented(false) }
     }
 }

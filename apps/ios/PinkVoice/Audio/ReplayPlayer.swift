@@ -76,6 +76,25 @@ final class ReplayPlayer {
     /// 峰值限幅器（归一化增益之后的保护）。
     private var limiter = PeakLimiter()
 
+    /// 本次回放快照的总帧数（= `beginReplay` 返回的字节数 / 2，PCM16 单声道）。
+    ///
+    /// 用在尾部淡出上 —— 需要在读到末尾之前就知道「总共多长」。
+    private var snapshotFrames = 0
+
+    /// 已经交给播放器的帧数（在快照里的位置，用来定位开头 / 结尾的淡入淡出）。
+    private var fedFrames = 0
+
+    /// 回放首尾的淡入淡出长度（帧）。48 kHz 下 480 = 10 ms。
+    ///
+    /// 快照是从录音环里**任意位置**切出来的（`trimRecording` 按秒裁），
+    /// 首尾样本几乎不可能刚好是 0。播放器从静音直接跳进这个样本、
+    /// 或者播到最后一个样本直接断掉，听起来就是一声轻「咔」（直流跳变）。
+    /// 10 ms 的线性淡入淡出把这步跳变抹掉，人耳基本听不出。
+    ///
+    /// **只作用于播放** —— 喂曲线的 `replaySamples` 是前面拷的原始样本，
+    /// 不受影响。
+    private static let edgeFadeFrames = 480
+
     // ## 这里曾经有过「响度归一化」
     //
     // 以前回放会按录音的峰值归一化到固定电平（`targetPeak`），
@@ -305,6 +324,10 @@ final class ReplayPlayer {
             lock.unlock()
             return false
         }
+        // 回放位置与限幅器状态归零（上一次回放留下的衰减不该带到这一次）。
+        snapshotFrames = Int(size) / 2
+        fedFrames = 0
+        limiter = PeakLimiter()
 
         // 池子要备好 —— 不然第一块就得丢。
         pool.removeAll()
@@ -367,19 +390,31 @@ final class ReplayPlayer {
     /// （那样会攒出一大截延迟）。
     private func startPumpTimer() {
         stopPumpTimer()
-        var lastTickNs = DispatchTime.now().uptimeNanoseconds
+        // 第一次 tick 要**单独算**。
+        //
+        // `deadline: .now()` 几乎立刻就会触发；如果沿用「距上一次过了多久」
+        // 来算帧数，第一次的 elapsed 约等于 0 → `max(..., 1)` → **只喂 1 帧**。
+        // 这 1 帧一播完，播放器就要干等下一个 tick（40 ms）才有下一块 ——
+        // 开头这一下断流就是一声轻「咔」。
+        //
+        // 所以第一次直接按一个完整周期（40 ms = 1920 帧）喂。
+        var lastTickNs: UInt64?
         let timer = DispatchSource.makeTimerSource(queue: pumpQueue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(40))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             let now = DispatchTime.now().uptimeNanoseconds
-            let elapsed = now - lastTickNs
+            let frames: Int
+            if let last = lastTickNs {
+                // 过了多久就喂多少（40 ms → 1920 帧）。
+                frames = min(
+                    max(Int(now - last) * 48_000 / 1_000_000_000, 1),
+                    48_000 * 160 / 1_000
+                )
+            } else {
+                frames = 48_000 * 40 / 1_000
+            }
             lastTickNs = now
-            // 过了多久就喂多少（40 ms → 1920 帧）。
-            let frames = min(
-                max(Int(elapsed) * 48_000 / 1_000_000_000, 1),
-                48_000 * 160 / 1_000
-            )
             _ = self.pump(frames: frames)
         }
         timer.resume()
@@ -588,6 +623,22 @@ final class ReplayPlayer {
             }
         }
         limiter.process(&decodeBuffer, count: playbackCount)
+
+        // 首尾淡入淡出：把快照边界那一步直流跳变抹掉（见 `edgeFadeFrames`）。
+        // 放在限幅之后，保证输出的第一个和最后一个样本真的是 0。
+        let fade = min(ReplayPlayer.edgeFadeFrames, snapshotFrames / 2)
+        if fade > 0 {
+            for i in 0..<playbackCount {
+                let pos = fedFrames + i
+                let head = Float(pos) / Float(fade)
+                let tail = Float(max(snapshotFrames - 1 - pos, 0)) / Float(fade)
+                let factor = min(1, min(head, tail))
+                if factor < 1 {
+                    decodeBuffer[i] *= factor
+                }
+            }
+        }
+        fedFrames += playbackCount
 
         #if DEBUG
         NSLog("[PVPerf] stages in=%.4f postProc=%.4f postLimit=%.4f",
