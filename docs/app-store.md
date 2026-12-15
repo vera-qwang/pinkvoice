@@ -91,16 +91,95 @@ nm -a PinkVoice.app/PinkVoice.debug.dylib | grep -c "QwenSession"   # 0
 > 2026-12-15 被拒过一次：**Guideline 2.1 - Information Needed**。
 > 不是代码问题，是 Apple 要一份「说明 + 录屏」的材料没给全。
 > 下面这段是按 Apple 那封信的 7 条逐条写的，照抄进 Notes 字段即可。
+>
+> **中英两份都写上**：App 的界面只有中文，但审核员未必读中文 ——
+> 只写中文的话，碰上不读中文的审核员会再拒一次（信息不足）。
+> 英文在前、中文在后，内容一一对应。
 
 ```
+===== English =====
+
+PinkVoice is a real-time pitch measurement tool (Music / Utilities category).
+The app's user interface is in Simplified Chinese.
+
+1. Screen recording
+A screen recording captured on a physical iPhone 15 Pro Max running iOS 26.6,
+using the submitted build (0.2.2, build 13), is attached to this reply.
+It begins with launching the app and shows the typical user flow:
+microphone permission → tapping "Start Monitoring" and the pitch curve reacting
+to a hummed note → plugging in headphones so live monitoring starts
+(the chip at the top changes from "Speaker" to the headphone device name) →
+opening the settings panel and switching the theme / replay window →
+tapping "Replay", which plays back the last 10 seconds with the curve
+following the replay → removing the headphones, which turns live monitoring off.
+There is no login, no account, and no paid content.
+
+2. Purpose and target audience
+PinkVoice is for people who practise singing or vocal exercises on their own
+and cannot tell whether they are sharp or flat. It computes the fundamental
+frequency (F0) of the microphone input in real time and draws it as a curve on
+a logarithmic frequency axis, with a cents pointer (±50 cents, green within
+±10) that shows whether the note is sharp or flat. It also shows window
+statistics (average pitch, pitch range P5–P95, average loudness). With
+headphones connected it plays the microphone back to the ears with a few tens
+of milliseconds of delay, so the user hears how they actually sound.
+Target audience: adult singers, voice students, choir members, and anyone
+who practises vocal exercises alone. The app only measures and displays; it
+gives no health, medical or voice-therapy advice.
+
+3. Setup and accessing the main features
+No account, no login, no sample files and no configuration are required.
+- Launch the app → when iOS asks for microphone access, tap OK → the app
+  explains what it needs the microphone for → tap "Allow Microphone".
+- Tap "Start Monitoring". The curve and the cents pointer start moving as
+  soon as you make a sound (a hum is enough).
+- Connect headphones: live monitoring switches on automatically; remove them
+  and the app falls back to monitor-only.
+- Tap "Replay" to play back the last 10/20/30 seconds (the window is
+  selectable in Settings). The chart follows the replay.
+- Settings (gear icon, top right): appearance (follow system / light / dark),
+  monitoring volume, frequency range, replay window.
+
+4. External services, tools or platforms used
+None. The app does not connect to the network: there is no server, no backend,
+no API, no analytics or crash-reporting SDK, no advertising SDK and no
+third-party SDK of any kind. The shipped binary links no network framework
+(`otool -L` shows neither CFNetwork nor Network.framework). All pitch analysis
+runs on-device (AVAudioEngine plus a YIN pitch detector in the shared
+Kotlin/Native core). The source is open source under Apache-2.0:
+https://github.com/vera-qwang/pinkvoice
+
+5. Regional differences
+None. The app provides exactly the same features and content in every country
+and region: no region-specific content, no localised variants and no regional
+feature gating.
+
+6. Regulated industry or protected third-party material
+Not applicable. The app is not a medical device and offers no medical, health
+or voice-therapy guidance; it only measures and displays acoustic properties.
+It contains no protected third-party material (no books, fonts, artwork,
+music or other licensed content) — the icon and all graphics are original to
+this project.
+
+7. In-App Purchase
+None. The app is free and contains no in-app purchases, no subscriptions,
+no paid content and no advertising.
+
+Privacy: microphone audio is captured only after you tap Start Monitoring, is
+processed in device memory only, and is never written to disk, never uploaded,
+never used for training and never used for anything else. The App Privacy
+section declares "Data Not Collected", which matches the behaviour of the code.
+
+===== 简体中文 =====
+
 PinkVoice 是一个实时音高测量工具（音乐 / 工具分类），界面为简体中文。
 
 1. 录屏
 见本回复附上的录屏（iPhone 15 Pro Max / iOS 26.6 实体机，提交的 build 13）：
 从启动 App 开始，依次展示麦克风授权、点「开始监听」后曲线随哼鸣实时变化、
 插上耳机后同步返听（顶部芯片由「扬声器」变成耳机设备名）、
-打开设置面板切换主题 / 回放窗口、点「▶ 回放」重放最近 10 秒并让曲线跟着回放走。
-全程无需登录，也没有付费内容。
+打开设置面板切换主题 / 回放窗口、点「▶ 回放」重放最近 10 秒并让曲线跟着回放走、
+拔掉耳机后返听自动关闭。全程无需登录，也没有付费内容。
 
 2. 用途与目标用户
 给独自练声的人用：他们唱完一句不知道自己偏高还是偏低。
@@ -112,8 +191,8 @@ App 把麦克风实时算出的基频 F0 画成曲线（对数频率轴），
 它只做测量与显示，不提供任何健康、医疗或发声训练建议。
 
 3. 使用步骤（无需登录 / 无需示例文件）
-启动 App → 系统询问麦克风权限时选「好」→ 点「开始监听」，
-哼一声或说话，曲线和音分指针立即开始动 →
+启动 App → 系统询问麦克风权限时选「好」→ App 说明它需要麦克风做什么 →
+点「允许使用麦克风」→ 点「开始监听」，哼一声或说话，曲线和音分指针立即开始动 →
 插上耳机即自动开启返听（拔掉后自动退回「仅监测」）→
 点「▶ 回放」重放最近 10/20/30 秒（窗口在设置面板里选）→
 设置面板（右上角齿轮）可改主题、返听音量、频率范围、回放窗口。
@@ -148,6 +227,8 @@ App Store 的 App Privacy 里选的是「不收集数据」，这与代码行为
 >
 > 录屏单独上传：回信里附上录屏文件或一个可访问的链接（iCloud Drive 链接也行），
 > 并在信里说明它演示了哪几步。
+>
+> 交完记得把 App 重新提交审核 —— 光回复不算。
 
 ---
 
