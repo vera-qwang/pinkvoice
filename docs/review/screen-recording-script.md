@@ -21,6 +21,10 @@
 > ⚠️ **从 TestFlight 装 build 13**，不要用 Xcode 装的那个 Debug 包。
 > 审核员看到的就是 build 13，录屏要和它一致。
 >
+> ⚠️ **一定要配英文解说**：App 界面全是中文，不解说一遍的话，
+> 碰上不读中文的审核员就等于没录。
+> 配音稿和界面对照表见 **[screen-recording-narration-en.md](screen-recording-narration-en.md)**。
+>
 > 想让录屏从「首次启动」开始（带麦克风授权弹窗），
 > 可以先把 App 从手机上删掉再从 TestFlight 重装 —— 权限会重置。
 > 但**这一步可选**：弹窗已经授权过也能录，
