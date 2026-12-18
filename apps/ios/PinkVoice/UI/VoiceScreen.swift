@@ -439,6 +439,23 @@ struct VoiceScreen: View {
                         && abs(model.rangeMax - PinkVoiceModel.defaultRangeMax) < 0.5)
         let lo = Int(model.rangeMin.rounded())
         let hi = Int(model.rangeMax.rounded())
+        // 频率后面跟对应的音名（「125–389 Hz (B2–G4)」）——
+        // 只用 Hz 看不出这两个数在音阶上的位置。
+        let loNote = noteName(model.rangeMin)
+        let hiNote = noteName(model.rangeMax)
+        // 和读数卡的「音域」一样：低端 / 高端各按**自己所在的音域**上色
+        // （分界线以下是男声区蓝、以上是女声区粉）—— 一眼能看出
+        // 这个范围跨没跨过 E3。
+        let loColor = bandColor(model.rangeMin, palette)
+        let hiColor = bandColor(model.rangeMax, palette)
+        let chip = Text("\(lo)").foregroundColor(loColor)
+            + Text("–").foregroundColor(palette.axisLabel)
+            + Text("\(hi)").foregroundColor(hiColor)
+            + Text(" Hz (").foregroundColor(palette.axisLabel)
+            + Text(loNote).foregroundColor(loColor)
+            + Text("–").foregroundColor(palette.axisLabel)
+            + Text(hiNote).foregroundColor(hiColor)
+            + Text(")").foregroundColor(palette.axisLabel)
         return HStack(spacing: 4) {
             if changed {
                 // **不要**再用 ⟲（U+27F2）：SF Pro 里没有这个字，会回退到
@@ -448,11 +465,11 @@ struct VoiceScreen: View {
                 // 和 11 pt 的数字（同样 24 px）一样大。
                 Text("↺")
                     .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(palette.primaryInk)
             }
-            Text("\(lo)–\(hi) Hz")
+            chip
                 .font(.system(size: 11, weight: changed ? .medium : .regular))
         }
-            .foregroundStyle(changed ? palette.primaryInk : palette.axisLabel)
             // 左侧**不垫 6 pt**：改过范围时 ↺ 的左缘要和绘图区左缘对齐
             // （HStack 的 leading 36 已经对上了）。右侧留 6 pt 做点击余量。
             .padding(.trailing, 6)
