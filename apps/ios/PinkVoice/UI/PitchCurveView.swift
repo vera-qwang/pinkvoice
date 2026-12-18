@@ -626,8 +626,10 @@ private let axisRightWidth: CGFloat = 26
 /// 底部给「女声 / 男声」标签留的位置（pt）。
 ///
 /// 最低音的标签会往下探出绘图区一点，不留这一条会被裁掉半截
-/// （和 Android 的 `BOTTOM_LABEL_DP = 12` 一样）。
-private let axisBottomHeight: CGFloat = 12
+/// （Android 那边是 `BOTTOM_LABEL_DP = 12`）。
+/// 10 pt 的标签行盒一半才 6 pt，8 pt 够用；12 会在底部多出一截
+/// 没有内容的留白（真机反馈「下边留白太大」）。
+private let axisBottomHeight: CGFloat = 8
 
 /// 算出绘图区。
 private func plotRect(in size: CGSize) -> Plot {
