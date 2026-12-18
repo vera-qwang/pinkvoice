@@ -474,7 +474,9 @@ struct VoiceScreen: View {
         HStack(spacing: 8) {
             // 开始 / 停止监听。
             Button {
-                if model.state.isRunning { model.stop() } else { model.start() }
+                withoutButtonAnimation {
+                    if model.state.isRunning { model.stop() } else { model.start() }
+                }
             } label: {
                 HStack(spacing: 8) {
                     if model.state.isRunning {
@@ -500,11 +502,14 @@ struct VoiceScreen: View {
                         .fill(model.state.isRunning ? palette.surfaceVariant : palette.brandBlue)
                 )
             }
+            .buttonStyle(ControlButtonStyle())
 
             // 回放：只在监听中才有意义（没录到东西可放）。
             if model.state.isRunning {
                 Button {
-                    if model.isReplaying { model.stopReplay() } else { model.startReplay() }
+                    withoutButtonAnimation {
+                        if model.isReplaying { model.stopReplay() } else { model.startReplay() }
+                    }
                 } label: {
                     Text(model.isReplaying ? "■ 停止" : "▶ 回放")
                         .font(.system(size: 13, weight: .semibold))
@@ -517,9 +522,24 @@ struct VoiceScreen: View {
                                 .fill(model.isReplaying ? palette.brandBlue : palette.surfaceVariant)
                         )
                 }
+                .buttonStyle(ControlButtonStyle())
             }
 
         }
+    }
+
+    /// 控制条按钮的点击处理：**把动画关掉**。
+    ///
+    /// iOS 26 的 Button 会把 action 里的状态变化包进一个带弹簧动画的
+    /// 事务：点「开始监听」之后，文案、图标、按钮宽度、以及旁边冒出来的
+    /// 「回放」按钮会一起做形变/淡入淡出 —— 过渡中间能看到「停止监听」
+    /// 和「开始监听」两层字叠在一起（真机截到的重影）。
+    /// 状态切换本来就该是瞬时的；这里把事务的动画禁用掉。
+    private func withoutButtonAnimation(_ body: () -> Void) {
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        withTransaction(transaction, body)
     }
 
     /// 主按钮上的文字。
@@ -581,5 +601,18 @@ struct VoiceScreen: View {
         guard rms > 0 else { return "—" }
         let db = 20 * log10(rms)
         return "\(Int(max(db, -120).rounded()))"
+    }
+}
+
+/// 控制条按钮的按下样式：按下时只压一点不透明度，**不做布局动画**。
+///
+/// 不用默认 Button 样式：iOS 26 的默认样式会给按钮的状态变化套上
+/// 系统动画（见 `withoutButtonAnimation` 的说明）—— 文案/图标/宽度
+/// 一切换，能看到新旧两层内容叠在一起。自定义样式完全接管视觉表现，
+/// 状态变化是瞬时切换，按下时的反馈则由 `isPressed` 的不透明度给。
+private struct ControlButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
