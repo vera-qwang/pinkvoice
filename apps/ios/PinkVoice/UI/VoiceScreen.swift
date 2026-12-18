@@ -433,16 +433,29 @@ struct VoiceScreen: View {
         .background(cardBackground(palette))
     }
 
-    /// 频率范围芯片。改过范围时变成「⟲ 90–280 Hz」并可点复位。
+    /// 频率范围芯片。改过范围时变成「↺ 90–280 Hz」并可点复位。
     private func rangeChip(_ palette: VoicePalette) -> some View {
         let changed = !(abs(model.rangeMin - PinkVoiceModel.defaultRangeMin) < 0.5
                         && abs(model.rangeMax - PinkVoiceModel.defaultRangeMax) < 0.5)
         let lo = Int(model.rangeMin.rounded())
         let hi = Int(model.rangeMax.rounded())
-        return Text(changed ? "⟲ \(lo)–\(hi) Hz" : "\(lo)–\(hi) Hz")
-            .font(.system(size: 11, weight: changed ? .medium : .regular))
+        return HStack(spacing: 4) {
+            if changed {
+                // **不要**再用 ⟲（U+27F2）：SF Pro 里没有这个字，会回退到
+                // Apple Symbols —— 那个字形只有数字的一半高（4.8 pt vs
+                // 7.75 pt），真机看就是个「小点」。
+                // ↺（U+21BA）是 SF Pro 自带的；9 pt 时墨迹高 24 px @3x，
+                // 和 11 pt 的数字（同样 24 px）一样大。
+                Text("↺")
+                    .font(.system(size: 9, weight: .medium))
+            }
+            Text("\(lo)–\(hi) Hz")
+                .font(.system(size: 11, weight: changed ? .medium : .regular))
+        }
             .foregroundStyle(changed ? palette.primaryInk : palette.axisLabel)
-            .padding(.horizontal, 6)
+            // 左侧**不垫 6 pt**：改过范围时 ↺ 的左缘要和绘图区左缘对齐
+            // （HStack 的 leading 36 已经对上了）。右侧留 6 pt 做点击余量。
+            .padding(.trailing, 6)
             .contentShape(Rectangle())
             .onTapGesture {
                 guard changed else { return }
