@@ -438,6 +438,19 @@ struct PitchAxisLayer: View, Equatable {
         let boundaryY = y(for: bandBoundaryHz, height: plot.height, range: range)
         guard boundaryY.isFinite else { return }
 
+        // 色带**只画在绘图区里**。
+        //
+        // boundaryY 是未夹紧的：分界线滑出视野之后（比如范围
+        // 179–436 Hz、E3 在下界以下），它的值会大于 plot.height，
+        // 而两条色带的高度没有跟着夹——女声带会一路铺到 Canvas 底边，
+        // 把底部留给音名标签的 12 pt 也涂满，看起来色带压到了
+        // 底部信息条上、文字行高被挤没了。
+        // 和动态层的曲线一样：先 clip 到绘图区再画。
+        var context = context
+        context.clip(to: Path(CGRect(
+            x: plot.left, y: plot.top, width: plot.width, height: plot.height
+        )))
+
         // 下面（y > boundaryY）是男声区，上面是女声区。
         var male = Path()
         male.addRect(
