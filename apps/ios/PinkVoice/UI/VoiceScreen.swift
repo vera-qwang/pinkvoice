@@ -412,20 +412,21 @@ struct VoiceScreen: View {
                     .font(.system(size: 11))
                     .foregroundStyle(palette.axisLabel)
             }
-            // 这一行的高度**显式钉死**（24 pt）——
+            // 这一行的高度**显式钉死**（18 pt）——
             // 别让它跟着字号/字体回退算出来的行盒走。
             //
             // 之前这一行只有约 17 pt（11 pt 字体的行盒 13 pt + 芯片
             // 自己的 2 pt 上下内边距），卡片底边又没再留白，
             // 文字下沿离底边只剩约 4 pt —— 真机上看像被卡片裁掉了半截。
-            // 24 pt 的行高让文字在行内居中；行底还要再垫 14 pt ——
+            // 18 pt 的行高让文字在行内居中；行底还要再垫 14 pt ——
             // 绘图区底下有 12 pt 是留给最下面那条音名标签的（没有标签时
             // 就是白的），上方多出的这 12 pt 不补上，文字就明显偏下
-            // （上 ~22 pt / 下 ~12 pt）。垫平之后上下都约 22 pt。
-            .frame(height: 24)
-            // 与绘图区左缘对齐：卡片内边距 14 + 坐标栏 22。
+            // （上 ~22 pt / 下 ~12 pt）。垫平之后上下都约 18 pt；
+            // 再高就显得空了（真机反馈过）。
+            .frame(height: 18)
+            // 与绘图区左右边缘对齐：卡片内边距 14 + 坐标栏（左 22 / 右 26）。
             .padding(.leading, 36)
-            .padding(.trailing, 16)
+            .padding(.trailing, 40)
             .padding(.bottom, 14)
         }
         .background(cardBackground(palette))
