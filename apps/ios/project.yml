@@ -11,7 +11,12 @@ settings:
     SWIFT_VERSION: "5.9"
     # 版本号默认值。CI 会用 tag 和 run number 覆盖 ——
     # 每次上传的 build 号必须不同，否则 App Store Connect 拒收。
-    MARKETING_VERSION: "0.2.2"
+    #
+    # ⚠️ 这里**只能填纯数字的点分版本号**（"1.0.0"）——
+    # App Store Connect 的 CFBundleShortVersionString 不接受任何别的字符，
+    # "1.0.0-beta1" 会被直接拒收（Invalid CFBundleShortVersionString）。
+    # beta 的身份由 build 号和 TestFlight 里的标注体现。
+    MARKETING_VERSION: "1.0.0"
     # build 13 已上传 TestFlight（2026-12-14，含隐私清单 / 死锁 / 回放 / 设置面板修复）。
     # 14 是下一次上传的号 —— 同一个 build 号传第二次会被 App Store Connect 拒收。
     CURRENT_PROJECT_VERSION: "14"
