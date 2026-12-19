@@ -910,9 +910,8 @@ class VoiceEngine(
         //
         // 也省得白占一个 AudioTrack。
         val bytesPerSecond = activeRate * 2
-        val want = (replayWindowSeconds * bytesPerSecond)
-            .coerceAtMost(audioRecorder.availableBytes())
-        if (want <= 0) return false
+        val windowBytes = replayWindowSeconds * bytesPerSecond
+        if (audioRecorder.availableBytes() <= 0) return false
 
         // 「同一时刻只有一次准备」由状态机保证（连点两下不会准备两次）。
         val ticket = replayPreparation.begin()
@@ -926,8 +925,14 @@ class VoiceEngine(
         _replayError.value = null
         replayPreparer.prepare(
             work = {
-                val data = ByteArray(want)
-                val got = audioRecorder.snapshotRecent(data, 0, want)
+                // 完整窗口：录音不足一个窗口时前面补静音，游标从 0% 起。
+                val available = audioRecorder.availableBytes().coerceAtMost(windowBytes)
+                val data = ByteArray(windowBytes)
+                val got = audioRecorder.snapshotRecent(
+                    data,
+                    windowBytes - available,
+                    available,
+                )
                 if (got <= 0) null else data
             },
             onDone = { result -> onReplaySnapshotReady(ticket, result) },
