@@ -134,6 +134,9 @@ struct PitchCurveView: View {
     /// 游标在绘图区里的起点（0...1）。实际录音短于设置窗口时，曲线只占右侧。
     var replayCursorStart: Double = 0
 
+    /// 游标在绘图区里的终点（0...1）。重复回放时旧曲线已向左滚了一段。
+    var replayCursorEnd: Double = 1
+
     /// 回放结束时累计的显示时间轴平移量（纳秒）；实时画面用 `now - shift`。
     var nowShiftNs: Int64 = 0
 
@@ -426,8 +429,9 @@ struct PitchCurveView: View {
         progress: Double
     ) {
         let start = min(max(replayCursorStart, 0), 1)
+        let end = min(max(replayCursorEnd, start), 1)
         let p = min(max(progress, 0), 1)
-        let t = start + (1 - start) * p
+        let t = start + (end - start) * p
         let cursorX = plot.left + plot.width * CGFloat(t)
         var path = Path()
         path.move(to: CGPoint(x: cursorX, y: plot.top))

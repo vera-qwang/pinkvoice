@@ -264,6 +264,16 @@ class VoiceEngine(
     @Volatile
     private var replaySnapshotWindowSeconds: Int = 0
 
+    /** 复用时快照窗口落后当前实时窗口多少纳秒（0 = 抓的新快照）。 */
+    @Volatile
+    private var pendingReplayLagNs: Long = 0L
+
+    /** 游标在绘图区里的起止位置（0...1）。录音滚动离开右边后，终点小于 1。 */
+    @Volatile
+    private var replayCursorStartValue: Float = 0f
+    @Volatile
+    private var replayCursorEndValue: Float = 1f
+
     /** 已播放帧数 / 总帧数（0...1）；按 AudioTrack 已呈现位置算。 */
     @Volatile
     private var replayProgressValue: Float = 0f
@@ -300,11 +310,10 @@ class VoiceEngine(
         if (!_replaying.value) return null
         val total = replayTotalFrames
         if (total <= 0L) return null
-        val duration = total.toDouble() / activeRate.coerceAtLeast(1).toDouble()
-        val window = replaySnapshotWindowSeconds.coerceAtLeast(1).toDouble()
-        val start = (1.0 - duration / window).coerceIn(0.0, 1.0)
+        val start = replayCursorStartValue.coerceIn(0f, 1f).toDouble()
+        val end = replayCursorEndValue.coerceIn(start.toFloat(), 1f).toDouble()
         val progress = replayProgressValue.coerceIn(0f, 1f).toDouble()
-        return (start + (1.0 - start) * progress).toFloat()
+        return (start + (end - start) * progress).toFloat()
     }
 
     /** 供 UI 绘制的音高历史（引擎线程写，UI 线程读）。 */
@@ -953,15 +962,13 @@ class VoiceEngine(
             history.statsIn(replayCurveSourceLatestNs + 1L, latest).avgHz != null
         val windowChanged = replayCurveWindowSeconds != replayWindowSeconds
         if (replayCurveSourceLatestNs != 0L && !hasNewVoiced && !windowChanged) {
-            // 复用时把旧快照挪到当前显示时间，否则已经前进的实时时间轴
-            // 会和旧快照的锚点差一段时间；下一次恢复实时会叠出错位。
+            // 复用时**不移动曲线**：保持它此刻在实时窗口里已经滚到的位置，
+            // 屏幕不跳；只把游标的起止范围缩到这段录音实际占的区间。
             val currentDisplayEnd =
                 latest - (_autoOffsetMs.value * 1_000_000f).toLong()
             val delta = currentDisplayEnd - replayFrozenCurveEndNs
-            if (delta != 0L) {
-                shiftReplayCurveHistory(delta)
-                replayFrozenCurveEndNs += delta
-            }
+            replayFrozenCurveEndNs = currentDisplayEnd
+            pendingReplayLagNs = maxOf(0L, delta)
             replayCurveSourceLatestNs = latest
             return false
         }
@@ -980,23 +987,8 @@ class VoiceEngine(
         replayCurveSourceLatestNs = latest
         replayCurveWindowSeconds = replayWindowSeconds
         replayFrozenCurveEndNs = endNs
+        pendingReplayLagNs = 0L
         return true
-    }
-
-    /** 平移已缓存的曲线快照的时间戳（复用时跟到当前时间轴）。 */
-    private fun shiftReplayCurveHistory(deltaNs: Long) {
-        if (deltaNs == 0L || replayCurveHistory.latestTimeNs == 0L) return
-        val times = LongArray(4096)
-        val hz = FloatArray(4096)
-        val clarity = FloatArray(4096)
-        val rms = FloatArray(4096)
-        val n = replayCurveHistory.copyRange(
-            Long.MIN_VALUE, Long.MAX_VALUE, times, hz, clarity, rms,
-        )
-        replayCurveHistory.clear()
-        for (i in 0 until n) {
-            replayCurveHistory.addRaw(times[i] + deltaNs, hz[i], clarity[i], rms[i])
-        }
     }
 
     /**
@@ -1105,6 +1097,14 @@ class VoiceEngine(
             replay.begin(data)
             replayTotalFrames = (data.size / 2).toLong()
             replaySnapshotWindowSeconds = replayWindowSeconds
+            val durationNs = replayTotalFrames.toDouble() / activeRate.coerceAtLeast(1) * 1_000_000_000.0
+            val windowNs = replaySnapshotWindowSeconds.coerceAtLeast(1) * 1_000_000_000.0
+            val endFraction = (1.0 - pendingReplayLagNs.toDouble() / windowNs)
+                .coerceIn(0.0, 1.0)
+            val startFraction = (endFraction - durationNs / windowNs)
+                .coerceIn(0.0, endFraction)
+            replayCursorStartValue = startFraction.toFloat()
+            replayCursorEndValue = endFraction.toFloat()
             replayProgressValue = 0f
             _replaying.value = true
             // 回放期间**立刻**把自动对齐偏移清零（不等下一次节流发布）——
