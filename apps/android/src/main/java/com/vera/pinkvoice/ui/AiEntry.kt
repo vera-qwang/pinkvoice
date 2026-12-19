@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
  * 这些东西。
  */
 data class AiUiState(
-    /** 状态文字（未连接 / 连接中… / 通话中 / AI 在说话…）。 */
+    /** 按钮下方的文字（空闲时是「AI对话」，连通后是 连接中… / 通话中 / AI 在说话…）。 */
     val statusText: String,
     /** 对话是否正在进行。 */
     val active: Boolean,

@@ -91,7 +91,8 @@ fun FormantContent(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp)
-            .padding(top = 10.dp, bottom = 8.dp),
+            // 和 F0 页一样：头 → 第一张卡 12 dp，卡片 → 控制条 12 dp。
+            .padding(top = 4.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // ---------------- 频谱 + 读数 ----------------

@@ -72,13 +72,18 @@ struct VoiceScreen: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
+                // 纵向节奏统一成 **12 pt**：
+                // 头部底内边距 8 + 这里 4 = 12（头 → 第一张卡）；
+                // 卡片之间 VStack(spacing: 12) = 12；
+                // 这里 0 + 控制条顶内边距 12 = 12（曲线卡 → 按钮）。
+                .padding(.top, 4)
 
                 controlBar(palette)
                     .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 12)
+                    .padding(.top, 12)
+                    // 底部 12 → 4：按钮整体往屏幕底边再落 8 pt（真机反馈
+                    // 「开始监听还能往下一点」）。
+                    .padding(.bottom, 4)
             }
         }
         .sheet(isPresented: $showSettings) {

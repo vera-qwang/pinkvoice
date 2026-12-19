@@ -259,7 +259,8 @@ fun MonitorContent(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp)
-            .padding(top = 10.dp, bottom = 12.dp),
+            // 头部底 8 + 这里 4 = 12 dp；卡片之间 12；底部 12 + 控制条顶 0 = 12。
+            .padding(top = 4.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // ---------------- 读数卡 ----------------
@@ -525,20 +526,25 @@ val ThemeMode.displayName: String
 /**
  * 输出设备芯片。
  *
- * 用内置扬声器时显示"仅监测"——返听已经关掉了，这是状态而不是错误，
- * 所以用中性色而不是红色警示。接上耳机就变回"蓝牙" / "有线"。
+ * 这一格说的是「输出到哪儿」（设备），不是「当前在干什么」（状态）——
+ * 和 iOS 一样：内置扬声器显示「扬声器」，蓝牙 / 有线显示设备名。
+ * （以前这里用「⚠ 仅监测」表达「没接耳机所以关闭了返听」——
+ * 但那把设备名和状态挤到了一格，还让人以为扬声器本身有问题。）
+ *
+ * 返听能不能用由「有没有耳机」决定，说明放在设置面板里。
  */
 @Composable
 internal fun DeviceChip(
-    kind: AudioOutputInfo.Kind,
-    monitoringAvailable: Boolean,
+    device: AudioOutputInfo.Device,
     onClick: () -> Unit,
 ) {
-    val label = when (kind) {
-        AudioOutputInfo.Kind.BLUETOOTH -> "蓝牙"
-        AudioOutputInfo.Kind.WIRED -> "有线"
-        AudioOutputInfo.Kind.SPEAKER -> "仅监测"
-        AudioOutputInfo.Kind.OTHER -> "未知"
+    val label = when (device.kind) {
+        AudioOutputInfo.Kind.BLUETOOTH ->
+            device.name.ifBlank { "蓝牙耳机" }
+        AudioOutputInfo.Kind.WIRED ->
+            device.name.ifBlank { "有线耳机" }
+        AudioOutputInfo.Kind.SPEAKER -> "扬声器"
+        AudioOutputInfo.Kind.OTHER -> device.name.ifBlank { "未知设备" }
     }
     Row(
         modifier = Modifier
@@ -549,19 +555,12 @@ internal fun DeviceChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (!monitoringAvailable) {
-            Icon(
-                imageVector = Icons.Default.Warning,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp),
-            )
-        }
         Text(
             text = label,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
         )
     }
 }

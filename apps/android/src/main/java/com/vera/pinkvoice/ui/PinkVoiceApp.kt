@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
@@ -361,7 +362,7 @@ private fun AppHeader(
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.weight(1f))
-        DeviceChip(device.kind, monitoringAvailable, onSettings)
+        DeviceChip(device, onSettings)
         IconButton(onClick = onSettings) {
             Icon(
                 imageVector = Icons.Default.Settings,
@@ -476,7 +477,8 @@ private fun ControlBar(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            // 按钮间距和 iOS 一样是 8 dp。
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Button(
@@ -593,30 +595,45 @@ private fun ControlBar(
             // 监测页上要的是曲线，不是聊天记录。
             if (aiEntry != null) {
                 val aiUi by aiEntry.uiState.collectAsState()
+                // 图标 + 文字合成**一个**点击区（54×50 dp），不再用
+                // 54 dp 高的 IconButton 把文字挤到下面：
+                // 以前 IconButton 的 54 dp 盒子（图标 24 dp 居中，上下各
+                // 空 15 dp）+ 没写 lineHeight 继承的 24 sp 行高，
+                // 图标到文字之间空了 26 dp，还把整条控制条撑高 24 dp，
+                // 顺带把「开始监听」按钮在 Row 里挤得上下都不对齐。
+                //
+                // 现在：图标 24 + 间距 2 + 文字行高 16 + 上下各 4 = 50 dp。
+                // 图标是自绘的 Canvas，没有 contentDescription 的话
+                // TalkBack 读不出来 —— 补一句人话。
+                val label = if (aiUi.active) "结束 AI 对话" else "开始 AI 对话"
                 Column(
+                    modifier = Modifier
+                        .width(54.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = { aiEntry.onToggle() })
+                        .semantics {
+                            contentDescription = label
+                            role = androidx.compose.ui.semantics.Role.Button
+                        }
+                        .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    // 图标是自绘的 Canvas，没有 contentDescription 的话
-                    // TalkBack 读不出来 —— 补一句人话。
-                    val label = if (aiUi.active) "结束 AI 对话" else "开始 AI 对话"
-                    IconButton(
-                        onClick = { aiEntry.onToggle() },
-                        modifier = Modifier
-                            .width(54.dp)
-                            .height(54.dp)
-                            .semantics { contentDescription = label },
-                    ) {
+                    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
                         if (aiUi.active) {
                             StopGlyph(color = MaterialTheme.colorScheme.primary)
                         } else {
                             MicGlyph(tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    // 状态只有一行小字 —— 用户要的是「连上了没」，
-                    // 不是一整块聊天面板。
+                    // 状态只有一行小字（12 sp / 行高 16 sp）——
+                    // 用户要的是「连上了没」，不是一整块聊天面板。
+                    // 空闲时文案是「AI对话」（按钮的名字），接通后显示状态。
                     Text(
                         text = aiUi.statusText,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )

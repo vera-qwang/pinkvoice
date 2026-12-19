@@ -17,7 +17,9 @@ internal fun aiUiState(
     notice: String? = null,
 ): AiUiState = AiUiState(
     statusText = when (phase) {
-        ChatPhase.Idle -> "未连接"
+        // 空闲时这行字就是按钮的名字（「AI对话」）——「未连接」
+        // 既不告诉你点了会发生什么，又和旁边两个按钮的文案不搭。
+        ChatPhase.Idle -> "AI对话"
         ChatPhase.Connecting -> "连接中…"
         ChatPhase.Live -> if (aiSpeaking) "AI 在说话…" else "通话中"
     },

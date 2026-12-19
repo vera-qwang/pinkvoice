@@ -16,9 +16,9 @@ import org.junit.Test
 class AiUiStateMapperTest {
 
     @Test
-    fun idleMeansNotConnected() {
+    fun idleShowsTheButtonName() {
         val s = aiUiState(ChatPhase.Idle, false)
-        assertEquals("未连接", s.statusText)
+        assertEquals("AI对话", s.statusText)
         assertFalse(s.active)
     }
 
@@ -48,7 +48,7 @@ class AiUiStateMapperTest {
     fun idleNeverReportsAiSpeaking() {
         // AI 不在说话（会话都没开）时，不能显示「AI 在说话」。
         val s = aiUiState(ChatPhase.Idle, true)
-        assertEquals("未连接", s.statusText)
+        assertEquals("AI对话", s.statusText)
         assertFalse(s.active)
     }
 
