@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  **debug 构建专属**的清单。
+
+  这里是采集配置对照实验的入口（`ProbeActivity`）——
+  它会**录麦克风**，所以只在 debug 构建里存在：
+  release APK 里既没有这个 Activity，也没有那份 400 KB 的元音素材。
+
+  为什么要留它：采集源和系统降噪的效果**因设备而异**，
+  换一台手机、换一个 OEM 的 HAL，结论可能就变了。
+  有这个工具才能在真机上重测（方法见 `docs/capture-modes.md`）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <activity
+            android:name=".audio.ProbeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+    </application>
+
+</manifest>
