@@ -357,7 +357,6 @@ struct VoiceScreen: View {
                 frozenNowNs: model.replayFreezeNs,
                 replayProgress: model.isReplaying ? model.replayProgress : nil,
                 replayCursorStart: model.replayCursorStart,
-                replayCursorEnd: model.replayCursorEnd,
                 nowShiftNs: model.curveTimeShiftNs
             )
             // 底部 8 pt 的标签留位在 PitchCurveView 的 plotRect 里

@@ -292,6 +292,16 @@ class VoiceEngine(
     @Volatile
     private var pendingCurveShiftSourceNs: Long = -1L
 
+    /**
+     * 回放结束后暂时不让 [updateLatency] 改 [autoOffsetMs]。
+     *
+     * 首次回放会创建输出通道，回放结束后才首次测到输出延迟（例如从 0 到 30ms）。
+     * 如果立刻改偏移，刚恢复的曲线会跟着轻轻左移一下。保持回放前用的偏移，
+     * 到下一次 start()/stop() 重新开会话时再正常测量。
+     */
+    @Volatile
+    private var holdAutoOffsetAfterReplay: Boolean = false
+
     /** 回放时曲线应该冻结在哪个时刻；不在回放时返回 null。 */
     fun replayCurveEndNs(): Long? =
         if (_replaying.value) replayFrozenCurveEndNs else null
@@ -826,6 +836,7 @@ class VoiceEngine(
         history.clear()
         curveLiveShiftNs = 0L
         pendingCurveShiftSourceNs = -1L
+        holdAutoOffsetAfterReplay = false
         framesWritten.set(0)
         // 新会话从「不静音」开始；AI 朗读时会自己再置 true。
         monitorMuted = false
@@ -1150,6 +1161,7 @@ class VoiceEngine(
                 ring.clear()
                 resetReplayTimeline()
                 restoreAutoOffset()
+                holdAutoOffsetAfterReplay = true
                 syncMonitorThread()
                 Log.i(TAG, "REPLAY stop")
                 return ReplayAction.STOPPED
@@ -1176,6 +1188,7 @@ class VoiceEngine(
             ring.clear()
             resetReplayTimeline()
             restoreAutoOffset()
+            holdAutoOffsetAfterReplay = true
         }
     }
 
@@ -2001,7 +2014,9 @@ class VoiceEngine(
         // 真机实测这是 CPU 占用的大头（主线程 80%）。
         if (now - lastPublishNs >= PUBLISH_INTERVAL_NS) {
             lastPublishNs = now
-            _autoOffsetMs.value = (outputMs - analysisLatencyMs).coerceAtLeast(0f)
+            if (!holdAutoOffsetAfterReplay) {
+                _autoOffsetMs.value = (outputMs - analysisLatencyMs).coerceAtLeast(0f)
+            }
             _latency.value = LatencyInfo(
                 inputMs = inputMs.coerceAtLeast(0f),
                 outputMs = outputMs,

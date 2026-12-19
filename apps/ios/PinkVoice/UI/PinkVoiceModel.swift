@@ -233,8 +233,6 @@ final class PinkVoiceModel: ObservableObject {
     /// 游标在绘图区中的起点（0...1）。实际只录到 9.13 秒而窗口是 10 秒时，
     /// 冻结曲线只占右边 91.3%，游标必须从曲线起点开始。
     @Published private(set) var replayCursorStart: Double = 0
-    /// 游标在绘图区中的终点（0...1）。重复回放时旧曲线已经向左滚了一段。
-    @Published private(set) var replayCursorEnd: Double = 1
 
     /// 回放按钮是否可用（有没有录到声音）。
     @Published private(set) var canReplay: Bool = false
@@ -715,7 +713,6 @@ final class PinkVoiceModel: ObservableObject {
             curveTimeShift.set(0)
             curveTimeShiftNs = 0
             replayCursorStart = 0
-            replayCursorEnd = 1
             // **每次开始监听都清空录音环**。
             //
             // 不清的话它会跨会话累积：上次唱的还留在里面，
@@ -751,7 +748,6 @@ final class PinkVoiceModel: ObservableObject {
         curveTimeShift.set(0)
         curveTimeShiftNs = 0
         replayCursorStart = 0
-        replayCursorEnd = 1
         NSLog("[PVPerf] stop: monitor.stop begin")
         engine.monitor.stop()
         NSLog("[PVPerf] stop: monitor.stop done")
@@ -879,19 +875,29 @@ final class PinkVoiceModel: ObservableObject {
         let hasNewCurve = latestNs > replayCurveSourceLatestNs && freshVoiced
         let windowChanged = replayCurveWindowSeconds != windowSeconds
         let freshCurve = replayCurveSourceLatestNs == 0 || hasNewCurve || windowChanged
-        var cursorLagNs: Int64 = 0
         if freshCurve {
             replayCurvePoints = curvePoints
             replayCurveAnchorNs = AudioEngine.nowNs() - curveTimeShift.get()
             replayCurveSourceLatestNs = latestNs
             replayCurveWindowSeconds = windowSeconds
         } else {
-            // 复用缓存时**不移动曲线点**：让画面保持在它此刻已经滚到的位置。
-            // 游标只在旧快照实际占的区间里走，而不是又跳回右边界。
+            // 复用曲线快照时把它挪到当前的显示时刻；否则实时时间轴已经
+            // 往前走了，旧锚点会让下一次恢复实时时叠出一段错位。
             let displayNow = AudioEngine.nowNs() - curveTimeShift.get()
             let delta = displayNow - replayCurveAnchorNs
-            cursorLagNs = max(0, delta)
-            replayCurveAnchorNs = displayNow
+            if delta != 0 {
+                if !replayCurvePoints.isEmpty {
+                    replayCurvePoints = replayCurvePoints.map {
+                        CurvePoint(
+                            hz: $0.hz,
+                            clarity: $0.clarity,
+                            rms: $0.rms,
+                            timeNs: $0.timeNs + delta
+                        )
+                    }
+                }
+                replayCurveAnchorNs = displayNow
+            }
             replayCurveSourceLatestNs = latestNs
         }
 
@@ -969,13 +975,9 @@ final class PinkVoiceModel: ObservableObject {
             stopReplay()
             return false
         }
-        let window = Double(max(windowSeconds, 1))
-        let cursorLag = Double(cursorLagNs) / 1_000_000_000
-        let cursorEnd = min(1, max(0, 1 - cursorLag / window))
-        replayCursorEnd = cursorEnd
         replayCursorStart = max(
             0,
-            cursorEnd - engine.replay.snapshotDuration / window
+            1 - engine.replay.snapshotDuration / Double(max(windowSeconds, 1))
         )
         // 采集已挂起，没有 tap 驱动 → 用播放器自己的定时泵喂数据。
         engine.replay.beginAutoPump()
@@ -993,7 +995,6 @@ final class PinkVoiceModel: ObservableObject {
         replayFreezeNs = nil
         replayProgress = 0
         replayCursorStart = 0
-        replayCursorEnd = 1
         guard isReplaying else { return }
         engine.replay.stop()
         isReplaying = false
