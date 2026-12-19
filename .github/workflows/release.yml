@@ -166,6 +166,18 @@ jobs:
           fi
 
           echo "==> 创建 Release $TAG"
+          # 预发布版本（v1.0.0-beta1）标成 prerelease ——
+          # 否则它会占掉 Releases 页面上的 "Latest"，
+          # 而用户点进去发现是个 beta。
+          #
+          # 空数组在 bash 3.2 的 `set -u` 下展开会报 unbound variable，
+          # 所以用 `${arr[@]+"${arr[@]}"}` 这个写法：空的时候什么都不展开。
+          PRERELEASE_ARGS=()
+          if printf '%s' "$VERSION" | grep -qE '[-+][0-9A-Za-z.-]+$'; then
+            echo "预发布版本，标记为 prerelease"
+            PRERELEASE_ARGS+=(--prerelease)
+          fi
+
           # 发布说明优先用仓库里的 `docs/releases/<标签>.md`。
           #
           # 自动生成的说明只有一行「Full Changelog」链接 ——
@@ -177,13 +189,15 @@ jobs:
             gh release create "$TAG" "$OFFLINE_APK" "$AI_APK" \
               --repo "$REPO" \
               --title "PinkVoice $VERSION" \
-              --notes-file "$NOTES_FILE"
+              --notes-file "$NOTES_FILE" \
+              ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
           else
             echo "仓库里没有 $NOTES_FILE，改用自动生成的说明"
             gh release create "$TAG" "$OFFLINE_APK" "$AI_APK" \
               --repo "$REPO" \
               --title "PinkVoice $VERSION" \
-              --generate-notes
+              --generate-notes \
+              ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
           fi
 
           # 自检：确认发布出来的东西是"别人能看见且能下载"的状态。
