@@ -217,6 +217,40 @@ final class ReplayPlayer {
         return isPlaying
     }
 
+    /// 回放进度（0...1），按播放器**已经渲染**的帧数计算。
+    ///
+    /// 不用 `fedFrames`：它是“已经排给播放器”的位置，会比耳朵听到的
+    /// 早一段队列延迟。`AVAudioPlayerNode.playerTime(forNodeTime:)`
+    /// 给的是音频线程当前播放到的帧，跟着实际播放走。
+    var playbackProgress: Double {
+        lock.lock()
+        let playing = isPlaying
+        let total = snapshotFrames
+        lock.unlock()
+        guard playing, total > 0 else { return 0 }
+
+        guard let renderTime = player.lastRenderTime,
+              renderTime.isSampleTimeValid,
+              let playerTime = player.playerTime(forNodeTime: renderTime),
+              playerTime.sampleRate > 0 else {
+            // 引擎还没跑起来时播放器时间不可用——游标先停在起点。
+            return 0
+        }
+
+        let playedFrames = Double(playerTime.sampleTime)
+            * AudioSession.sampleRate / playerTime.sampleRate
+        return min(1, max(0, playedFrames / Double(total)))
+    }
+
+    /// 这次快照实际包含的音频时长（秒）。
+    /// 游标要从“实际录音在窗口里的起点”开始画，而不是整条轴的最左边。
+    var snapshotDuration: Double {
+        lock.lock()
+        let frames = snapshotFrames
+        lock.unlock()
+        return Double(frames) / AudioSession.sampleRate
+    }
+
     /// 播放器被停过几次（**测试用**）。
     ///
     /// 存在的理由：死锁那个 bug 的根是「在音频线程上停了播放器」，
@@ -313,13 +347,19 @@ final class ReplayPlayer {
     ///
     /// - Returns: 成功返回 true；没录到声音返回 false。
     @discardableResult
-    func start(seconds: Int) -> Bool {
+    func start(seconds: Int, reuseSnapshot: Bool = false) -> Bool {
         lock.lock()
         guard !isPlaying else {
             lock.unlock()
             return false
         }
-        let size = bridge.beginReplay(seconds: Int32(seconds))
+        var size: Int32 = 0
+        if reuseSnapshot {
+            size = bridge.beginLastSnapshot()
+        }
+        if size <= 0 {
+            size = bridge.beginReplay(seconds: Int32(seconds))
+        }
         guard size > 0 else {
             lock.unlock()
             return false

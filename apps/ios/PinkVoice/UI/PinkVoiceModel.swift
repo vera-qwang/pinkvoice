@@ -198,6 +198,42 @@ final class PinkVoiceModel: ObservableObject {
     /// 正在回放。
     @Published private(set) var isReplaying: Bool = false
 
+    /// 回放时把曲线横轴冻结住的参考时刻（nil = 正常实时滚动）。
+    ///
+    /// 回放不再把播放样本喂给分析器，所以曲线不能继续按墙钟滚动——
+    /// 否则旧曲线很快滚出窗口，屏幕上就什么都没了。
+    private(set) var replayFreezeNs: Int64?
+
+    /// 上一次回放用的曲线快照。
+    ///
+    /// 回放结束后实时分析会继续（而且重建引擎时历史会被清掉），
+    /// 不能只保留录音环里的音频——否则再点回放就只有声音、没有曲线。
+    /// 重复回放时复用这份快照，等实时监听出现新的有声曲线再替换。
+    private(set) var replayCurvePoints: [CurvePoint] = []
+
+    /// 上一次回放曲线快照对应的横轴右端时刻。
+    private var replayCurveAnchorNs: Int64 = 0
+
+    /// 抓取曲线快照时，实时分析历史走到了哪里。
+    private var replayCurveSourceLatestNs: Int64 = 0
+
+    /// 抓取快照时的窗口长度；窗口设置变了就不能复用旧快照。
+    private var replayCurveWindowSeconds: Int = 0
+
+    /// 回放期间暂停显示时间轴后累计的平移量（纳秒）。
+    ///
+    /// 回放结束后实时分析恢复，但墙钟已经过去了回放时长；新样本和
+    /// 曲线横轴都减去这个值，画面才能从冻结处接着走、而不是整体左跳。
+    @Published private(set) var curveTimeShiftNs: Int64 = 0
+    nonisolated let curveTimeShift = CurveTimeShift()
+
+    /// 回放播放进度（0...1）。由 30 Hz 的界面刷新从播放器取实际播放位置。
+    @Published private(set) var replayProgress: Double = 0
+
+    /// 游标在绘图区中的起点（0...1）。实际只录到 9.13 秒而窗口是 10 秒时，
+    /// 冻结曲线只占右边 91.3%，游标必须从曲线起点开始。
+    @Published private(set) var replayCursorStart: Double = 0
+
     /// 回放按钮是否可用（有没有录到声音）。
     @Published private(set) var canReplay: Bool = false
 
@@ -670,6 +706,13 @@ final class PinkVoiceModel: ObservableObject {
         do {
             try AudioSession.configure(allowBluetooth: true)
             analyzer.reset()
+            replayCurvePoints = []
+            replayCurveAnchorNs = 0
+            replayCurveSourceLatestNs = 0
+            replayCurveWindowSeconds = 0
+            curveTimeShift.set(0)
+            curveTimeShiftNs = 0
+            replayCursorStart = 0
             // **每次开始监听都清空录音环**。
             //
             // 不清的话它会跨会话累积：上次唱的还留在里面，
@@ -696,6 +739,15 @@ final class PinkVoiceModel: ObservableObject {
         guard state.isRunning else { return }
         // 回放也要停 —— `engine.stop()` 里会做，这里显式写一遍意图。
         isReplaying = false
+        replayFreezeNs = nil
+        replayProgress = 0
+        replayCurvePoints = []
+        replayCurveAnchorNs = 0
+        replayCurveSourceLatestNs = 0
+        replayCurveWindowSeconds = 0
+        curveTimeShift.set(0)
+        curveTimeShiftNs = 0
+        replayCursorStart = 0
         NSLog("[PVPerf] stop: monitor.stop begin")
         engine.monitor.stop()
         NSLog("[PVPerf] stop: monitor.stop done")
@@ -814,7 +866,45 @@ final class PinkVoiceModel: ObservableObject {
         // 提前置位顺带修掉另一个毛病：失败回滚路径上的 `stopReplay()`
         // 原本会因为 `isReplaying` 还是 false 而**直接返回**，
         // 什么都不会清理。
+        // 回放结束后实时分析会继续，之前那 10 秒的曲线会滚走甚至被清掉。
+        // 没有新的有声曲线时，重复回放要复用上次冻结的这份快照。
+        let latestNs = analyzer.latestTimeNs()
+        let freshVoiced = curvePoints.filter {
+            $0.hz > 0 && $0.clarity >= voicedClarity && $0.rms >= voicedMinRms
+        }.count >= 2
+        let hasNewCurve = latestNs > replayCurveSourceLatestNs && freshVoiced
+        let windowChanged = replayCurveWindowSeconds != windowSeconds
+        let freshCurve = replayCurveSourceLatestNs == 0 || hasNewCurve || windowChanged
+        if freshCurve {
+            replayCurvePoints = curvePoints
+            replayCurveAnchorNs = AudioEngine.nowNs() - curveTimeShift.get()
+            replayCurveSourceLatestNs = latestNs
+            replayCurveWindowSeconds = windowSeconds
+        } else {
+            // 复用曲线快照时把它挪到当前的显示时刻；否则实时时间轴已经
+            // 往前走了，旧锚点会让下一次恢复实时时叠出一段错位。
+            let displayNow = AudioEngine.nowNs() - curveTimeShift.get()
+            let delta = displayNow - replayCurveAnchorNs
+            if delta != 0 {
+                if !replayCurvePoints.isEmpty {
+                    replayCurvePoints = replayCurvePoints.map {
+                        CurvePoint(
+                            hz: $0.hz,
+                            clarity: $0.clarity,
+                            rms: $0.rms,
+                            timeNs: $0.timeNs + delta
+                        )
+                    }
+                }
+                replayCurveAnchorNs = displayNow
+            }
+            replayCurveSourceLatestNs = latestNs
+        }
+
         isReplaying = true
+        // 从此刻起曲线冻结：回放的是原录音，不是重新分析出来的新曲线。
+        replayFreezeNs = replayCurveAnchorNs
+        replayProgress = 0
 
         // 待执行的采集重启也要取消 —— 它是「路由变了要重启采集」的防抖任务，
         // 在回放期间执行就等于把麦克风又请回来了。
@@ -877,11 +967,18 @@ final class PinkVoiceModel: ObservableObject {
               AudioSession.describeRoute())
         #endif
 
-        guard engine.replay.start(seconds: windowSeconds) else {
+        guard engine.replay.start(
+            seconds: windowSeconds,
+            reuseSnapshot: !freshCurve
+        ) else {
             NSLog("[PVPerf] replay: no data, rolling back")
             stopReplay()
             return false
         }
+        replayCursorStart = max(
+            0,
+            1 - engine.replay.snapshotDuration / Double(max(windowSeconds, 1))
+        )
         // 采集已挂起，没有 tap 驱动 → 用播放器自己的定时泵喂数据。
         engine.replay.beginAutoPump()
         return true
@@ -889,6 +986,15 @@ final class PinkVoiceModel: ObservableObject {
 
     /// 停止回放（并把采集切回录音通道）。
     func stopReplay() {
+        // 回放结束：把这段墙钟时间从显示时间轴里扣掉，曲线从冻结处续上。
+        if isReplaying, replayCurveAnchorNs > 0 {
+            let newShift = AudioEngine.nowNs() - replayCurveAnchorNs
+            curveTimeShift.set(newShift)
+            curveTimeShiftNs = newShift
+        }
+        replayFreezeNs = nil
+        replayProgress = 0
+        replayCursorStart = 0
         guard isReplaying else { return }
         engine.replay.stop()
         isReplaying = false
@@ -896,14 +1002,14 @@ final class PinkVoiceModel: ObservableObject {
         // 媒体通道进来的：会话是 `.playback`，要切回录音通道并重建采集；
         // 蓝牙路径只挂起了 tap，重装即可。
         if AudioSession.isPlaybackMode {
-            restartCapture(reconfigureSession: true)
+            restartCapture(reconfigureSession: true, preserveHistory: true)
         } else {
             do {
                 try engine.resumeCapture()
                 applyMonitoring()
             } catch {
                 NSLog("[PVPerf] replay stop: resume capture failed: %@", "\(error)")
-                restartCapture(reconfigureSession: true)
+                restartCapture(reconfigureSession: true, preserveHistory: true)
             }
         }
     }
@@ -932,7 +1038,10 @@ final class PinkVoiceModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
     }
 
-    private func restartCapture(reconfigureSession: Bool = false) {
+    private func restartCapture(
+        reconfigureSession: Bool = false,
+        preserveHistory: Bool = false
+    ) {
         // 回放期间**不重启采集** ——
         //
         // 采集一回来，input tap 就又开始回调，而 tap 那边还有一条
@@ -947,7 +1056,8 @@ final class PinkVoiceModel: ObservableObject {
         }
         guard state.isRunning, !isRestartingCapture else { return }
         isRestartingCapture = true
-        NSLog("[PVPerf] restart capture (reconfigure=%@)", reconfigureSession ? "Y" : "N")
+        NSLog("[PVPerf] restart capture (reconfigure=%@ preserveHistory=%@)",
+              reconfigureSession ? "Y" : "N", preserveHistory ? "Y" : "N")
 
         // ## 为什么整段搬到后台队列
         //
@@ -978,7 +1088,13 @@ final class PinkVoiceModel: ObservableObject {
                 try? AudioSession.configure(allowBluetooth: true)
             }
             engine.rebuildEngine()
-            analyzer.reset()
+            if preserveHistory {
+                // 回放结束后继续显示刚冻结的那段曲线，只清掉流式滤波/检测器
+                // 里的半帧；全部清空会把屏幕上刚恢复的曲线一起抹掉。
+                analyzer.resetStreaming()
+            } else {
+                analyzer.reset()
+            }
 
             // **带重试**：刚切完会话时输入设备还没就绪
             //（`inputNumberOfChannels == 0`），立刻装 tap 会报
@@ -1109,6 +1225,8 @@ final class PinkVoiceModel: ObservableObject {
             ? 0
             : Int64(analyzer.analysisDelayInputSamples) * 1_000_000_000
                 / Int64(AudioSession.sampleRate)
+        // 回放结束后的实时帧：用暂停过的显示时间轴，避免曲线横轴整段左跳。
+        let displayShiftNs: Int64 = isReplay ? 0 : curveTimeShift.get()
 
         #if DEBUG
         let t0 = DispatchTime.now().uptimeNanoseconds
@@ -1116,7 +1234,7 @@ final class PinkVoiceModel: ObservableObject {
         analyzer.submit(
             samples: kotlinArray,
             count: Int32(feedCount),
-            timeNs: timeNs - delayNs
+            timeNs: timeNs - delayNs - displayShiftNs
         )
         #if DEBUG
         // —— 诊断：音频线程上的分析耗时 ——
@@ -1198,6 +1316,7 @@ final class PinkVoiceModel: ObservableObject {
         // 所以只跳过读数发布（见 `isSettingsSheetPresented` 的说明）。
         if isSettingsSheetPresented {
             reconcileReplayState()
+            if isReplaying { replayProgress = engine.replay.playbackProgress }
             return
         }
         #if DEBUG
@@ -1250,6 +1369,9 @@ final class PinkVoiceModel: ObservableObject {
 
         // 回放状态要**跟着引擎走** —— 详见 `reconcileReplayState()`。
         reconcileReplayState()
+        if isReplaying {
+            replayProgress = engine.replay.playbackProgress
+        }
 
         // 偏差指针：夹到 ±50（量程之外没有意义）。
         displayCents = max(-50, min(50, currentCents))

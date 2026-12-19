@@ -53,3 +53,24 @@ final class AudioThreadDiag: @unchecked Sendable {
     /// 累计次数。
     var count = 0
 }
+
+/// 回放期间暂停显示时间轴累计的平移量（纳秒）。
+///
+/// 采集回调在音频线程、回放结束在主线程序列化；用锁包一层，
+/// 让音频线程提交分析时间戳时能读到同一个值。
+final class CurveTimeShift: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ns: Int64 = 0
+
+    func get() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return ns
+    }
+
+    func set(_ value: Int64) {
+        lock.lock()
+        ns = max(0, value)
+        lock.unlock()
+    }
+}

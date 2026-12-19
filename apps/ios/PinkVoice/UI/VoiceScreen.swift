@@ -343,7 +343,9 @@ struct VoiceScreen: View {
     private func curveCard(_ palette: VoicePalette) -> some View {
         VStack(spacing: 0) {
             PitchCurveView(
-                pointsProvider: { model.curvePoints },
+                pointsProvider: {
+                    model.isReplaying ? model.replayCurvePoints : model.curvePoints
+                },
                 isRunning: model.state.isRunning,
                 windowSeconds: model.windowSecondsDouble,
                 range: model.frequencyRange,
@@ -351,7 +353,11 @@ struct VoiceScreen: View {
                 bandBoundaryHz: model.bandBoundaryHz,
                 voicedMinRms: model.voicedMinRms,
                 voicedClarity: model.voicedClarity,
-                palette: palette
+                palette: palette,
+                frozenNowNs: model.replayFreezeNs,
+                replayProgress: model.isReplaying ? model.replayProgress : nil,
+                replayCursorStart: model.replayCursorStart,
+                nowShiftNs: model.curveTimeShiftNs
             )
             // 底部 8 pt 的标签留位在 PitchCurveView 的 plotRect 里
             // （axisBottomHeight），这里不再额外加下边距。

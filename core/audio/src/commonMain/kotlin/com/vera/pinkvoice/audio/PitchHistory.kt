@@ -43,6 +43,23 @@ class PitchHistory(
     }
 
     /**
+     * 按原值追加（不再过 [PitchTracker]）。
+     *
+     * 回放曲线的快照拷贝 / 时间戳平移专用：这些帧已经跟踪平滑过，
+     * 再喂一次跟踪器会把跳变/起音等片段二次过滤，曲线会缺一块。
+     */
+    fun addRaw(timeNs: Long, frequency: Float, cl: Float, level: Float) =
+        lock.withLock<Unit> {
+            times[head] = timeNs
+            hz[head] = frequency
+            clarity[head] = cl
+            rms[head] = level
+            head = if (head + 1 == capacity) 0 else head + 1
+            if (size < capacity) size++
+            if (timeNs > latestTimeNs) latestTimeNs = timeNs
+        }
+
+    /**
      * 最新一条记录的物理下标。
      *
      * ## 为什么是 O(1)

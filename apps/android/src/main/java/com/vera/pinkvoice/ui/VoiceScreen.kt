@@ -151,6 +151,7 @@ fun MonitorContent(
 
     val status by engine.status.collectAsState()
     val running = status is EngineStatus.Running
+    val replaying by engine.replaying.collectAsState()
 
     // 曲线和窗口统计看的是同一段 —— 跟着「回放窗口」设置走。
     val windowMs = windowSeconds * 1000L
@@ -430,7 +431,7 @@ fun MonitorContent(
                         .fillMaxWidth(),
                 ) {
                     PitchCurve(
-                        history = engine.history,
+                        history = if (replaying) engine.replayCurveHistory else engine.history,
                         offsetMs = engine.autoOffsetMs.collectAsState().value.toLong(),
                         windowMs = windowMs,
                         modifier = Modifier
@@ -442,6 +443,8 @@ fun MonitorContent(
                         active = running,
                         avgHz = readout.avgHz,
                         range = range,
+                        replayFreezeEndNs = if (replaying) engine.replayCurveEndNs() else null,
+                        replayProgressProvider = { engine.replayCursorFraction() },
                     )
                 }
 

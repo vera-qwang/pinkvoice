@@ -125,21 +125,37 @@ struct PitchCurveView: View {
     /// 主色板。
     let palette: VoicePalette
 
+    /// 回放时冻结横轴的时刻；nil = 正常实时滚动。
+    var frozenNowNs: Int64? = nil
+
+    /// 回放进度（0...1）；nil = 不在回放，不画游标。
+    var replayProgress: Double? = nil
+
+    /// 游标在绘图区里的起点（0...1）。实际录音短于设置窗口时，曲线只占右侧。
+    var replayCursorStart: Double = 0
+
+    /// 回放结束时累计的显示时间轴平移量（纳秒）；实时画面用 `now - shift`。
+    var nowShiftNs: Int64 = 0
+
     var body: some View {
-        if isRunning {
+        if let frozenNowNs {
+            // 回放：横轴冻在开始回放的那一刻，不再按墙钟往左滚。
+            // 进度变化由 `replayProgress` 驱动重绘，画一条竖直的播放游标。
+            layers(nowNs: frozenNowNs, frameDate: nil)
+        } else if isRunning {
             // 对齐 vsync 的重绘（Android 版是 `withFrameNanos`）。
             //
             // 限速 30 fps：iPhone 15 Pro Max 是 120 Hz 屏，
             // 不限速就是每秒 120 次重画 —— 曲线用不着那么快，
             // 而且每次都要重排 600 多个点的路径。
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                layers(nowNs: AudioEngine.nowNs(), frameDate: context.date)
+                layers(nowNs: AudioEngine.nowNs() - nowShiftNs, frameDate: context.date)
             }
         } else {
             // 停止监听：不重绘，留最后一帧。
             //
             // 空转的心跳在真机上很贵（Android 那边实测过：能吃掉 90% CPU）。
-            layers(nowNs: AudioEngine.nowNs(), frameDate: nil)
+            layers(nowNs: AudioEngine.nowNs() - nowShiftNs, frameDate: nil)
         }
     }
 
@@ -194,7 +210,12 @@ struct PitchCurveView: View {
             Canvas { context, size in
                 let plot = plotRect(in: size)
                 drawCurve(context: context, plot: plot, nowNs: nowNs)
-                drawCurrentMarker(context: context, plot: plot)
+                // 回放时当前读数不是“此刻听到”的音高，隐藏实时指示，改画播放游标。
+                if let replayProgress {
+                    drawReplayCursor(context: context, plot: plot, progress: replayProgress)
+                } else {
+                    drawCurrentMarker(context: context, plot: plot)
+                }
             }
         }
     }
@@ -396,6 +417,26 @@ struct PitchCurveView: View {
 
         let dot = CGRect(x: plot.right - 7, y: markerY - 3.5, width: 7, height: 7)
         context.fill(Path(ellipseIn: dot), with: .color(palette.primaryInk))
+    }
+
+    /// 回放游标：在冻结的曲线窗口上画一根竖线，表示回放播到哪儿了。
+    private func drawReplayCursor(
+        context: GraphicsContext,
+        plot: Plot,
+        progress: Double
+    ) {
+        let start = min(max(replayCursorStart, 0), 1)
+        let p = min(max(progress, 0), 1)
+        let t = start + (1 - start) * p
+        let cursorX = plot.left + plot.width * CGFloat(t)
+        var path = Path()
+        path.move(to: CGPoint(x: cursorX, y: plot.top))
+        path.addLine(to: CGPoint(x: cursorX, y: plot.top + plot.height))
+        context.stroke(
+            path,
+            with: .color(palette.primaryText.opacity(0.8)),
+            style: StrokeStyle(lineWidth: 1.5)
+        )
     }
 }
 

@@ -68,6 +68,18 @@ fun PitchCurve(
      * null 表示窗口内没有检测到音高，不画。
      */
     avgHz: Float? = null,
+    /**
+     * 回放时冻结曲线的时间轴终点；null = 实时滚动。
+     *
+     * 回放不再把播放的样本喂给分析器，所以横轴必须停住，
+     * 只让下方画出的播放游标向前走。
+     */
+    replayFreezeEndNs: Long? = null,
+    /**
+     * 回放进度（0...1）。由调用方在每次重绘时读取；null = 不在回放。
+     * 用 lambda 而不是 Compose state：游标跟着 `tick` 重绘，不带动整屏重组。
+     */
+    replayProgressProvider: (() -> Float?)? = null,
 ) {
     // 重绘心跳（数据本身由引擎线程写入，不走 Compose 状态）
     //
@@ -223,7 +235,9 @@ fun PitchCurve(
             val plotRight = (w - RIGHT_AXIS_DP.toPx()).coerceAtLeast(plotLeft + 1f)
             val plotWidth = plotRight - plotLeft
 
-            val endNs = history.latestTimeNs - offsetMs * 1_000_000L
+            val replayProgress = replayProgressProvider?.invoke()
+            val endNs = replayFreezeEndNs
+                ?: (history.latestTimeNs - offsetMs * 1_000_000L)
             val startNs = endNs - windowMs * 1_000_000L
 
             val n = history.copyRange(startNs, endNs, outT, outHz, outClarity, outRms)
@@ -287,26 +301,37 @@ fun PitchCurve(
                 )
             }
 
-            // 右侧当前音高指示（取"此刻听到"的那一点）
-            //
-            // 用**实线** + 圆点，和平均音高的虚线区分开——
-            // 两条都是虚线的时候很容易看混，图例只解释了一条。
-            // 颜色跟着当前音高所在的音域走。
-            val heard = history.sampleAt(endNs)
-            if (heard != null && heard.hz > 0f && heard.clarity >= 0.3f) {
-                val y = yFor(heard.hz, plotH, fMin, fMax)
-                val ink = bandColorOf(heard.hz, palette)
+            if (replayProgress != null) {
+                // 回放游标：在冻结的曲线上画一根竖线，按已播放进度从左往右走。
+                val cursorX = plotLeft + plotWidth * replayProgress.coerceIn(0f, 1f)
                 drawLine(
-                    color = ink,
-                    start = Offset(plotLeft, y),
-                    end = Offset(plotRight, y),
-                    strokeWidth = 1.4.dp.toPx(),
+                    color = palette.grid.copy(alpha = 0.8f),
+                    start = Offset(cursorX, 0f),
+                    end = Offset(cursorX, plotH),
+                    strokeWidth = 1.5.dp.toPx(),
                 )
-                drawCircle(
-                    ink,
-                    radius = 5.dp.toPx(),
-                    center = Offset(plotRight - 6.dp.toPx(), y),
-                )
+            } else {
+                // 右侧当前音高指示（取"此刻听到"的那一点）
+                //
+                // 用**实线** + 圆点，和平均音高的虚线区分开——
+                // 两条都是虚线的时候很容易看混，图例只解释了一条。
+                // 颜色跟着当前音高所在的音域走。
+                val heard = history.sampleAt(endNs)
+                if (heard != null && heard.hz > 0f && heard.clarity >= 0.3f) {
+                    val y = yFor(heard.hz, plotH, fMin, fMax)
+                    val ink = bandColorOf(heard.hz, palette)
+                    drawLine(
+                        color = ink,
+                        start = Offset(plotLeft, y),
+                        end = Offset(plotRight, y),
+                        strokeWidth = 1.4.dp.toPx(),
+                    )
+                    drawCircle(
+                        ink,
+                        radius = 5.dp.toPx(),
+                        center = Offset(plotRight - 6.dp.toPx(), y),
+                    )
+                }
             }
         }
     }

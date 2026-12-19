@@ -44,6 +44,14 @@ class ReplayBridge(
     private val buffer = ReplayBuffer(capacityBytes)
 
     /**
+     * 上一次 [beginReplay] 取出的音频快照。
+     *
+     * 重复回放时直接复用这一份，而不是再从录音环取“最新 N 秒”——
+     * 否则两次回放之间新录进录音环的静音会把声音和曲线错开。
+     */
+    private var lastSnapshot: ByteArray? = null
+
+    /**
      * 回放是否正在播放。
      *
      * Swift 侧据此决定「分析喂哪一路信号」。
@@ -105,8 +113,22 @@ class ReplayBridge(
 
         val start = buffer.begin(snapshot)
         if (start < 0) return 0
+        lastSnapshot = snapshot
         isPlaying = true
         return got
+    }
+
+    /**
+     * 重播上一次的同一份快照（不重新从录音环取）。
+     *
+     * @return 快照的字节数；0 = 还没有可取过的快照。
+     */
+    fun beginLastSnapshot(): Int {
+        val snapshot = lastSnapshot ?: return 0
+        val start = buffer.begin(snapshot)
+        if (start < 0) return 0
+        isPlaying = true
+        return snapshot.size
     }
 
     /**
@@ -241,6 +263,12 @@ class ReplayBridge(
      * `do` 前缀改名成 `doCopyRecordingTo`，Swift 侧按原名找不到。
      */
     fun transferRecordingTo(target: ReplayBridge) {
+        // 回放模式切换会重建整个 AudioEngine / ReplayPlayer，但上一次的
+        // 回放快照要留着供重复回放复用（曲线快照在 Swift 模型里也保留着）。
+        target.lastSnapshot = lastSnapshot
+        target.snapshotPeak = snapshotPeak
+        target.snapshotRms = snapshotRms
+
         val available = recorder.availableBytes()
         if (available <= 2) return
         val snapshot = ByteArray(available)
@@ -251,6 +279,9 @@ class ReplayBridge(
     /** 清空录音缓冲。 */
     fun clear() {
         recorder.clear()
+        lastSnapshot = null
+        snapshotPeak = 0f
+        snapshotRms = 0f
     }
 
     /**

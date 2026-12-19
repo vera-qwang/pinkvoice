@@ -290,14 +290,24 @@ class PitchPipeline(
         return m
     }
 
-    /** 重新开始（停止监听时调用，避免上一段的残留状态影响下一段）。 */
-    fun reset() {
+    /**
+     * 只重置流式滤波 / 检测器，**保留 history**。
+     *
+     * 回放结束恢复实时采集时用：重建音频引擎后不能让旧滤波器的半帧
+     * 混进新声音，但屏幕上的回放曲线还要继续显示、不能清掉。
+     */
+    fun resetStreaming() {
         humNotch.reset()
         decimator.reset()
         detector.reset()
-        history.clear()
         lastHz = 0f
         lastClarity = 0f
         lastRms = 0f
+    }
+
+    /** 重新开始（停止监听时调用，避免上一段的残留状态影响下一段）。 */
+    fun reset() {
+        resetStreaming()
+        history.clear()
     }
 }

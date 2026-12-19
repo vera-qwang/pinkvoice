@@ -247,8 +247,91 @@ class VoiceEngine(
     /** 当前是否正在回放。 */
     val replaying: StateFlow<Boolean> = _replaying.asStateFlow()
 
+    /**
+     * 回放时冻结曲线的时间轴终点（纳秒）。
+     *
+     * 回放不再把播放的音频喂给分析器；曲线保留按下回放前算出的历史，
+     * 这个值就是那一刻曲线显示的右边界（已经扣掉当时的 autoOffsetMs）。
+     */
+    @Volatile
+    private var replayFrozenCurveEndNs: Long = 0L
+
+    /** 回放快照的总帧数（用于算游标进度）。 */
+    @Volatile
+    private var replayTotalFrames: Long = 0L
+
+    /** 这轮回放快照对应的窗口长度（秒）；游标要按实际录音所占比例画。 */
+    @Volatile
+    private var replaySnapshotWindowSeconds: Int = 0
+
+    /** 已播放帧数 / 总帧数（0...1）；按 AudioTrack 已呈现位置算。 */
+    @Volatile
+    private var replayProgressValue: Float = 0f
+
+    /**
+     * 回放期间暂停显示时间轴后累计的平移量（纳秒）。
+     *
+     * 回放结束后实时分析恢复，但实际墙钟已经过去了回放的时长；
+     * 直接用它打时间戳，曲线会瞬间跳到新的窗口。这里把新帧的时间戳
+     * 减去这个平移量，让画面从冻结处接着走。
+     */
+    @Volatile
+    private var curveLiveShiftNs: Long = 0L
+
+    /** 回放结束后，等第一条实时分析帧到了再算暂停时长；<0 = 不用算。 */
+    @Volatile
+    private var pendingCurveShiftSourceNs: Long = -1L
+
+    /** 回放时曲线应该冻结在哪个时刻；不在回放时返回 null。 */
+    fun replayCurveEndNs(): Long? =
+        if (_replaying.value) replayFrozenCurveEndNs else null
+
+    /** 当前回放进度（0...1）；不在回放时返回 null。 */
+    fun replayProgressFraction(): Float? =
+        if (_replaying.value) replayProgressValue else null
+
+    /**
+     * 游标在整个绘图区里的横向位置（0...1）。
+     *
+     * 配置窗口 10 秒但实际只录到 9.13 秒时，冻结曲线只占窗口右边
+     * 9.13/10；游标必须从这条曲线的起点开始，而不是整条轴的最左边。
+     */
+    fun replayCursorFraction(): Float? {
+        if (!_replaying.value) return null
+        val total = replayTotalFrames
+        if (total <= 0L) return null
+        val duration = total.toDouble() / activeRate.coerceAtLeast(1).toDouble()
+        val window = replaySnapshotWindowSeconds.coerceAtLeast(1).toDouble()
+        val start = (1.0 - duration / window).coerceIn(0.0, 1.0)
+        val progress = replayProgressValue.coerceIn(0f, 1f).toDouble()
+        return (start + (1.0 - start) * progress).toFloat()
+    }
+
     /** 供 UI 绘制的音高历史（引擎线程写，UI 线程读）。 */
     val history = PitchHistory(capacity = 4096)
+
+    /**
+     * 上一轮回放用的曲线快照。
+     *
+     * 回放结束后会恢复实时分析，`history` 的时间窗会继续向前走；只留下
+     * 录音环里的音频是不够的——再次回放就会只有声音、没有曲线。
+     */
+    val replayCurveHistory = PitchHistory(capacity = 4096)
+
+    /** 抓取曲线快照时，实时 history 的最新时间戳。 */
+    private var replayCurveSourceLatestNs: Long = 0L
+
+    /** 快照对应的窗口长度（秒）；窗口设置变了要重新抓一份。 */
+    private var replayCurveWindowSeconds: Int = 0
+
+    /**
+     * 上一次回放用的音频快照。
+     *
+     * 重复回放（实时里没有新的有声曲线）时和 [replayCurveHistory]
+     * 一起复用：如果只复用了曲线、音频却从录音环重新取最新窗口，
+     * 中间新录进来的静音会让声音和曲线错位。
+     */
+    private var replayCachedAudio: ByteArray? = null
 
     /**
      * 频谱图历史。
@@ -721,12 +804,19 @@ class VoiceEngine(
         player = track
         liveMonitorOn = track != null
         ring.clear()
+        replayCurveHistory.clear()
+        replayCurveSourceLatestNs = 0L
+        replayCurveWindowSeconds = 0
+        replayFrozenCurveEndNs = 0L
+        replayCachedAudio = null
         noiseGate?.reset()
         monitorGate?.reset()
         voiceEnhancer?.reset()
         monitorEnhancer?.reset()
         pipeline!!.reset()
         history.clear()
+        curveLiveShiftNs = 0L
+        pendingCurveShiftSourceNs = -1L
         framesWritten.set(0)
         // 新会话从「不静音」开始；AI 朗读时会自己再置 true。
         monitorMuted = false
@@ -825,9 +915,21 @@ class VoiceEngine(
         val ticket = replayPreparation.begin()
         if (ticket == 0L) return false
 
+        // 回放不重新分析音频：冻结上一次的曲线快照；
+        // 只有实时监听里唱出了新的有声曲线才替换。
+        val freshSnapshot = captureReplayCurveSnapshotIfNeeded()
+        replayProgressValue = 0f
         _replaying.value = true
         // 上一次的失败提示清掉（不然会一直挂着）。
         _replayError.value = null
+        val cachedAudio = replayCachedAudio
+        if (!freshSnapshot && cachedAudio != null) {
+            replayPreparer.prepare(
+                work = { cachedAudio },
+                onDone = { result -> onReplaySnapshotReady(ticket, result) },
+            )
+            return true
+        }
         replayPreparer.prepare(
             work = {
                 val data = ByteArray(want)
@@ -837,6 +939,64 @@ class VoiceEngine(
             onDone = { result -> onReplaySnapshotReady(ticket, result) },
         )
         return true
+    }
+
+    /**
+     * 决定这一轮回放显示的冻结曲线。
+     *
+     * 有新的有声帧（自上次快照以来）或者第一次回放 → 从实时 history 抓最新窗口；
+     * 否则沿用上一份快照。这样回放结束恢复实时监听后，重复点回放不会只剩声音。
+     */
+    private fun captureReplayCurveSnapshotIfNeeded(): Boolean {
+        val latest = history.latestTimeNs
+        val hasNewVoiced = latest > replayCurveSourceLatestNs &&
+            history.statsIn(replayCurveSourceLatestNs + 1L, latest).avgHz != null
+        val windowChanged = replayCurveWindowSeconds != replayWindowSeconds
+        if (replayCurveSourceLatestNs != 0L && !hasNewVoiced && !windowChanged) {
+            // 复用时把旧快照挪到当前显示时间，否则已经前进的实时时间轴
+            // 会和旧快照的锚点差一段时间；下一次恢复实时会叠出错位。
+            val currentDisplayEnd =
+                latest - (_autoOffsetMs.value * 1_000_000f).toLong()
+            val delta = currentDisplayEnd - replayFrozenCurveEndNs
+            if (delta != 0L) {
+                shiftReplayCurveHistory(delta)
+                replayFrozenCurveEndNs += delta
+            }
+            replayCurveSourceLatestNs = latest
+            return false
+        }
+
+        val endNs = latest - (_autoOffsetMs.value * 1_000_000f).toLong()
+        val startNs = endNs - replayWindowSeconds * 1_000_000_000L
+        val times = LongArray(4096)
+        val hz = FloatArray(4096)
+        val clarity = FloatArray(4096)
+        val rms = FloatArray(4096)
+        val n = history.copyRange(startNs, endNs, times, hz, clarity, rms)
+        replayCurveHistory.clear()
+        for (i in 0 until n) {
+            replayCurveHistory.addRaw(times[i], hz[i], clarity[i], rms[i])
+        }
+        replayCurveSourceLatestNs = latest
+        replayCurveWindowSeconds = replayWindowSeconds
+        replayFrozenCurveEndNs = endNs
+        return true
+    }
+
+    /** 平移已缓存的曲线快照的时间戳（复用时跟到当前时间轴）。 */
+    private fun shiftReplayCurveHistory(deltaNs: Long) {
+        if (deltaNs == 0L || replayCurveHistory.latestTimeNs == 0L) return
+        val times = LongArray(4096)
+        val hz = FloatArray(4096)
+        val clarity = FloatArray(4096)
+        val rms = FloatArray(4096)
+        val n = replayCurveHistory.copyRange(
+            Long.MIN_VALUE, Long.MAX_VALUE, times, hz, clarity, rms,
+        )
+        replayCurveHistory.clear()
+        for (i in 0 until n) {
+            replayCurveHistory.addRaw(times[i] + deltaNs, hz[i], clarity[i], rms[i])
+        }
     }
 
     /**
@@ -853,6 +1013,7 @@ class VoiceEngine(
                     _replaying.value = false
                     return
                 }
+                replayCachedAudio = result.snapshot
                 beginReplay(result.snapshot)
             }
 
@@ -942,6 +1103,9 @@ class VoiceEngine(
             resetReplayTimeline()
 
             replay.begin(data)
+            replayTotalFrames = (data.size / 2).toLong()
+            replaySnapshotWindowSeconds = replayWindowSeconds
+            replayProgressValue = 0f
             _replaying.value = true
             // 回放期间**立刻**把自动对齐偏移清零（不等下一次节流发布）——
             // F0 曲线和频谱图必须显示的是**同一个瞬间**。
@@ -982,6 +1146,7 @@ class VoiceEngine(
             if (replay.active) {
                 replay.finish()
                 _replaying.value = false
+                armCurveTimelineResume()
                 ring.clear()
                 resetReplayTimeline()
                 restoreAutoOffset()
@@ -1003,6 +1168,7 @@ class VoiceEngine(
         synchronized(replayLock) {
             replay.finish()
             _replaying.value = false
+            armCurveTimelineResume()
             // 回放结束 → 回到实时音频。
             // 把半帧丢掉：回放的尾音和实时的新音拼在一起是怪值。
             quality?.flushStreaming()
@@ -1017,6 +1183,16 @@ class VoiceEngine(
     private fun resetReplayTimeline() {
         replayTimeline.reset()
         replayOriginPosition.set(-1L)
+        replayTotalFrames = 0L
+        replaySnapshotWindowSeconds = 0
+        replayProgressValue = 0f
+    }
+
+    /** 回放结束：等采集线程继续跑时，把暂停的回放时长从显示时间轴里扣掉。 */
+    private fun armCurveTimelineResume() {
+        if (replayCurveSourceLatestNs > 0L) {
+            pendingCurveShiftSourceNs = replayCurveSourceLatestNs
+        }
     }
 
     /**
@@ -1410,11 +1586,11 @@ class VoiceEngine(
             }
             totalRead += n
 
-            // ---- 回放：分析的数据源换成**正在播放的音频** ----
+            // ---- 回放：只播录音，不喂分析器 ----
             //
-            // 频谱图和曲线要显示的是回放的内容，不是麦克风此刻收到的东西。
+            // 曲线保留按“回放”之前的分析历史并冻结，只画一个播放游标。
             // 麦克风照常读（不读的话 AudioRecord 的缓冲会溢出，
-            // 恢复监听时会读到一截过期数据），但这一块数据不用。
+            // 恢复监听时会读到一截过期数据），但这一块数据不分析。
             if (replay.active) {
                 // 时间戳锚点照常更新（延迟测量要用）
                 if (++sinceAnchor >= 8) {
@@ -1425,25 +1601,9 @@ class VoiceEngine(
                         tsNs = ts.nanoTime
                     }
                 }
-                // ---- 按**已呈现帧位置**消费 ----
-                //
-                // 播放线程把回放的音频整块灌进馈送（AudioTrack 缓冲有 200 ms，
-                // 一次就能灌 200 ms 进去）。要是照着「有多少吃多少」来，
-                // 分析就会一阵一阵地跑 —— 界面上的频谱图在跳，不是往前走。
-                //
-                // 所以这里只消费到「**已经播出去**」的位置为止。
-                //
-                // ## 为什么不能按墙钟
-                //
-                // 旧算法是 `target = elapsedNs * rate / 1e9` —— 墙钟走的是
-                // 「**写进 AudioTrack** 的进度」，不是「**播出去**的进度」。
-                // AudioTrack 自己的缓冲 + 设备输出延迟
-                // （蓝牙 A2DP 实测 378–410 ms）全都没算进去 ——
-                // 于是频谱图/F0 曲线比耳朵听到的内容早约 390 ms。
-                //
-                // 现在跟的是 AudioTrack 的**已呈现帧位置**
-                // （`AudioTimestamp.framePosition`）——
-                // 那是「已经呈现到输出设备」的帧数，设备延迟已经被它算进去了。
+                // 游标跟着 AudioTrack 的**已呈现帧位置**走，而不是墙钟或
+                // 已经写进缓冲的位置：设备延迟（蓝牙可到 ~390 ms）因此
+                // 自动算进去，线走到哪儿就是耳朵正听到哪儿。
                 sampleReplayPresentedPosition()
                 val origin = replayOriginPosition.get()
                 if (origin >= 0L) {
@@ -1452,63 +1612,13 @@ class VoiceEngine(
                         replayTimeline.begin(origin, replayStartNs)
                     }
                 }
-                var need = replayTimeline.framesHeard() - replayConsumed
-                if (need <= 0) {
-                    publishReplayState()
-                    continue
+                val total = replayTotalFrames
+                replayProgressValue = if (total > 0L) {
+                    (replayTimeline.framesHeard().toDouble() / total.toDouble())
+                        .coerceIn(0.0, 1.0).toFloat()
+                } else {
+                    0f
                 }
-                val maxBytes = minOf(need, (replayBytes.size / 2).toLong()).toInt() * 2
-                val got = replayFeed.read(replayBytes, maxBytes)
-                if (got > 1) {
-                    val frames = got / 2
-                    for (i in 0 until frames) {
-                        val lo = replayBytes[i * 2].toInt() and 0xFF
-                        val hi = replayBytes[i * 2 + 1].toInt()
-                        replayFloats[i] = ((hi shl 8) or lo).toShort() / 32768f
-                    }
-                    // 时间戳：**这一帧被听到的墙钟时间**。
-                    //
-                    // 不能用麦克风的采集时刻 —— 那是「麦克风什么时候收到这段声音」，
-                    // 而回放的内容是**几秒前**录的。
-                    //
-                    // 也不能用「回放开始 + 进度」那种合成时间轴 ——
-                    // 那算的是「写进 AudioTrack 的时刻」，
-                    // 比「耳朵听到的时刻」早了整整一个设备延迟（蓝牙 ~390 ms）。
-                    //
-                    // 对齐契约见 [ReplayTimeline]：回放期间，图上的某一列
-                    // 对应用户耳朵里的那一刻。
-                    replayConsumed += frames
-                    val t = replayTimeline.consumedTimeNs(replayConsumed)
-
-                    val m = pipe.decimate(replayFloats, frames)
-                    if (m > 0) {
-                        // 回放支路**不受挂起影响**（和之前一样）：
-                        // 回放是用户主动发起的，AI 说话时的冻结只针对实时分析。
-                        pipe.onFrame = { hz, clarity, _ ->
-                            quality?.voiced = hz > 0f && clarity >= 0.5f
-                        }
-                        pipe.detect(m, t)
-                        pipe.onFrame = null
-                        replayLastHz = pipe.lastHz
-                        replayLastClarity = pipe.lastClarity
-                        replayLastRms = rmsOf(replayFloats, frames)
-                        quality?.process(pipe.analysis, m, t)
-                    }
-                }
-                // 诊断：回放支路的消费进度、信号强度、音高判定。
-                //
-                // 「rms=0.000000」= 馈送里是静音 —— 这正是回放读数变「—」的
-                // 根因（降噪把安静段清零了，而分析必须看原始信号）。
-                if (Diagnostics.enabled && (++replayBlocks % 16 == 0)) {
-                    Log.d(
-                        TAG,
-                        "REPLAY ana consumed=%d pending=%d rms=%.6f hz=%.0f cl=%.2f".format(
-                            replayConsumed, replayFeed.pending, replayLastRms,
-                            replayLastHz, replayLastClarity,
-                        ),
-                    )
-                }
-                publishReplayState()
                 continue
             }
 
@@ -1605,7 +1715,19 @@ class VoiceEngine(
                     }
                 }
                 val analysedFrame = totalRead - analysisDelayInputSamples
-                val captureNs = tsNs + (analysedFrame - tsFrame) * 1_000_000_000L / rate
+                var captureNs = tsNs + (analysedFrame - tsFrame) * 1_000_000_000L / rate
+                // 回放结束后的第一帧实时分析：把回放期间墙钟流逝的那段
+                // 从显示时间轴里扣掉，曲线从冻结处接着滚，而不是整段左跳。
+                val shiftSource = pendingCurveShiftSourceNs
+                if (shiftSource >= 0L) {
+                    if (captureNs > shiftSource) {
+                        // shiftSource 已经是显示时间坐标，不能用“累加”：
+                        // 直接按绝对墙钟重新求这次要减掉的总平移量。
+                        curveLiveShiftNs = captureNs - shiftSource
+                    }
+                    pendingCurveShiftSourceNs = -1L
+                }
+                captureNs -= curveLiveShiftNs
                 // 质量分析：和 YIN 共用同一份 16 kHz 数据，
                 // 但各自维护自己的滑动窗口（窗口/跳帧相同）。
                 // 诊断模式（debug 版）下强制启用质量分析 ——
@@ -2064,14 +2186,6 @@ class VoiceEngine(
                     Log.i(TAG, "REPLAY end")
                     0
                 } else {
-                    // 复制一份给分析支路 ——
-                    // 回放时频谱图和曲线要显示的正是这段内容，
-                    // 而不是麦克风此刻收到的东西。
-                    //
-                    // **这份是原始信号** —— 和实时分析看到的是同一个东西，
-                    // 所以回放里的读数和你当时实时看到的一致。
-                    replayFeed.write(buf, got)
-
                     // 播放的那一份降噪（和实时返听用同一个门限）。
                     val frames = got / 2
                     if (gate != null && noiseReductionLevel > 0f) {

@@ -226,6 +226,17 @@ class PitchAnalyzerBridge(
         cachedStats = null
     }
 
+    /**
+     * 只重置分析流水线、保留音高历史。
+     *
+     * 回放结束恢复实时采集时用；曲线要继续显示回放时的冻结快照，
+     * 不能把 history 清空。
+     */
+    fun resetStreaming() {
+        pipeline.resetStreaming()
+        cachedStats = null
+    }
+
     // ---------------------------------------------------------------- 读数
 
     /**
