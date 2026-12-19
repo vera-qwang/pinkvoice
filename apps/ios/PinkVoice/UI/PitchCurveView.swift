@@ -434,7 +434,7 @@ struct PitchCurveView: View {
         path.addLine(to: CGPoint(x: cursorX, y: plot.top + plot.height))
         context.stroke(
             path,
-            with: .color(palette.primaryText.opacity(0.8)),
+            with: .color(palette.trace),
             style: StrokeStyle(lineWidth: 1.5)
         )
     }

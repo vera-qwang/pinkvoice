@@ -305,7 +305,7 @@ fun PitchCurve(
                 // 回放游标：在冻结的曲线上画一根竖线，按已播放进度从左往右走。
                 val cursorX = plotLeft + plotWidth * replayProgress.coerceIn(0f, 1f)
                 drawLine(
-                    color = palette.grid.copy(alpha = 0.8f),
+                    color = palette.trace,
                     start = Offset(cursorX, 0f),
                     end = Offset(cursorX, plotH),
                     strokeWidth = 1.5.dp.toPx(),
