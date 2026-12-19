@@ -337,15 +337,6 @@ class VoiceEngine(
     private var replayCurveWindowSeconds: Int = 0
 
     /**
-     * 上一次回放用的音频快照。
-     *
-     * 重复回放（实时里没有新的有声曲线）时和 [replayCurveHistory]
-     * 一起复用：如果只复用了曲线、音频却从录音环重新取最新窗口，
-     * 中间新录进来的静音会让声音和曲线错位。
-     */
-    private var replayCachedAudio: ByteArray? = null
-
-    /**
      * 频谱图历史。
      *
      * 每列频谱带着**同一时刻**的 F1/F2（原始逐帧值），
@@ -820,7 +811,6 @@ class VoiceEngine(
         replayCurveSourceLatestNs = 0L
         replayCurveWindowSeconds = 0
         replayFrozenCurveEndNs = 0L
-        replayCachedAudio = null
         noiseGate?.reset()
         monitorGate?.reset()
         voiceEnhancer?.reset()
@@ -928,21 +918,12 @@ class VoiceEngine(
         val ticket = replayPreparation.begin()
         if (ticket == 0L) return false
 
-        // 回放不重新分析音频：冻结上一次的曲线快照；
-        // 只有实时监听里唱出了新的有声曲线才替换。
-        val freshSnapshot = captureReplayCurveSnapshotIfNeeded()
+        // 回放不重新分析音频：冻结当前屏幕上这个窗口的曲线。
+        captureReplayCurveSnapshotIfNeeded()
         replayProgressValue = 0f
         _replaying.value = true
         // 上一次的失败提示清掉（不然会一直挂着）。
         _replayError.value = null
-        val cachedAudio = replayCachedAudio
-        if (!freshSnapshot && cachedAudio != null) {
-            replayPreparer.prepare(
-                work = { cachedAudio },
-                onDone = { result -> onReplaySnapshotReady(ticket, result) },
-            )
-            return true
-        }
         replayPreparer.prepare(
             work = {
                 val data = ByteArray(want)
@@ -955,30 +936,14 @@ class VoiceEngine(
     }
 
     /**
-     * 决定这一轮回放显示的冻结曲线。
+     * 抓取这一轮回放显示的冻结曲线：**每次都抓当前实时窗口**。
      *
-     * 有新的有声帧（自上次快照以来）或者第一次回放 → 从实时 history 抓最新窗口；
-     * 否则沿用上一份快照。这样回放结束恢复实时监听后，重复点回放不会只剩声音。
+     * 不再复用旧快照再把它平移回当前窗口——那样点回放时画面会跳一下。
+     * 当前窗口里原本就还留着刚才那段曲线（实时显示的时间轴已经扣掉过回放
+     * 暂停的时长），抓它下来画面不动；音频也按同一个窗口取，继续对得上。
      */
     private fun captureReplayCurveSnapshotIfNeeded(): Boolean {
         val latest = history.latestTimeNs
-        val hasNewVoiced = latest > replayCurveSourceLatestNs &&
-            history.statsIn(replayCurveSourceLatestNs + 1L, latest).avgHz != null
-        val windowChanged = replayCurveWindowSeconds != replayWindowSeconds
-        if (replayCurveSourceLatestNs != 0L && !hasNewVoiced && !windowChanged) {
-            // 复用快照时把它挪到当前显示时刻，游标重新完整走到右边界；
-            // 否则实时时间轴已经往前走了，旧锚点会让下一次恢复实时时叠出错位。
-            val currentDisplayEnd =
-                latest - (_autoOffsetMs.value * 1_000_000f).toLong()
-            val delta = currentDisplayEnd - replayFrozenCurveEndNs
-            if (delta != 0L) {
-                shiftReplayCurveHistory(delta)
-                replayFrozenCurveEndNs += delta
-            }
-            replayCurveSourceLatestNs = latest
-            return false
-        }
-
         val endNs = latest - (_autoOffsetMs.value * 1_000_000f).toLong()
         val startNs = endNs - replayWindowSeconds * 1_000_000_000L
         val times = LongArray(4096)
@@ -996,22 +961,6 @@ class VoiceEngine(
         return true
     }
 
-    /** 平移已缓存的曲线快照的时间戳（复用时对齐到当前时间轴）。 */
-    private fun shiftReplayCurveHistory(deltaNs: Long) {
-        if (deltaNs == 0L || replayCurveHistory.latestTimeNs == 0L) return
-        val times = LongArray(4096)
-        val hz = FloatArray(4096)
-        val clarity = FloatArray(4096)
-        val rms = FloatArray(4096)
-        val n = replayCurveHistory.copyRange(
-            Long.MIN_VALUE, Long.MAX_VALUE, times, hz, clarity, rms,
-        )
-        replayCurveHistory.clear()
-        for (i in 0 until n) {
-            replayCurveHistory.addRaw(times[i] + deltaNs, hz[i], clarity[i], rms[i])
-        }
-    }
-
     /**
      * 后台快照取回来了。
      *
@@ -1026,7 +975,6 @@ class VoiceEngine(
                     _replaying.value = false
                     return
                 }
-                replayCachedAudio = result.snapshot
                 beginReplay(result.snapshot)
             }
 
