@@ -1,8 +1,11 @@
 package com.vera.pinkvoice.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -27,7 +30,14 @@ import androidx.compose.ui.draw.clip
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.vera.pinkvoice.audio.PitchMath
 
 /**
  * 状态点：一个小圆点。
@@ -216,7 +226,10 @@ fun DetailRow(label: String, value: String, modifier: Modifier = Modifier) {
  * 频率范围指示器。
  *
  * 显示当前可见的频率范围，点一下回到默认。
- * 范围不是默认的时候前面加个 ⟲，提示"点它可以复位"。
+ * 范围不是默认的时候前面加个 ↺，提示"点它可以复位"。
+ *
+ * 频率后面跟对应的音名（「98–332 Hz (G2–E4)」）；低端 / 高端各按
+ * 自己所在的音域上色（和读数卡的「音域」、绘图区的色带同一套颜色）。
  */
 @Composable
 fun FrequencyRangeChip(
@@ -228,22 +241,52 @@ fun FrequencyRangeChip(
     val min = range.min
     val max = range.max
     val changed = !range.isDefault
-    Text(
-        text = if (changed) {
-            "⟲ ${min.roundToInt()}–${max.roundToInt()} Hz"
-        } else {
-            "${min.roundToInt()}–${max.roundToInt()} Hz"
-        },
-        fontSize = 11.sp,
-        fontWeight = if (changed) FontWeight.Medium else FontWeight.Normal,
-        color = if (changed) {
-            palette.primaryInk
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val loColor = bandColorOf(min, palette)
+    val hiColor = bandColorOf(max, palette)
+    val label = buildAnnotatedString {
+        withStyle(SpanStyle(color = loColor)) { append("${min.roundToInt()}") }
+        withStyle(SpanStyle(color = secondary)) { append("–") }
+        withStyle(SpanStyle(color = hiColor)) { append("${max.roundToInt()}") }
+        withStyle(SpanStyle(color = secondary)) { append(" Hz (") }
+        withStyle(SpanStyle(color = loColor)) { append(PitchMath.hzToNoteName(min.toDouble())) }
+        withStyle(SpanStyle(color = secondary)) { append("–") }
+        withStyle(SpanStyle(color = hiColor)) { append(PitchMath.hzToNoteName(max.toDouble())) }
+        withStyle(SpanStyle(color = secondary)) { append(")") }
+    }
+    Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = changed) { range.reset() }
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
+            // 左侧**不垫**：↺ 的左缘要和绘图区左缘对齐（外面 Row 的
+            // start = 36 已经对上了）。右侧留 6 dp 做点击余量。
+            .padding(end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (changed) {
+            // 用 Material 图标而不是文字字形 ⟲：那个字会回退到符号字体，
+            // 只有数字的一半高（真机看就是个小点）。11 dp 的 Refresh 图标
+            // 墨迹高 ~7 dp，和 11 sp 的数字（真机实测墨迹 25 px @3.5x ≈ 7.1 dp）一样大。
+            // 图标自带的视口留白（左侧约 2 dp）用负偏移抵掉：↺ 的墨迹
+            // 左缘才和绘图区左缘对齐（和 iOS 一样）。
+            Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = null,
+                tint = palette.primaryInk,
+                modifier = Modifier
+                    .offset(x = (-2).dp)
+                    .size(11.dp),
+            )
+        }
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            // 行高显式钉住：不写会继承 MaterialTheme 的 24 sp，
+            // 把底部信息条撑高一大截（和 iOS 修过的是同一个问题）。
+            lineHeight = 14.sp,
+            fontWeight = if (changed) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
 }

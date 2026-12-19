@@ -165,11 +165,12 @@ fun MonitorContent(
     // 延迟是诊断值，却在界面顶层被 collect —— 每次发布都会让整屏重组
     // （读数卡 + 曲线卡 + 控制条）。这里只在设置面板打开时才订阅它，
     // 主界面对齐量则由引擎以低频（8 Hz）单独发布。
-    // 视觉对齐量只在两处用到：曲线的时间轴偏移，和右下角那行"对齐 X ms"。
+    // 右下角那行「对齐 X ms」删掉了（对齐 iOS 的底部信息条，只留时间跨度）；
+    // 对齐量本身仍用于曲线的时间轴偏移，具体数值还在设置面板里。
     //
     // 引擎每 8 Hz 发布一次这个值。如果在顶层订阅，整屏会跟着重组 8 次/秒
     // ——真机实测这一项就占 17% CPU。所以订阅点下沉到真正需要它的子组件：
-    // 曲线自己订阅（只重绘），文字标签自己订阅（只重组那一行）。
+    // 曲线自己订阅（只重绘）。
 
     val textMeasurer = rememberTextMeasurer()
     val palette = LocalVoicePalette.current
@@ -433,10 +434,9 @@ fun MonitorContent(
                         windowMs = windowMs,
                         modifier = Modifier
                             .fillMaxSize()
-                            // 下边距给最下面那条音名标签留位：
-                            // 标签画在 y-7px 处、字高约 27px，会往下探出绘图区一点。
-                            // 只留 2 dp——标签探出去的部分不多，留多了底部空一截。
-                            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 2.dp),
+                            // 底部 8 dp 的标签留位在 PitchCurve 的 BOTTOM_LABEL_DP 里，
+                            // 这里不再额外加下边距。
+                            .padding(start = 14.dp, end = 14.dp, top = 12.dp),
                         textMeasurer = textMeasurer,
                         active = running,
                         avgHz = readout.avgHz,
@@ -444,7 +444,7 @@ fun MonitorContent(
                     )
                 }
 
-                // 底部信息条：频率范围 / 对齐值，一行。
+                // 底部信息条：频率范围（带音名）/ 时间跨度，一行。
                 //
                 // 原来这里还有一句图例（"虚线 = 平均音高 · 实线 = 当前音高"），
                 // 窄屏放不下会折行，压到曲线上；压短了也还是占地方。
@@ -453,34 +453,30 @@ fun MonitorContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // 与绘图区左缘对齐（卡片内边距 14 + 坐标栏 22）
-                        .padding(start = 36.dp, end = 16.dp, top = 0.dp, bottom = 0.dp),
+                        // 与绘图区左右边缘对齐（卡片内边距 14 + 坐标栏 左 22 / 右 26）。
+                        // 右边 40 = 14 + 26，和 iOS 一样对齐到色带右缘。
+                        .padding(start = 36.dp, end = 40.dp)
+                        // 行底留白 8 dp：和顶部那 8 dp 的标签留位等宽，
+                        // 文字上下看起来才是居中的。
+                        .padding(bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     // 频率范围。点一下回到默认。
                     FrequencyRangeChip(range = range)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        // 时间跨度 —— 跟频谱图、回放长度用同一个窗口。
-                        //
-                        // 以前曲线上**没有**时间标注，只知道"最近若干秒"，
-                        // 不知道到底是几秒。
-                        Text(
-                            text = "${windowSeconds} 秒",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "对齐 ${engine.autoOffsetMs.collectAsState().value.roundToInt()} ms",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
+                    // 时间跨度 —— 跟频谱图、回放长度用同一个窗口。
+                    //
+                    // 「对齐 X ms」删了：底部信息条对齐 iOS，只留时间跨度 ——
+                    // 这样「10 秒」才能和绘图区右缘对齐。对齐量仍然生效
+                    // （曲线的时间轴偏移），数值在设置面板里。
+                    Text(
+                        text = "${windowSeconds} 秒",
+                        fontSize = 11.sp,
+                        // 行高显式钉住（不写会继承 24 sp，把整行撑高）。
+                        lineHeight = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
             }
         }

@@ -471,8 +471,11 @@ private val LEFT_AXIS_DP = 22.dp
  *
  * 最低音的标签画在 `y - 7px`，10 sp 的文字会往下探出绘图区约 6 px。
  * 不留这一条的话，最下面那个音名会被画布裁掉半截。
+ *
+ * 8 dp 够用（10 sp 的标签墨迹下沿大约探出 6 dp）；12 dp 会在底部
+ * 多出一截没内容的留白（真机反馈「下边留白太大」，和 iOS 同步收紧）。
  */
-private val BOTTOM_LABEL_DP = 12.dp
+private val BOTTOM_LABEL_DP = 8.dp
 private val RIGHT_AXIS_DP = 26.dp
 
 /** 自然音的半音偏移（C D E F G A B）。 */

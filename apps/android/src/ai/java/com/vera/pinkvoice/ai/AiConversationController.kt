@@ -238,7 +238,9 @@ class AiConversationController(
     fun toggleSession() {
         when (_state.value.phase) {
             ChatPhase.Connecting -> Unit
-            ChatPhase.Live -> stopSession("已结束。")
+            // 手动结束会话：不留「已结束。」那句 notice——
+            // 按钮下面那行状态已经变回「未连接」了，再来一句是多余。
+            ChatPhase.Live -> stopSession(null)
             ChatPhase.Idle -> startSession()
         }
     }
@@ -313,6 +315,9 @@ class AiConversationController(
         engine.echoCancellationEnabled = false
         finishCurrentTurn()
         update(ChatEvent.SetPhase(ChatPhase.Idle))
+        // 上一轮留下的提示（播放失败 / 服务端报错）也一起清掉，
+        // 别让它在会话结束后还挂在界面上。
+        update(ChatEvent.SetNotice(null))
         if (notice != null) update(ChatEvent.SetNotice(notice))
     }
 
