@@ -23,6 +23,13 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
-        tools:replace="android:allowBackup" />
+        tools:replace="android:allowBackup">
+
+        <!--
+          采集配置对照实验的入口在 **debug 构建**里
+          （见 `src/aiDebug/AndroidManifest.xml`）——
+          它会录麦克风，release 里不能有。
+        -->
+    </application>
 
 </manifest>

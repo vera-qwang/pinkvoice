@@ -110,6 +110,35 @@ class VoiceEngine(
     private var echoCanceler: AcousticEchoCanceler? = null
 
     /**
+     * 采集模式（见 [CaptureMode]）。
+     *
+     * 决定用哪个 [MediaRecorder.AudioSource] 录，以及开不开系统的
+     * 降噪（[NoiseSuppressor]）。
+     *
+     * **改了要重启引擎** —— 采集源和系统效果都是在建 `AudioRecord`
+     * 那一刻定下来的，运行中改不了。见 [restart]。
+     */
+    @Volatile
+    var captureMode: CaptureMode = CaptureMode.RAW
+
+    /**
+     * 换采集模式并重启引擎。
+     *
+     * 采集源写死在 `AudioRecord` 的构造里，系统效果也挂在
+     * `audioSessionId` 上 —— 所以换模式只能重建整个录音器。
+     *
+     * @param mode 新模式。
+     * @return 重启后引擎是否在跑（原来没在跑的话不启动它）。
+     */
+    fun restartWithMode(mode: CaptureMode): Boolean {
+        val wasRunning = running
+        captureMode = mode
+        if (!wasRunning) return true
+        stop()
+        return start()
+    }
+
+    /**
      * 分析域 PCM 的旁路（见 [AnalysisTap]）。
      *
      * 默认 null —— 主版和普通使用完全不受影响。AI 版只在「正在听用户说话」
@@ -212,6 +241,78 @@ class VoiceEngine(
          * 会整条链路错掉。
          */
         private val RATE_CANDIDATES = intArrayOf(48000, 16000)
+    }
+
+    /**
+     * 采集模式：录进来的信号是「原样」还是「系统处理过」。
+     *
+     * ## 为什么要做这个开关
+     *
+     * iOS 走的是 `AVAudioSession.Mode.voiceChat` —— 系统自动做降噪、AGC、
+     * 回声消除。所以 iOS 那边的「人声增强/降噪」滑块被去掉了，
+     * 理由是「系统已经做了」。
+     *
+     * Android 对应的是 `MediaRecorder.AudioSource.VOICE_COMMUNICATION`
+     * 配合系统的 `NoiseSuppressor` / `AcousticEchoCanceler`。
+     *
+     * ## 但不能照搬 —— 真机量过了
+     *
+     * 在 Samsung（SM-N9860）上实测（详见 `docs/capture-modes.md`）：
+     *
+     * - **`VOICE_COMMUNICATION` 不能用**：它的回声消除会把**手机自己扬声器
+     *   的声音从麦克风里消掉**（实测整段低 26 dB）——
+     *   本 App 的「返听」和「回放」靠扬声器出声，一用这个模式就哑了。
+     *   所以这里**不提供**这一档。
+     * - **`CAMCORDER` / `DEFAULT`**：系统增益会改频谱倾斜
+     *   （实测高频被压 7 dB / 整体抬 18 dB），共振峰会漂，也不提供。
+     * - **系统降噪挂在现有采集源上**（[SYSTEM_NS]）：频谱是**中性**的
+     *   （斜率只差 0.03 dB/oct），但逐帧读数会**抖 3~4 倍**。
+     *
+     * 所以默认是 [RAW]（读数最稳），[SYSTEM_NS] 留给
+     * 「更在意底噪、不在意读数稳不稳」的用户。
+     *
+     * @see VoiceEngine.captureMode
+     */
+    enum class CaptureMode(
+        /** 设置面板里显示的名字。 */
+        val label: String,
+        /** 用哪个采集源。 */
+        val source: Int,
+        /** 开不开系统的降噪。 */
+        val systemNoiseSuppressor: Boolean,
+        /** 说明文字（设置面板里那一行小字）。 */
+        val note: String,
+    ) {
+        /**
+         * 原始采集（现状、默认）。
+         *
+         * `VOICE_RECOGNITION` + 关掉系统的 AGC/NS ——
+         * 拿到的信号最干净，测量最准。
+         *
+         * 这个采集源自带 ~80–100 Hz 高通，所以没有 iOS 那个
+         * 「句首闪 G2」的环境工频问题（iOS 靠共享核心的 100 Hz 陷波兜底）。
+         */
+        RAW(
+            label = "原始",
+            source = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            systemNoiseSuppressor = false,
+            note = "现在的做法：拿最干净的信号，曲线和读数最稳。",
+        ),
+
+        /**
+         * 系统降噪（不换采集源）。
+         *
+         * `VOICE_RECOGNITION` + 开系统的 [NoiseSuppressor]。
+         *
+         * 频谱不受影响（实测斜率差 0.03 dB/oct），但逐帧读数会抖 3~4 倍 ——
+         * 界面上 F1/F2 的指针会明显晃。
+         */
+        SYSTEM_NS(
+            label = "系统降噪",
+            source = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            systemNoiseSuppressor = true,
+            note = "让系统降噪处理录进来的声音。读数会更晃一点。",
+        ),
     }
 
     private val _status = MutableStateFlow<EngineStatus>(EngineStatus.Idle)
@@ -730,9 +831,17 @@ class VoiceEngine(
         if (minRec <= 0) return "设备不支持 ${rate}Hz 单声道录音"
         val recBuf = maxOf(minRec * 2, BLOCK_FRAMES * 8)
 
-        // 固定用 VOICE_RECOGNITION：该源不做通话链路的后期处理，
+        // 采集源由 [captureMode] 决定。
+        //
+        // 默认 RAW：VOICE_RECOGNITION —— 该源不做通话链路的后期处理，
         // 分析链路拿到的信号最干净（AEC 已移除）。
-        val source = MediaRecorder.AudioSource.VOICE_RECOGNITION
+        //
+        // VOICE_CHAT：VOICE_COMMUNICATION —— 走系统语音处理
+        // （降噪 / AGC / 回声消除），和 iOS 的 `.voiceChat` 最接近。
+        // 但这个源在部分设备上会录不到声音（拿回来全是零），
+        // 所以做成可切换，出问题能一键换回来。
+        val mode = captureMode
+        val source = mode.source
 
         val rec = try {
             AudioRecord.Builder()
@@ -754,11 +863,21 @@ class VoiceEngine(
             return "${rate}Hz 录音器初始化失败"
         }
 
-        // 分析支路必须关掉 AGC / NS：它们会改写幅度与谐波，直接毁掉 F0 与共振峰
+        // 系统效果（AGC / NS）。
+        //
+        // **分析支路默认必须关掉它们**：AGC 和 NS 会改写幅度与谐波，
+        // 直接毁掉 F0 与共振峰 —— 而本 App 的主业就是量这两个。
+        //
+        // 唯一的例外是 [CaptureMode.SYSTEM_NS] / [CaptureMode.VOICE_CHAT]：
+        // 那两个模式**就是**要试「让系统处理」的效果，
+        // 所以按模式决定开不开。
+        //
         // 注意：AudioRecord.getAudioId() 是隐藏 API，公开可用的入口是 audioSessionId
         val sessionId = rec.audioSessionId
         runCatching { AutomaticGainControl.create(sessionId)?.setEnabled(false) }
-        runCatching { NoiseSuppressor.create(sessionId)?.setEnabled(false) }
+        runCatching {
+            NoiseSuppressor.create(sessionId)?.setEnabled(mode.systemNoiseSuppressor)
+        }
 
         // 回声消除（AEC）只在实时语音对话时开。
         //

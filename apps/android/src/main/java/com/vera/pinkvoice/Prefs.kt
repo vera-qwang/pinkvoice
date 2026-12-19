@@ -1,6 +1,7 @@
 package com.vera.pinkvoice
 
 import android.content.Context
+import com.vera.pinkvoice.audio.VoiceEngine
 import com.vera.pinkvoice.ui.ThemeMode
 
 /**
@@ -14,6 +15,7 @@ object Prefs {
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_REPLAY_WINDOW = "replay_window_seconds"
     private const val KEY_VOICE_ENHANCE = "voice_enhance_level"
+    private const val KEY_CAPTURE_MODE = "capture_mode"
 
     fun themeMode(context: Context): ThemeMode {
         val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -67,6 +69,29 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit()
             .putFloat(KEY_VOICE_ENHANCE, level.coerceIn(0f, 1f))
+            .apply()
+    }
+
+    /**
+     * 采集模式（见 `VoiceEngine.CaptureMode`）。
+     *
+     * 存下来是因为它**改变信号本身** ——
+     * 下次开 App 不该又悄悄退回另一种（用户会以为 App 变了）。
+     *
+     * @param fallback 存的值不合法时用这个。
+     */
+    fun captureMode(context: Context, fallback: VoiceEngine.CaptureMode): VoiceEngine.CaptureMode {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val key = prefs.getString(KEY_CAPTURE_MODE, null) ?: return fallback
+        // 存的值可能来自旧版本（那时还没这个设置）——
+        // 对不上就退回默认，别崩。
+        return VoiceEngine.CaptureMode.entries.firstOrNull { it.name == key } ?: fallback
+    }
+
+    fun setCaptureMode(context: Context, mode: VoiceEngine.CaptureMode) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CAPTURE_MODE, mode.name)
             .apply()
     }
 }

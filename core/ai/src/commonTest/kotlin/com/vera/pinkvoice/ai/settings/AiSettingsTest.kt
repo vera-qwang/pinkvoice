@@ -60,6 +60,31 @@ class AiSettingsTest {
         assertNull(AiSettings.DEFAULT.endpoint)
     }
 
+    /**
+     * 前台语音模型由入口模型推出来。
+     *
+     * 以前这是**用户填的第二个输入框** —— 但 realtime 端点根本不发这个字段，
+     * 填了是白填；而且把入口模型切成 live 时它不会跟着变，
+     * 于是给 live 端点发了个它不认的模型名。
+     */
+    @Test
+    fun frontModelFollowsEntryModel() {
+        // realtime：模型名就在 URL 里，前台模型就是它自己。
+        val realtime = AiSettings.DEFAULT.copy(entryModel = "qwen-audio-3.1-realtime-flash")
+        assertEquals("qwen-audio-3.1-realtime-flash", realtime.frontModel)
+
+        // live：必须是另一个家族的前台模型。
+        val live = AiSettings.DEFAULT.copy(entryModel = "qwen-audio-3.1-live")
+        assertEquals("qwen-audio-4.0-realtime-preview", live.frontModel)
+    }
+
+    /** 前台模型不该因为入口模型变了就失效 —— 它是推出来的。 */
+    @Test
+    fun frontModelIsNeverBlank() {
+        assertTrue(AiSettings.DEFAULT.frontModel.isNotBlank())
+        assertTrue(AiSettings.DEFAULT.copy(entryModel = "qwen-audio-3.1-live").frontModel.isNotBlank())
+    }
+
     @Test
     fun serverVadCarriesSilenceThreshold() {
         // 防抢话的关键：服务端要等够这么长的静音才认为你说完了。

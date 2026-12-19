@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -179,11 +180,12 @@ fun PinkVoiceApp(
     // ---------------- 设置项 ----------------
     var showSettings by remember { mutableStateOf(false) }
 
-    // AI 设置页是否展开着（盖在内容区上）。
+    // AI 那一组在设置面板里是不是展开的。
     //
-    // 以前 AI 设置在「对话」标签页里 —— 现在没有那个标签了，
-    // 入口改成控制条上 AI 按钮旁边的「设置」。
-    var aiSettingsOpen by remember { mutableStateOf(false) }
+    // 放在**根页面**（不是设置面板里）：面板一关，
+    // 里面的 `rememberSaveable` 就跟着没了 —— 用户每次打开设置
+    // 都要重新点开一次 AI 分组。
+    var aiSettingsExpanded by rememberSaveable { mutableStateOf(false) }
 
     // 返听音量 0..2（0%–200%），默认 100%
     var gain by remember { mutableFloatStateOf(1.0f) }
@@ -194,6 +196,15 @@ fun PinkVoiceApp(
     var voiceEnhance by remember {
         mutableFloatStateOf(
             Prefs.voiceEnhanceLevel(context, VoiceEngine.DEFAULT_VOICE_ENHANCE_LEVEL)
+        )
+    }
+    // 采集模式：录进来的信号要不要先让系统处理一遍。
+    //
+    // 存进偏好里 —— 它**改变信号本身**，用户选过一次，
+    // 下次开 App 不该又悄悄变回去（会以为 App 变了）。
+    var captureMode by remember {
+        mutableStateOf(
+            Prefs.captureMode(context, VoiceEngine.CaptureMode.RAW)
         )
     }
     // 回放窗口长度（秒）。存进偏好里——用户明确选过的选项，
@@ -261,14 +272,8 @@ fun PinkVoiceApp(
                 },
             )
 
-            if (aiSettingsOpen && aiEntry != null) {
-                // AI 设置盖在内容区上（底部导航和控制条还在，
-                // 随时能退回去）。
-                aiEntry.settingsContent { aiSettingsOpen = false }
-            } else {
-                val current = tabs.firstOrNull { it.tab == tab } ?: tabs.first()
-                current.content()
-            }
+            val current = tabs.firstOrNull { it.tab == tab } ?: tabs.first()
+            current.content()
         }
 
         // AI 对话直接放在监测页的控制条里 ——
@@ -279,39 +284,36 @@ fun PinkVoiceApp(
         AppNavBar(
             current = tab,
             tabs = listOf(AppTab.F0, AppTab.FORMANTS),
-            // 切页时把 AI 设置页收起来 —— 否则它会一直盖在内容区上。
-            onSelect = {
-                tab = it
-                aiSettingsOpen = false
-            },
+            onSelect = { tab = it },
         )
     }
 
     if (showSettings) {
         SettingsSheet(
             onDismiss = { showSettings = false },
-            engine = engine,
-            device = device,
-            monitoringAvailable = monitoringAvailable,
             themeMode = themeMode,
             onThemeModeChange = onThemeModeChange,
-            // AI 版的「AI 对话」入口。放最上面 —— 一打开设置就能看到。
-            extraContent = {
-                aiEntry?.settingsSlot?.invoke {
-                    // 设置面板要先关掉 —— 否则它和 AI 设置页会叠在一起。
-                    showSettings = false
-                    aiSettingsOpen = true
-                }
-            },
             noiseLevel = noiseLevel,
             onNoiseLevelChange = { noiseLevel = it },
             voiceEnhance = voiceEnhance,
             onVoiceEnhanceChange = { voiceEnhance = it },
             gain = gain,
             onGainChange = { gain = it },
+            captureMode = captureMode,
+            onCaptureModeChange = { newMode ->
+                captureMode = newMode
+                Prefs.setCaptureMode(context, newMode)
+                // 采集源和系统效果都写在建录音器那一刻 ——
+                // 换模式必须重建整个录音器。
+                engine.restartWithMode(newMode)
+            },
             replayWindow = replayWindow,
             onReplayWindowChange = { replayWindow = it },
             range = freqRange,
+            // AI 版的「AI 对话」：设置菜单里的一个**折叠分组**（主版是 null）。
+            aiEntry = aiEntry,
+            aiExpanded = aiSettingsExpanded,
+            onAiExpandedChange = { aiSettingsExpanded = it },
         )
     }
 }

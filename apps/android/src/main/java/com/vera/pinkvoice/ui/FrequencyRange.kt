@@ -44,6 +44,31 @@ class FrequencyRange internal constructor(
     }
 
     /**
+     * 直接设定可见范围（Hz）。
+     *
+     * 设置面板里的两个滑块用 —— 上下限各自独立拖动时会撞出
+     * 「400–100 Hz」这种**倒置**的范围（界面显示 400–100，
+     * 曲线却按 100–400 画），所以这里做两件事：
+     *
+     * - 夹进合法频段（[MIN_HZ]..[MAX_HZ]）；
+     * - 保证上下限之间至少留 [MIN_GAP_HZ] —— 倒置的范围画出来的曲线是反的。
+     *
+     * ## 上下限打架时保哪个
+     *
+     * 保**下限**，把上限顶上去。
+     *
+     * 用户拖的是下限，多半是真的想看更低的频率；上限只是被顺带挪了。
+     * （正常情况下 UI 那边已经夹过了 —— 拖下限时按 `上限 − 20` 夹，
+     * 拖上限时按 `下限 + 20` 夹 —— 这里的兜底只是防倒置。）
+     */
+    fun setRange(newMin: Float, newMax: Float) {
+        val lo = newMin.coerceIn(MIN_HZ, MAX_HZ - MIN_GAP_HZ)
+        val hi = newMax.coerceIn(lo + MIN_GAP_HZ, MAX_HZ)
+        min = lo
+        max = hi
+    }
+
+    /**
      * 上下平移可见范围。
      *
      * @param deltaPx 手指纵向位移（像素，向下为正）
@@ -105,6 +130,14 @@ class FrequencyRange internal constructor(
         const val MAX_HZ = 1000f
 
         /**
+         * 上下限之间的最小间距（Hz）。
+         *
+         * 20 Hz ≈ 大半个半音。再小的话两个滑块几乎贴在一起，
+         * 而且下限稍微超过上限就会得到一个非法的范围。
+         */
+        const val MIN_GAP_HZ = 20f
+
+        /**
          * 最窄视野的对数跨度。
          *
          * 0.2 ≈ 1.22 倍，够看清相邻的两个半音之间。
@@ -117,9 +150,15 @@ class FrequencyRange internal constructor(
     }
 }
 
-/** 记住一个频率轴范围。 */
+/**
+ * 记住一个频率轴范围。
+ *
+ * 默认 **90–300 Hz**（男声区 + 女声区，比以前的 80–270 宽一档）。
+ * iOS 那边也是这个值 —— 两端的默认视野要一样，
+ * 不然同一段录音在两个手机上看起来不一样。
+ */
 @Composable
 fun rememberFrequencyRange(
-    defaultMin: Float = 80f,
-    defaultMax: Float = 270f,
+    defaultMin: Float = 90f,
+    defaultMax: Float = 300f,
 ): FrequencyRange = remember(defaultMin, defaultMax) { FrequencyRange(defaultMin, defaultMax) }

@@ -72,7 +72,6 @@ class AiSettingsStore(private val prefs: AiPrefs) {
             apiKey = prefs.getString(KEY_API_KEY) ?: default.apiKey,
             customEndpoint = prefs.getString(KEY_CUSTOM_ENDPOINT) ?: default.customEndpoint,
             entryModel = entryModel,
-            frontModel = prefs.getString(KEY_FRONT_MODEL) ?: default.frontModel,
             voice = voice,
             turnMode = turnMode,
             silenceWait = silenceWait,
@@ -91,7 +90,6 @@ class AiSettingsStore(private val prefs: AiPrefs) {
             putString(KEY_API_KEY, settings.apiKey)
             putString(KEY_CUSTOM_ENDPOINT, settings.customEndpoint)
             putString(KEY_ENTRY_MODEL, settings.entryModel)
-            putString(KEY_FRONT_MODEL, settings.frontModel)
             putString(KEY_VOICE, settings.voice)
             putString(KEY_TURN_MODE, settings.turnMode.name)
             putString(KEY_SILENCE_WAIT, settings.silenceWait.name)
@@ -121,7 +119,6 @@ class AiSettingsStore(private val prefs: AiPrefs) {
         const val KEY_API_KEY = "api_key"
         const val KEY_CUSTOM_ENDPOINT = "custom_endpoint"
         const val KEY_ENTRY_MODEL = "entry_model"
-        const val KEY_FRONT_MODEL = "front_model"
         const val KEY_VOICE = "voice"
         const val KEY_TURN_MODE = "turn_mode"
         const val KEY_SILENCE_WAIT = "silence_wait"

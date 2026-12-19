@@ -25,6 +25,9 @@ class MainActivity : ComponentActivity() {
         if (debuggable) {
             registerDumpReceiver()
         }
+        // 采集模式要在**第一次开录音器之前**就设好 ——
+        // 采集源和系统效果都写在建 AudioRecord 那一刻。
+        engine.captureMode = Prefs.captureMode(this, VoiceEngine.CaptureMode.RAW)
         super.onCreate(savedInstanceState)
         setContent {
             var themeMode by remember { mutableStateOf(Prefs.themeMode(this@MainActivity)) }
@@ -98,9 +101,13 @@ class MainActivity : ComponentActivity() {
                     val f = java.io.File(dir, "live-${System.currentTimeMillis()}.wav")
                     // 分析域（11 kHz）：共振峰分析跑在这一层，
                     // 对照时必须给参照工具同一段样本。
-                    val sec = engine.dumpAnalysisAudio(f, 20)
+                    //
+                    // 秒数可以用 extra 改（默认 20）：
+                    // 环形缓冲是滚动的，取短一点才能只拿到「刚刚那几秒」。
+                    val sec = i?.getIntExtra("sec", 20) ?: 20
+                    val dumped = engine.dumpAnalysisAudio(f, sec)
                     // 打印完整路径 —— 脚本靠这行拿到文件位置。
-                    android.util.Log.i("PinkVoiceDiag", "DUMP ${f.absolutePath} ${sec}s")
+                    android.util.Log.i("PinkVoiceDiag", "DUMP ${f.absolutePath} ${dumped}s")
                 }
             },
             android.content.IntentFilter(BuildConfig.APPLICATION_ID + ".DUMP_AUDIO"),

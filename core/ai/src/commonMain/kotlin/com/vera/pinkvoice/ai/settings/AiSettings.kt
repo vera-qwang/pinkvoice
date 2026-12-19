@@ -39,6 +39,42 @@ enum class TurnMode(val label: String, val description: String) {
 }
 
 /**
+ * 可选的入口模型。
+ *
+ * **只有这两个是验证过能用的** —— 让用户从下拉里挑，
+ * 而不是手打模型名（打错一个字母，服务端会拒，
+ * 而报错信息看不出是模型名写错了）。
+ */
+data class EntryModelOption(val id: String, val label: String, val note: String)
+
+object EntryModels {
+
+    /** realtime 端点：按 token 计费，不会抢话。 */
+    const val REALTIME_FLASH = "qwen-audio-3.1-realtime-flash"
+
+    /** live 端点：按秒计费，能打断，但会抢话。 */
+    const val LIVE = "qwen-audio-3.1-live"
+
+    val ALL = listOf(
+        EntryModelOption(
+            id = REALTIME_FLASH,
+            label = "Realtime Flash",
+            note = "按 token 计费，便宜。AI 靠语义判断你说完没有，不会抢话。",
+        ),
+        EntryModelOption(
+            id = LIVE,
+            label = "Live",
+            note = "按秒计费（0.00333 元/秒）。能随时插话，但容易抢在你话没说完时开口。",
+        ),
+    )
+
+    /** 认得这个模型名吗？认不得就回默认的。 */
+    fun isKnown(id: String): Boolean = ALL.any { it.id == id }
+
+    fun labelOf(id: String): String = ALL.firstOrNull { it.id == id }?.label ?: id
+}
+
+/**
  * 可选音色。
  *
  * **两个端点的音色名完全不通用**：
@@ -159,14 +195,6 @@ data class AiSettings(
     val entryModel: String = "qwen-audio-3.1-realtime-flash",
 
     /**
-     * 前台语音模型（`session.model`）。
-     *
-     * live 端点要用 `qwen-audio-4.0-realtime-preview`；
-     * realtime 端点的模型在 URL 里，这个字段用不上。
-     */
-    val frontModel: String = "qwen-audio-3.1-realtime-flash",
-
-    /**
      * 音色 ID。
      *
      * live 和 realtime 的音色名不通用，见 [Voices]。
@@ -203,13 +231,32 @@ data class AiSettings(
      */
     val setupCompleted: Boolean = false,
 ) {
+    /**
+     * 前台语音模型（`session.model`）。
+     *
+     * **由 [entryModel] 推出来，不是用户填的。**
+     *
+     * 以前这里是第二个输入框，但两个端点家族的行为不一样：
+     *
+     * - **realtime**（默认）：模型名就在 URL 的 `?model=` 里，
+     *   `session.update` **根本不发** `model` 字段（见 `QwenSession`）——
+     *   用户填什么都是白填。
+     * - **live**：`session.update` 要带 `model`，而且**必须是**
+     *   `qwen-audio-4.0-realtime-preview`（另一个模型家族）。
+     *
+     * 所以留一个输入框就够了 —— 之前留两个还有个坑：
+     * 用户把入口模型切成 live，前台模型**不会跟着变**，
+     * 于是给 live 端点发了个它不认的模型名。
+     */
+    val frontModel: String
+        get() = if (entryModel.contains("live")) LIVE_FRONT_MODEL else entryModel
+
     /** 业务空间 ID 和 Key 都填了才算配置完成。 */
     val isConfigured: Boolean
         get() = setupCompleted &&
             workspaceId.isNotBlank() &&
             apiKey.isNotBlank() &&
-            entryModel.isNotBlank() &&
-            frontModel.isNotBlank()
+            entryModel.isNotBlank()
 
     /**
      * `session.turn_detection` 的实际内容。
@@ -250,9 +297,23 @@ data class AiSettings(
     val trimmedKey: String get() = apiKey.trim()
     val trimmedVoice: String get() = voice.trim()
     val trimmedEntryModel: String get() = entryModel.trim()
+
+    /**
+     * 前台语音模型（trim 过的）。
+     *
+     * 由 [entryModel] 推出来，见 [frontModel]。
+     */
     val trimmedFrontModel: String get() = frontModel.trim()
 
     companion object {
         val DEFAULT = AiSettings()
+
+        /**
+         * live 端点的前台语音模型。
+         *
+         * live 的 `session.update` 必须带这个模型名 —— 它和入口模型
+         * （`qwen-audio-3.1-live`）**不是同一个家族**。
+         */
+        const val LIVE_FRONT_MODEL = "qwen-audio-4.0-realtime-preview"
     }
 }

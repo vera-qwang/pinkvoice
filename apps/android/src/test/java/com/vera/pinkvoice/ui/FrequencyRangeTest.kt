@@ -164,6 +164,82 @@ class FrequencyRangeTest {
 }
 
 /**
+ * 设置面板里两个频率滑块的行为。
+ *
+ * 上下限**各自独立**拖动时会撞出「400–100 Hz」这种倒置 ——
+ * 界面显示 400–100、曲线却按 100–400 画，读数也跟着错。
+ * `setRange` 是唯一的入口，必须守住两件事：
+ * 落在合法频段内，且下限一定比上限低。
+ */
+class FrequencyRangeSetterTest {
+
+    private fun range() = FrequencyRange(80f, 270f)
+
+    /** 正常范围照单全收。 */
+    @Test
+    fun setRangeAppliesValues() {
+        val r = range()
+        r.setRange(100f, 400f)
+        assertEquals(100f, r.min, 0.01f)
+        assertEquals(400f, r.max, 0.01f)
+    }
+
+    /** 下限超过上限时不能倒置 —— 把上限顶上去。 */
+    @Test
+    fun invertedRangeIsNotKept() {
+        val r = range()
+        r.setRange(400f, 100f)
+        assertTrue("下限不能高于上限：${r.min} / ${r.max}", r.min < r.max)
+        assertEquals(400f, r.min, 0.01f)
+        assertTrue("上限应该被顶上去：${r.max}", r.max >= 400f + FrequencyRange.MIN_GAP_HZ)
+    }
+
+    /** 两个限之间至少留 [MIN_GAP_HZ]。 */
+    @Test
+    fun gapIsKept() {
+        val r = range()
+        r.setRange(200f, 205f)
+        assertTrue(
+            "间距不够：${r.min} / ${r.max}",
+            r.max - r.min >= FrequencyRange.MIN_GAP_HZ - 0.01f,
+        )
+    }
+
+    /** 越界的值要夹回合法频段。 */
+    @Test
+    fun outOfBoundsIsClamped() {
+        val r = range()
+        r.setRange(-100f, 99_999f)
+        assertTrue("下限越界：${r.min}", r.min >= FrequencyRange.MIN_HZ - 0.01f)
+        assertTrue("上限越界：${r.max}", r.max <= FrequencyRange.MAX_HZ + 0.01f)
+    }
+
+    /**
+     * 上下限打架时保**下限**（用户拖的是下限，多半是真的想看更低的频率），
+     * 把上限顶上去 —— 但绝不能倒置。
+     */
+    @Test
+    fun invertedRangeKeepsMinAndRaisesMax() {
+        val r = range()
+        r.setRange(300f, 270f)
+        assertTrue("下限不能高于上限：${r.min} / ${r.max}", r.min < r.max)
+        assertEquals("下限应该保住", 300f, r.min, 0.01f)
+        assertTrue("上限应该被顶上去：${r.max}", r.max >= 300f + FrequencyRange.MIN_GAP_HZ)
+    }
+
+    /** 改完之后仍然能复位。 */
+    @Test
+    fun resetStillWorksAfterSetRange() {
+        val r = range()
+        r.setRange(120f, 500f)
+        assertTrue("改过之后不该算默认", !r.isDefault)
+        r.reset()
+        assertEquals(80f, r.min, 0.01f)
+        assertEquals(270f, r.max, 0.01f)
+    }
+}
+
+/**
  * 音域标签的位置计算。
  *
  * 这个函数出过一个真 bug：标签位置无条件取自 yFor(音域边界)，

@@ -1,24 +1,19 @@
 package com.vera.pinkvoice.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -29,15 +24,18 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -46,129 +44,77 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vera.pinkvoice.ai.AiConversationController
 import com.vera.pinkvoice.ai.settings.AiLanguage
-import com.vera.pinkvoice.ai.settings.AiSettings
 import com.vera.pinkvoice.ai.settings.BailianRegion
+import com.vera.pinkvoice.ai.settings.EntryModels
 import com.vera.pinkvoice.ai.settings.MicWhileAiSpeaks
 import com.vera.pinkvoice.ai.settings.SilenceWait
 import com.vera.pinkvoice.ai.settings.TurnMode
 import com.vera.pinkvoice.ai.settings.Voices
 
 /**
- * AI 设置 / 首次配置。
+ * AI 设置的**内容**（设置面板里那个折叠分组的展开部分）。
  *
- * 首次进入、配置不完整时，AI 页会直接显示这里；配置好之后从监测页
- * 右上角的「AI 设置」进来。
+ * 它**就地铺开**在设置面板里，不是另一个页面 ——
+ * 所以这里没有标题行，也没有自己的滚动容器
+ * （滚动是外层设置面板在管；同方向嵌套滚动会被量成无限高度，直接崩）。
  *
  * 这里刻意把**最终的 WebSocket 地址**显示出来：用户能确认会连到哪。
+ *
+ * ## 编辑状态存在草稿里
+ *
+ * 字段的当前值在 [AiSettingsDraft] 里，不在本内容的 `remember` 里 ——
+ * 收起/展开会让内容离开组合，草稿留在内容里就丢了
+ * （见 [AiSettingsDraft] 的说明）。
  */
 @Composable
-fun AiSettingsScreen(
+fun AiSettingsContent(
     controller: AiConversationController,
-    initial: AiSettings,
-    canGoBack: Boolean,
-    onDone: () -> Unit,
+    draft: AiSettingsDraft,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalVoicePalette.current
 
-    BackHandler(enabled = canGoBack) { onDone() }
+    // 已经配好了吗？——决定要不要先讲「开始前请了解」。
+    //
+    // 看的是**已保存**的值，不是草稿：填了没保存的还不算数。
+    val saved by controller.state.collectAsState()
+    val configured = saved.settings.isConfigured
 
-    var workspaceId by remember { mutableStateOf(initial.workspaceId) }
-    var region by remember { mutableStateOf(initial.region) }
-    var apiKey by remember { mutableStateOf(initial.apiKey) }
-    var customEndpoint by remember { mutableStateOf(initial.customEndpoint) }
-    var entryModel by remember { mutableStateOf(initial.entryModel) }
-    var frontModel by remember { mutableStateOf(initial.frontModel) }
-    var voice by remember { mutableStateOf(initial.voice) }
-    var turnMode by remember { mutableStateOf(initial.turnMode) }
-    var silenceWait by remember { mutableStateOf(initial.silenceWait) }
-    var micWhileAiSpeaks by remember { mutableStateOf(initial.micWhileAiSpeaks) }
-    var includePitch by remember { mutableStateOf(initial.includePitch) }
-    var language by remember { mutableStateOf(initial.language) }
-    var greetingEnabled by remember { mutableStateOf(initial.greetingEnabled) }
     var showKey by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
 
-    fun currentSettings(): AiSettings = AiSettings(
-        workspaceId = workspaceId.trim(),
-        region = region,
-        apiKey = apiKey.trim(),
-        customEndpoint = customEndpoint.trim(),
-        entryModel = entryModel.trim(),
-        frontModel = frontModel.trim(),
-        voice = voice.trim(),
-        turnMode = turnMode,
-        silenceWait = silenceWait,
-        micWhileAiSpeaks = micWhileAiSpeaks,
-        includePitch = includePitch,
-        language = language,
-        greetingEnabled = greetingEnabled,
-        setupCompleted = true,
-    )
-
     fun validate(): String? {
-        if (customEndpoint.isBlank() && workspaceId.isBlank()) return "业务空间 ID 不能为空。"
-        if (customEndpoint.isBlank() && workspaceId.any { it == ' ' || it == '/' }) {
+        if (draft.customEndpoint.isBlank() && draft.workspaceId.isBlank()) {
+            return "业务空间 ID 不能为空。"
+        }
+        if (draft.customEndpoint.isBlank() && draft.workspaceId.any { it == ' ' || it == '/' }) {
             return "业务空间 ID 里不能有空格或斜杠。"
         }
-        if (customEndpoint.isNotBlank() &&
-            !customEndpoint.startsWith("wss://") &&
-            !customEndpoint.startsWith("ws://")
+        if (draft.customEndpoint.isNotBlank() &&
+            !draft.customEndpoint.startsWith("wss://") &&
+            !draft.customEndpoint.startsWith("ws://")
         ) {
             return "自定义地址要以 ws:// 或 wss:// 开头。"
         }
-        if (apiKey.isBlank()) return "API Key 不能为空。"
-        if (apiKey.any { it < ' ' }) return "API Key 里不能有换行或控制字符。"
-        if (entryModel.isBlank()) return "服务入口模型不能为空。"
-        if (frontModel.isBlank()) return "前台语音模型不能为空。"
-        if (voice.isBlank()) return "音色不能为空。"
+        if (draft.apiKey.isBlank()) return "API Key 不能为空。"
+        if (draft.apiKey.any { it < ' ' }) return "API Key 里不能有换行或控制字符。"
+        if (draft.entryModel.isBlank()) return "模型不能为空。"
+        if (draft.voice.isBlank()) return "音色不能为空。"
         return null
     }
 
-    val preview = currentSettings().endpoint
+    val preview = draft.toSettings().endpoint
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(top = 6.dp, bottom = 20.dp),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (canGoBack) {
-                TextButton(
-                    onClick = onDone,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("‹ 返回", fontSize = 13.sp)
-                }
-                Spacer(Modifier.width(2.dp))
-            }
-            Text(
-                text = "AI 设置",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f),
-            )
-            if (canGoBack) {
-                TextButton(
-                    onClick = { controller.clearConversation() },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("清空对话", fontSize = 12.sp)
-                }
-            }
-        }
-
-        if (!canGoBack) {
+        if (!configured) {
+            // ---------------- 开始前请了解 ----------------
+            //
+            // 只在**还没配好**的时候讲一遍 —— 配过的人不用每次进来都读一遍。
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -184,7 +130,7 @@ fun AiSettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "AI 版需要联网。你的语音会**直接发给你配置的百炼服务** —— " +
+                        text = "AI 版需要联网。你的语音会直接发给你配置的百炼服务 —— " +
                             "因为模型要真的听到你的声音，才会谈你的音色。" +
                             "本 App 不把音频写入磁盘，也不发到自己的服务器。",
                         fontSize = 11.sp,
@@ -197,7 +143,7 @@ fun AiSettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "实时会话**按接通时长计费**（qwen-audio-3.1-live 为 0.00333 元/秒）。" +
+                        text = "实时会话按接通时长计费（qwen-audio-3.1-live 为 0.00333 元/秒）。" +
                             "不用时记得点麦克风断开。费用由百炼按用量收取。",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -208,9 +154,9 @@ fun AiSettingsScreen(
 
         SettingsGroup("百炼接入")
         OutlinedTextField(
-            value = workspaceId,
+            value = draft.workspaceId,
             onValueChange = {
-                workspaceId = it
+                draft.workspaceId = it
                 testResult = null
             },
             modifier = Modifier.fillMaxWidth(),
@@ -228,9 +174,9 @@ fun AiSettingsScreen(
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             BailianRegion.entries.forEachIndexed { index, r ->
                 SegmentedButton(
-                    selected = region == r,
+                    selected = draft.region == r,
                     onClick = {
-                        region = r
+                        draft.region = r
                         testResult = null
                     },
                     shape = SegmentedButtonDefaults.itemShape(
@@ -238,8 +184,10 @@ fun AiSettingsScreen(
                         count = BailianRegion.entries.size,
                     ),
                     colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = MaterialTheme.colorScheme.primary,
-                        activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                        // 选中态用**品牌浅粉**配深墨蓝字（7.9:1）——
+                        // 描边档的粉只有 3.9:1，当底色字看不清。
+                        activeContainerColor = MaterialTheme.colorScheme.secondary,
+                        activeContentColor = MaterialTheme.colorScheme.onSecondary,
                     ),
                 ) {
                     Text(r.label, fontSize = 12.sp)
@@ -248,9 +196,9 @@ fun AiSettingsScreen(
         }
 
         OutlinedTextField(
-            value = apiKey,
+            value = draft.apiKey,
             onValueChange = {
-                apiKey = it
+                draft.apiKey = it
                 testResult = null
             },
             modifier = Modifier.fillMaxWidth(),
@@ -285,7 +233,7 @@ fun AiSettingsScreen(
             )
             TextButton(
                 onClick = {
-                    apiKey = ""
+                    draft.apiKey = ""
                     controller.clearApiKey()
                 },
                 modifier = Modifier.heightIn(min = 48.dp),
@@ -300,9 +248,9 @@ fun AiSettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
-            value = customEndpoint,
+            value = draft.customEndpoint,
             onValueChange = {
-                customEndpoint = it
+                draft.customEndpoint = it
                 testResult = null
             },
             modifier = Modifier.fillMaxWidth(),
@@ -319,45 +267,67 @@ fun AiSettingsScreen(
         )
 
         SettingsGroup("模型")
-        OutlinedTextField(
-            value = entryModel,
-            onValueChange = {
-                entryModel = it
-                testResult = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("服务入口模型", fontSize = 12.sp) },
-            placeholder = { Text("qwen-audio-3.1-live", fontSize = 12.sp) },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-        )
+        // **一个模型就够**。
+        //
+        // 以前这里有两个输入框：「服务入口模型」（URL 里的 `?model=`）
+        // 和「前台语音模型」（`session.update` 里的 `session.model`）。
+        // 但后者**只在 live 端点下才发得出去** —— 默认的 realtime 端点
+        // 根本不用这个字段，填了也是白填。
+        //
+        // 而且留两个还有个坑：把入口模型切成 live 时前台模型**不会跟着变**，
+        // 于是给 live 端点发了个它不认的模型名。
+        //
+        // 现在前台模型由入口模型**推出来**（见 `AiSettings.frontModel`），
+        // 这里只让用户挑入口模型 —— 而且是**下拉**，不是手打：
+        // 模型名打错一个字母服务端就拒，报错还看不出是名字打错了。
+        var modelMenuOpen by remember { mutableStateOf(false) }
+        val modelOptions = EntryModels.ALL
+        Box {
+            OutlinedTextField(
+                value = "${EntryModels.labelOf(draft.entryModel)}（${draft.entryModel}）",
+                onValueChange = {},
+                readOnly = true,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("模型", fontSize = 12.sp) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                trailingIcon = {
+                    TextButton(onClick = { modelMenuOpen = true }) {
+                        Text("选择", fontSize = 11.sp)
+                    }
+                },
+            )
+            DropdownMenu(
+                expanded = modelMenuOpen,
+                onDismissRequest = { modelMenuOpen = false },
+            ) {
+                modelOptions.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text("${option.label}（${option.id}）", fontSize = 12.sp) },
+                        onClick = {
+                            draft.entryModel = option.id
+                            modelMenuOpen = false
+                            testResult = null
+                        },
+                    )
+                }
+            }
+        }
         Text(
-            text = "qwen-audio-3.1-live：双工实时、按秒计费；" +
-                "qwen-audio-3.1-realtime-flash：按 token 计费，便宜不少。",
+            text = modelOptions.firstOrNull { it.id == draft.entryModel }?.note
+                ?: "不在列表里的模型名请用「自定义接入地址」。",
             fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(
-            value = frontModel,
-            onValueChange = {
-                frontModel = it
-                testResult = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("前台语音模型", fontSize = 12.sp) },
-            placeholder = { Text("qwen-audio-4.0-realtime-preview", fontSize = 12.sp) },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
         )
         // 音色用下拉：live 和 realtime 的音色名完全不通用，
         // 写错的话服务端会拒掉整个 session.update（连不上）。
         var voiceMenuOpen by remember { mutableStateOf(false) }
-        val voiceOptions = remember(entryModel) { Voices.forEntry(entryModel) }
+        val voiceOptions = remember(draft.entryModel) { Voices.forEntry(draft.entryModel) }
         Box {
             OutlinedTextField(
-                value = voiceOptions.firstOrNull { it.id == voice }?.let {
+                value = voiceOptions.firstOrNull { it.id == draft.voice }?.let {
                     "${it.label}（${it.id}）"
-                } ?: voice,
+                } ?: draft.voice,
                 onValueChange = {},
                 readOnly = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -378,7 +348,7 @@ fun AiSettingsScreen(
                     DropdownMenuItem(
                         text = { Text("${option.label}（${option.id}）", fontSize = 12.sp) },
                         onClick = {
-                            voice = option.id
+                            draft.voice = option.id
                             voiceMenuOpen = false
                             testResult = null
                         },
@@ -387,7 +357,7 @@ fun AiSettingsScreen(
             }
         }
         Text(
-            text = if (entryModel.contains("live")) {
+            text = if (draft.entryModel.contains("live")) {
                 "live 端点用云舒、小满、晚风这一套；换 realtime 模型时音色名要换，" +
                     "这里会跟着模型自动换。"
             } else {
@@ -407,15 +377,17 @@ fun AiSettingsScreen(
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             TurnMode.entries.forEachIndexed { index, m ->
                 SegmentedButton(
-                    selected = turnMode == m,
-                    onClick = { turnMode = m },
+                    selected = draft.turnMode == m,
+                    onClick = { draft.turnMode = m },
                     shape = SegmentedButtonDefaults.itemShape(
                         index = index,
                         count = TurnMode.entries.size,
                     ),
                     colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = MaterialTheme.colorScheme.primary,
-                        activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                        // 选中态用**品牌浅粉**配深墨蓝字（7.9:1）——
+                        // 描边档的粉只有 3.9:1，当底色字看不清。
+                        activeContainerColor = MaterialTheme.colorScheme.secondary,
+                        activeContentColor = MaterialTheme.colorScheme.onSecondary,
                     ),
                 ) {
                     Text(m.label, fontSize = 11.sp)
@@ -423,7 +395,7 @@ fun AiSettingsScreen(
             }
         }
         Text(
-            text = turnMode.description,
+            text = draft.turnMode.description,
             fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -438,15 +410,17 @@ fun AiSettingsScreen(
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             MicWhileAiSpeaks.entries.forEachIndexed { index, m ->
                 SegmentedButton(
-                    selected = micWhileAiSpeaks == m,
-                    onClick = { micWhileAiSpeaks = m },
+                    selected = draft.micWhileAiSpeaks == m,
+                    onClick = { draft.micWhileAiSpeaks = m },
                     shape = SegmentedButtonDefaults.itemShape(
                         index = index,
                         count = MicWhileAiSpeaks.entries.size,
                     ),
                     colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = MaterialTheme.colorScheme.primary,
-                        activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                        // 选中态用**品牌浅粉**配深墨蓝字（7.9:1）——
+                        // 描边档的粉只有 3.9:1，当底色字看不清。
+                        activeContainerColor = MaterialTheme.colorScheme.secondary,
+                        activeContentColor = MaterialTheme.colorScheme.onSecondary,
                     ),
                 ) {
                     Text(m.label, fontSize = 11.sp)
@@ -454,12 +428,12 @@ fun AiSettingsScreen(
             }
         }
         Text(
-            text = micWhileAiSpeaks.description,
+            text = draft.micWhileAiSpeaks.description,
             fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        if (turnMode == TurnMode.SERVER_VAD) {
+        if (draft.turnMode == TurnMode.SERVER_VAD) {
             Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = "等多久算你说完了",
@@ -470,15 +444,17 @@ fun AiSettingsScreen(
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SilenceWait.entries.forEachIndexed { index, w ->
                     SegmentedButton(
-                        selected = silenceWait == w,
-                        onClick = { silenceWait = w },
+                        selected = draft.silenceWait == w,
+                        onClick = { draft.silenceWait = w },
                         shape = SegmentedButtonDefaults.itemShape(
                             index = index,
                             count = SilenceWait.entries.size,
                         ),
                         colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = MaterialTheme.colorScheme.primary,
-                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                            // 选中态用**品牌浅粉**配深墨蓝字（7.9:1）——
+                            // 描边档的粉只有 3.9:1，当底色字看不清。
+                            activeContainerColor = MaterialTheme.colorScheme.secondary,
+                            activeContentColor = MaterialTheme.colorScheme.onSecondary,
                         ),
                     ) {
                         Text(w.label, fontSize = 11.sp)
@@ -507,7 +483,7 @@ fun AiSettingsScreen(
                         error = null
                         testing = true
                         testResult = null
-                        controller.testConnection(currentSettings()) { result ->
+                        controller.testConnection(draft.toSettings()) { result ->
                             testing = false
                             testResult = result
                         }
@@ -527,15 +503,23 @@ fun AiSettingsScreen(
                         error = v
                     } else {
                         error = null
-                        controller.saveSettings(currentSettings())
-                        onDone()
+                        val saved2 = draft.toSettings()
+                        controller.saveSettings(saved2)
+                        // 草稿对齐到**存下去**的值（trim 过的），下次进来看到的就是它。
+                        draft.load(saved2)
                     }
                 },
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 52.dp),
+                // 品牌浅粉配深墨蓝字（7.9:1）——
+                // 描边档的粉当底色只有 3.9:1，字看不清。
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                ),
             ) {
-                Text(if (canGoBack) "保存" else "保存并开始", fontSize = 13.sp)
+                Text("保存", fontSize = 13.sp)
             }
         }
         Text(
@@ -560,18 +544,24 @@ fun AiSettingsScreen(
         }
 
         SettingsGroup("对话")
+        TextButton(
+            onClick = { controller.clearConversation() },
+            modifier = Modifier.heightIn(min = 40.dp),
+        ) {
+            Text("清空对话", fontSize = 12.sp)
+        }
         SwitchRow(
             title = "AI 先开口",
             description = "接通后 AI 会先打个招呼，问你今天想聊点什么；" +
                 "不想它先说话就关掉，改成等你先开口。",
-            checked = greetingEnabled,
-            onCheckedChange = { greetingEnabled = it },
+            checked = draft.greetingEnabled,
+            onCheckedChange = { draft.greetingEnabled = it },
         )
         SwitchRow(
             title = "音高参考",
             description = "把上一轮的音高/音域摘要附在系统提示里，AI 可以顺带提一句。",
-            checked = includePitch,
-            onCheckedChange = { includePitch = it },
+            checked = draft.includePitch,
+            onCheckedChange = { draft.includePitch = it },
         )
 
         Text(
@@ -583,15 +573,17 @@ fun AiSettingsScreen(
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             AiLanguage.entries.forEachIndexed { index, lang ->
                 SegmentedButton(
-                    selected = language == lang,
-                    onClick = { language = lang },
+                    selected = draft.language == lang,
+                    onClick = { draft.language = lang },
                     shape = SegmentedButtonDefaults.itemShape(
                         index = index,
                         count = AiLanguage.entries.size,
                     ),
                     colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = MaterialTheme.colorScheme.primary,
-                        activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                        // 选中态用**品牌浅粉**配深墨蓝字（7.9:1）——
+                        // 描边档的粉只有 3.9:1，当底色字看不清。
+                        activeContainerColor = MaterialTheme.colorScheme.secondary,
+                        activeContentColor = MaterialTheme.colorScheme.onSecondary,
                     ),
                 ) {
                     Text(lang.label, fontSize = 12.sp)
@@ -602,7 +594,7 @@ fun AiSettingsScreen(
         SettingsGroup("隐私")
         Text(
             text = "本 App 不把练习音频写入磁盘，也不上传到自己的服务器。" +
-                "接通会话时，麦克风音频会**持续**发给你上面填的百炼服务；" +
+                "接通会话时，麦克风音频会持续发给你上面填的百炼服务；" +
                 "断开会话就停止发送。对话内容不保存到磁盘，退出 App 即清空。",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -620,9 +612,9 @@ fun AiSettingsScreen(
         )
 
         Spacer(Modifier.height(8.dp))
-        if (!canGoBack) {
+        if (!configured) {
             Text(
-                text = "填好之后点「保存并开始」，回到监测页就能用它说话了。",
+                text = "填好之后点「保存」，回到监测页就能用它说话了。",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -666,6 +658,21 @@ private fun SwitchRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            // 打开时是**品牌浅粉的轨道 + 白色圆钮**。
+            //
+            // 钮用白色而不是深墨蓝 —— 深墨蓝在粉底上看着像个黑疙瘩
+            // （用户反馈过）。白钮在粉色上最清爽，也和 iOS 的开关一个样。
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = MaterialTheme.colorScheme.secondary,
+                checkedBorderColor = MaterialTheme.colorScheme.secondary,
+                uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+            ),
+        )
     }
 }

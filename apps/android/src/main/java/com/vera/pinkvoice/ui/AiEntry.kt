@@ -35,14 +35,15 @@ data class AiUiState(
  *
  * @param uiState 状态。主版拿不到这个（返回 null），AI 版用它订阅。
  * @param onToggle 开关对话（接通 / 挂断）。
- * @param settingsSlot 设置面板里的「AI 对话」分组。
- *   渲染时把 [onOpen] 传下去 —— 点了就打开 AI 设置页。
- * @param settingsContent AI 设置页。盖在内容区上显示，
- *   [onDone] 是「设置好了，退回去」的回调。
+ * @param settingsHeader 设置面板最下面的 **AI 分组标题行**（可折叠）。
+ *   渲染时把 [expanded] 和 [onToggle] 传下去 —— 点它展开/收起 AI 设置。
+ * @param settingsContent AI 设置的**内容**（展开后显示在标题行下面）。
+ *   它是**就地铺开**的，不是另一个页面 —— 所以这里没有标题栏，
+ *   内容自己管布局。
  */
 class AiEntry(
     val uiState: StateFlow<AiUiState>,
     val onToggle: () -> Unit,
-    val settingsSlot: @Composable (onOpen: () -> Unit) -> Unit,
-    val settingsContent: @Composable (onDone: () -> Unit) -> Unit,
+    val settingsHeader: @Composable (expanded: Boolean, onToggle: () -> Unit) -> Unit,
+    val settingsContent: @Composable () -> Unit,
 )

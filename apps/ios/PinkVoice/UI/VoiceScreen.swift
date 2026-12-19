@@ -381,7 +381,7 @@ struct VoiceScreen: View {
                 //
                 // 之前是直接给上下限加固定 Hz 值（`高度 × 0.4`），
                 // 在频率轴（对数）上等价于"改变缩放"而不是"平移"——
-                // 80–270 往上拖 100 pt 会变成 40–230，看起来是放大了。
+                // 90–300 往上拖 100 pt 会变成 41–232，看起来是放大了。
                 DragGesture(minimumDistance: 8)
                     .onChanged { value in
                         // translation 是**累计**位移，所以每帧的增量 = 本次 − 上次。

@@ -355,17 +355,19 @@ final class PinkVoiceModel: ObservableObject {
     /// 频率范围下限（Hz）。
     /// 默认频率范围。
     ///
-    /// ## 和 Android 现在不一样了
+    /// ## 和 Android 保持一致
     ///
     /// 以前这里是 80–270，和 Android 的 `rememberFrequencyRange(defaultMin, defaultMax)`
-    /// （80f / 270f）**一样**。现在改成 **90–280** ——
-    /// Android 那边还是老值，两端的默认视野因此差了一档。
-    /// 要对齐的话改 `FrequencyRange.kt` 的默认参数。
+    /// （80f / 270f）**一样**；后来 iOS 这边先改成了 90–280，
+    /// Android 那边还是老值，两端的默认视野差了一档。
+    ///
+    /// 现在两端都是 **90–300** —— 同一段录音在两个手机上看起来一样。
+    /// 要改的话改 `FrequencyRange.kt` 的默认参数。
     ///
     /// 这几个数字以前在界面里抄了 5 份（复位、判「有没有改过」、持久化默认值……），
     /// 任何一处改漏都会让「复位」和「改过没有」对不上。现在只有这一份。
     static let defaultRangeMin: Double = 90
-    static let defaultRangeMax: Double = 280
+    static let defaultRangeMax: Double = 300
 
     @Published var rangeMin: Double = PinkVoiceModel.defaultRangeMin {
         didSet { Prefs.setRangeMin(rangeMin) }
@@ -386,7 +388,7 @@ final class PinkVoiceModel: ObservableObject {
     /// 频率轴是**对数**的（人耳对音高是等比感知）。
     /// 之前是直接给上下限加一个固定的 Hz 值（`高度 × 0.4`）——
     /// 跨度不变的线性平移，落在对数轴上等价于**改变了缩放级别**：
-    /// 80–270 往上拖 100 pt 会变成 40–230，看起来是"放大了"而不是"平移了"。
+    /// 90–300 往上拖 100 pt 会变成 41–232，看起来是"放大了"而不是"平移了"。
     ///
     /// Android 一直是在对数空间平移的（`FrequencyRange.pan`），
     /// 这里对齐。
