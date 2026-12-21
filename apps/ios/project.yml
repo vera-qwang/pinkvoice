@@ -16,11 +16,10 @@ settings:
     # App Store Connect 的 CFBundleShortVersionString 不接受任何别的字符，
     # "1.0.0-beta1" 会被直接拒收（Invalid CFBundleShortVersionString）。
     # beta 的身份由 build 号和 TestFlight 里的标注体现。
-    MARKETING_VERSION: "1.0.0"
-    # build 14 已上传 TestFlight（2026-12-19，1.0.0-beta1：回放游标 / iOS 音频链 /
-    # 间距统一 / 频率音名）。
-    # 15 是下一次上传的号 —— 同一个 build 号传第二次会被 App Store Connect 拒收。
-    CURRENT_PROJECT_VERSION: "15"
+    MARKETING_VERSION: "1.0.1"
+    # 1.0.1 build 1 已上传 TestFlight（2026-12-21）。
+    # 2 是下一次上传的号；同一个版本轨道里不能倒退或重复。
+    CURRENT_PROJECT_VERSION: "2"
     # ---- 共享核心的 framework（两个 target 都要）----
     #
     # 放在**项目级**而不是 PinkVoice target 级 ——
