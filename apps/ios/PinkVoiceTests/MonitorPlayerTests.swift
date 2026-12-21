@@ -73,4 +73,22 @@ final class MonitorPlayerTests: XCTestCase {
 
         XCTAssertEqual(monitor.scheduledCount, 0, "没开始就不该有声音")
     }
+
+    /// 一次写入超过 8192 帧时，不能按 count 直接越界写固定缓冲，
+    /// 也不能因为拆块而把整段检查丢掉。
+    func testOversizedBlockIsSplitWithoutCrashing() {
+        let engine = AVAudioEngine()
+        let monitor = MonitorPlayer(engine: engine)
+        monitor.prepare()
+        monitor.start()
+
+        let frames = 9600
+        monitor.write([Float](repeating: 0.25, count: frames), count: frames)
+
+        XCTAssertGreaterThanOrEqual(
+            monitor.scheduledCount,
+            2,
+            "9600 帧应该被分成多块排给播放器，而不是在 8192 处越界"
+        )
+    }
 }

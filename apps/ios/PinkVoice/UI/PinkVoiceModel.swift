@@ -227,6 +227,13 @@ final class PinkVoiceModel: ObservableObject {
     @Published private(set) var curveTimeShiftNs: Int64 = 0
     nonisolated let curveTimeShift = CurveTimeShift()
 
+    /// 采集/回放/停止等用户意图的代次。
+    ///
+    /// 路由变化后的重启在后台慢跑，期间用户可能按了停止、开始或回放。
+    /// 每次意图变化都 `bump()` 一下；后台任务在操作引擎前和发布状态前
+    /// 都要检查自己捕获的代次是否仍是当前值，过期就彻底放弃。
+    nonisolated let captureGeneration = CaptureGeneration()
+
     /// 回放播放进度（0...1）。由 30 Hz 的界面刷新从播放器取实际播放位置。
     @Published private(set) var replayProgress: Double = 0
 
@@ -583,10 +590,16 @@ final class PinkVoiceModel: ObservableObject {
                     // 可靠的顺序只有一种：**立即同步停引擎**（这一步很快），
                     // 然后交给 `restartCapture` 在后台「重建 → 启动 → 恢复返听」。
                     // 返听由那次重建的收尾统一恢复，这里不要提前开。
-                    if !self.isRestartingCapture {
-                        self.engine.stop()
-                        self.scheduleCaptureRestart()
+                    if self.isRestartingCapture {
+                        return
                     }
+
+                    // 新的路由变化：让旧意图失效，再停引擎、防抖重启。
+                    // 重启进行中产生的路由通知直接忽略（否则我们自己
+                    // setActive / engine.start 发出的通知会触发重启死循环）。
+                    self.captureGeneration.bump()
+                    self.engine.stop()
+                    self.scheduleCaptureRestart()
                 }
             }
         }
@@ -639,6 +652,9 @@ final class PinkVoiceModel: ObservableObject {
                     // **把状态收干净**，不要停在「监听中」。
                     // 系统已经停了 IO，这里再 stop 只是收尾（幂等）。
                     let wasRunning = self.state.isRunning
+                    self.captureGeneration.bump()
+                    self.routeRestartWorkItem?.cancel()
+                    self.routeRestartWorkItem = nil
                     self.engine.monitor.stop()
                     self.engine.stop()
                     AudioSession.deactivate()
@@ -705,6 +721,11 @@ final class PinkVoiceModel: ObservableObject {
             return
         }
 
+        // 这是新的“当前采集意图”：让仍在后台跑的路由重启立刻过期。
+        captureGeneration.bump()
+        routeRestartWorkItem?.cancel()
+        routeRestartWorkItem = nil
+
         do {
             try AudioSession.configure(allowBluetooth: true)
             analyzer.reset()
@@ -739,6 +760,12 @@ final class PinkVoiceModel: ObservableObject {
     /// 停止监听。
     func stop() {
         guard state.isRunning else { return }
+        // 先让后台重启过期，再拆引擎。否则它稍后启动成功会把状态改回
+        // `.running`，而这里的刷新定时器已经停了 —— 界面就永久冻住。
+        captureGeneration.bump()
+        routeRestartWorkItem?.cancel()
+        routeRestartWorkItem = nil
+
         // 回放也要停 —— `engine.stop()` 里会做，这里显式写一遍意图。
         isReplaying = false
         replayFreezeNs = nil
@@ -850,7 +877,12 @@ final class PinkVoiceModel: ObservableObject {
     /// - Returns: 没录到声音就放不了。
     @discardableResult
     func startReplay() -> Bool {
-        guard state.isRunning else { return false }
+        // 路由重启还在后台操作引擎时别开始回放：即便有 lifecycle 锁，
+        // 让两个状态机同时改会话/播放器也只会产生更难解释的中间状态。
+        guard state.isRunning, !isRestartingCapture else { return false }
+
+        // 回放期间禁止后台采集重启冒出来；让任何进行中的重启立即过期。
+        captureGeneration.bump()
 
         // ## 先把「正在回放」立起来 —— **在动会话之前**
         //
@@ -998,6 +1030,7 @@ final class PinkVoiceModel: ObservableObject {
         replayProgress = 0
         replayCursorStart = 0
         guard isReplaying else { return }
+        captureGeneration.bump()
         engine.replay.stop()
         isReplaying = false
 
@@ -1058,6 +1091,8 @@ final class PinkVoiceModel: ObservableObject {
         }
         guard state.isRunning, !isRestartingCapture else { return }
         isRestartingCapture = true
+        let generationBox = captureGeneration
+        let generation = generationBox.current()
         NSLog("[PVPerf] restart capture (reconfigure=%@ preserveHistory=%@)",
               reconfigureSession ? "Y" : "N", preserveHistory ? "Y" : "N")
 
@@ -1077,25 +1112,31 @@ final class PinkVoiceModel: ObservableObject {
         let analyzer = self.analyzer
         let t0 = DispatchTime.now().uptimeNanoseconds
         audioRestartQueue.async { [weak self] in
-            engine.stop()
-            if reconfigureSession {
-                // 从 `.playback` 切回录音通道（回放结束后走这里）。
-                //
-                // **必须先 deactivate**：会话还处于激活状态时改类别，
-                // 系统的输入处理（`.measurement` 模式）不会真正生效 ——
-                // 真机实测：切回来后环境底噪的 rms 从 0.0003 跳到 0.0076
-                //（放大约 20 倍，说明系统 AGC 又开上了），
-                // 于是 100 Hz 嗡声越过门限被当成音高，读数全是错的。
-                AudioSession.deactivate()
-                try? AudioSession.configure(allowBluetooth: true)
-            }
-            engine.rebuildEngine()
-            if preserveHistory {
-                // 回放结束后继续显示刚冻结的那段曲线，只清掉流式滤波/检测器
-                // 里的半帧；全部清空会把屏幕上刚恢复的曲线一起抹掉。
-                analyzer.resetStreaming()
-            } else {
-                analyzer.reset()
+            // “代次仍有效”和“操作引擎”必须放在同一个 lifecycle 临界区里：
+            // 如果只是在外面 check 一下，主线程可能在 check 和真正 rebuild/
+            // installTap 之间把停止操作插进来。
+            engine.withLifecycleLock {
+                guard generationBox.isCurrent(generation) else { return }
+                engine.stop()
+                if reconfigureSession {
+                    // 从 `.playback` 切回录音通道（回放结束后走这里）。
+                    //
+                    // **必须先 deactivate**：会话还处于激活状态时改类别，
+                    // 系统的输入处理（`.measurement` 模式）不会真正生效 ——
+                    // 真机实测：切回来后环境底噪的 rms 从 0.0003 跳到 0.0076
+                    //（放大约 20 倍，说明系统 AGC 又开上了），
+                    // 于是 100 Hz 嗡声越过门限被当成音高，读数全是错的。
+                    AudioSession.deactivate()
+                    try? AudioSession.configure(allowBluetooth: true)
+                }
+                engine.rebuildEngine()
+                if preserveHistory {
+                    // 回放结束后继续显示刚冻结的那段曲线，只清掉流式滤波/检测器
+                    // 里的半帧；全部清空会把屏幕上刚恢复的曲线一起抹掉。
+                    analyzer.resetStreaming()
+                } else {
+                    analyzer.reset()
+                }
             }
 
             // **带重试**：刚切完会话时输入设备还没就绪
@@ -1104,9 +1145,16 @@ final class PinkVoiceModel: ObservableObject {
             var failure: String?
             var started = false
             for attempt in 0..<8 {
+                guard generationBox.isCurrent(generation) else { break }
                 do {
-                    try engine.start()
-                    started = true
+                    let launched = try engine.withLifecycleLock { () throws -> Bool in
+                        guard generationBox.isCurrent(generation) else { return false }
+                        try engine.start()
+                        return true
+                    }
+                    if launched {
+                        started = true
+                    }
                     break
                 } catch {
                     failure = error.localizedDescription
@@ -1122,6 +1170,15 @@ final class PinkVoiceModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.isRestartingCapture = false
+
+                // 后台重启期间用户已经停止/开始/回放/打断：这次结果作废。
+                // 尤其不能覆盖 `.idle` 或重新 applyMonitoring。
+                guard self.captureGeneration.isCurrent(generation) else {
+                    NSLog("[PVPerf] restart capture discarded (stale)")
+                    return
+                }
+                guard self.state.isRunning, !self.isReplaying else { return }
+
                 if let failure = failureMessage {
                     NSLog("[PVPerf] restart capture failed in %.0f ms: %@", ms, failure)
                     self.state = .failed(failure)

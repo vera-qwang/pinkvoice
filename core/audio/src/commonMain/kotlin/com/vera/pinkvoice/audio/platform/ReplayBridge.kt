@@ -72,13 +72,22 @@ class ReplayBridge(
     fun record(samples: FloatArray, count: Int) {
         if (count <= 0) return
         val bytes = pcm16Bytes
-        val n = minOf(count, samples.size, bytes.size / 2)
-        for (i in 0 until n) {
-            val v = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt()
-            bytes[i * 2] = (v and 0xFF).toByte()
-            bytes[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+        val total = minOf(count, samples.size)
+        val chunkCapacity = bytes.size / 2
+        var offset = 0
+
+        // `pcm16Bytes` 只是编码暂存区，不是单次录制的上限。
+        // 一块超过它时继续循环，把剩下的帧也送进 30 秒环形队列。
+        while (offset < total) {
+            val n = minOf(total - offset, chunkCapacity)
+            for (i in 0 until n) {
+                val v = (samples[offset + i].coerceIn(-1f, 1f) * 32767f).toInt()
+                bytes[i * 2] = (v and 0xFF).toByte()
+                bytes[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+            }
+            recorder.write(bytes, 0, n * 2)
+            offset += n
         }
-        recorder.write(bytes, 0, n * 2)
     }
 
     /** 录音缓冲的复用区（避免每次分配）。 */

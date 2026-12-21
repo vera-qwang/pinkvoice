@@ -74,3 +74,33 @@ final class CurveTimeShift: @unchecked Sendable {
         lock.unlock()
     }
 }
+
+/// 采集生命周期代次。
+///
+/// UI 先改变状态（例如用户按了停止），后台重启任务必须能立刻知道自己
+/// 已经过期：否则它稍后启动成功后，会把刚刚停掉的引擎/界面又改回运行中。
+/// 代次要在主线程和后台上都能安全读写，所以不放在 `@MainActor` 的属性里。
+final class CaptureGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+
+    func current() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    @discardableResult
+    func bump() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        value &+= 1
+        return value
+    }
+
+    func isCurrent(_ generation: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value == generation
+    }
+}

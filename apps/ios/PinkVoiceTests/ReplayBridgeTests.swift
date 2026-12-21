@@ -42,6 +42,25 @@ final class ReplayBridgeTests: XCTestCase {
         XCTAssertEqual(Int(bridge.readReplaySamples(maxSamples: Int32(4096)).size), 0)
     }
 
+    /// 一次 record 的块超过编码暂存区的 8192 帧时，必须循环写进
+    /// 环形队列，不能静默截掉尾部。
+    func testRecordKeepsAllFramesOfOversizedBlock() {
+        let bridge = ReplayBridge(capacityBytes: 48_000 * 2 * 30)
+        let frames = 9600
+        let kotlin = KotlinFloatArray(size: Int32(frames))
+        for i in 0..<frames {
+            kotlin.set(index: Int32(i), value: 0.25)
+        }
+
+        bridge.record(samples: kotlin, count: Int32(frames))
+
+        XCTAssertEqual(
+            Int(bridge.recordedBytes()),
+            frames * 2,
+            "一次超过 8192 帧的 record 不能把尾部截在 pcm16Bytes 暂存区里"
+        )
+    }
+
     /// 降噪强度为 0 时**完全透明**（原样返回）。
     func testNoiseGateIsTransparentAtZero() {
         let gate = NoiseGateBridge(sampleRate: 48000)

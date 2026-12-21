@@ -199,7 +199,8 @@ final class MonitorPlayer {
     ///   - samples: 采集到的样本
     ///   - count: 有效样本数
     func write(_ samples: [Float], count: Int) {
-        guard isRunning, count > 0 else { return }
+        let total = min(count, samples.count)
+        guard isRunning, total > 0 else { return }
 
         // **不做任何二次处理** —— 电平交给系统 AGC。
         //
@@ -220,85 +221,94 @@ final class MonitorPlayer {
         //
         // 音量 >100% 的部分仍然是软件增益（硬件音量上限 1.0）。
         let gain = max(1, min(VoiceProcessingChain.maxGain, volume))
-        if gain > 1.001 {
-            for i in 0..<count {
-                sourceScratch[i] = samples[i] * gain
-            }
-            limiter.process(&sourceScratch, count: count)
-        } else {
-            for i in 0..<count {
-                sourceScratch[i] = samples[i]
-            }
-        }
-        let source = sourceScratch
-        let n = count
-        guard n > 0 else { return }
+        // `sourceScratch` 是复用的工作区，不是「一整块采集数据」的容器。
+        // 每块也不超过一个池 buffer，处理完一块再处理下一块 ——
+        // 这样任意大小的输入块都不会写越 8192 个元素，且不用在音频线程分配。
+        let chunkLimit = min(sourceScratch.count, Int(framesPerBuffer))
+        var sourceOffset = 0
+        while sourceOffset < total {
+            let chunkCount = min(total - sourceOffset, chunkLimit)
 
-        // **分块**：一块装不下就排多块。
-        //
-        // 不这么做的话，`min(块大小, 容量)` 会把超出的部分直接丢掉 ——
-        // 采集块偶尔比缓冲容量大（tap 的块大小不保证恒定），
-        // 丢掉就是断续。
-        var offset = 0
-        while offset < n {
-            lock.lock()
-            // 池空 = 播放线程跟不上 → 丢剩下的。
-            guard let buffer = pool.popLast() else {
-                lock.unlock()
-                return
+            if gain > 1.001 {
+                for i in 0..<chunkCount {
+                    sourceScratch[i] = samples[sourceOffset + i] * gain
+                }
+                // limiter 是属性，状态会跨块保留 —— 不能每块重新创建。
+                limiter.process(&sourceScratch, count: chunkCount)
+            } else {
+                for i in 0..<chunkCount {
+                    sourceScratch[i] = samples[sourceOffset + i]
+                }
             }
-            inFlight += 1
-            scheduledCount += 1
-            lock.unlock()
 
-            guard let channelData = buffer.floatChannelData else {
-                // 拿不到通道数据 = 这块用不了：还回去，别漏掉。
+            // **分块**：一块装不下就排多块。
+            //
+            // 不这么做的话，`min(块大小, 容量)` 会把超出的部分直接丢掉 ——
+            // 采集块偶尔比缓冲容量大（tap 的块大小不保证恒定），
+            // 丢掉就是断续。
+            var offset = 0
+            while offset < chunkCount {
                 lock.lock()
-                inFlight -= 1
-                pool.append(buffer)
-                lock.unlock()
-                return
-            }
-            let frames = min(n - offset, Int(buffer.frameCapacity))
-            buffer.frameLength = AVAudioFrameCount(frames)
-            for i in 0..<frames {
-                channelData[0][i] = source[offset + i]
-            }
-
-            // 播完还回池子。
-            //
-            // ## **绝不能在这里（tap 回调 / 音频线程）直接 scheduleBuffer**
-            //
-            // tap 回调是 `AVAudioEngine` 的 `RealtimeMessenger` 调的 ——
-            // 它调用回调时**握着**自己的锁；而 `scheduleBuffer` 要拿引擎的图锁。
-            // 主线程的 `removeTap`（路由变化 → `engine.stop()` → `teardown()`）
-            // 正好反过来：拿着图锁等 `RealtimeMessenger` 的锁。
-            // 两边一交叉就死锁，主线程卡满 5 秒会被看门狗杀掉
-            //（`0x8BADF00D`，build 12 真机实测：监听中插拔耳机）。
-            //
-            // 所以 `scheduleBuffer` 一律扔到 `controlQueue`（串行）上做 ——
-            // 和 `play()` / `stop()` 同一条队列，顺序和结束后的清理都由它保证。
-            // 音频线程只负责填 buffer，不碰引擎。
-            controlQueue.async { [weak self] in
-                guard let self else { return }
-                // 停止之后才轮到的调度：把 buffer 还回池子，不要再排。
-                guard self.isRunning else {
-                    self.lock.lock()
-                    self.inFlight -= 1
-                    self.pool.append(buffer)
-                    self.lock.unlock()
+                // 池空 = 播放线程跟不上 → 丢剩下的。
+                guard let buffer = pool.popLast() else {
+                    lock.unlock()
                     return
                 }
-                self.player.scheduleBuffer(buffer) { [weak self] in
-                    guard let self else { return }
-                    self.lock.lock()
-                    self.inFlight -= 1
-                    self.pool.append(buffer)
-                    self.lock.unlock()
+                inFlight += 1
+                scheduledCount += 1
+                lock.unlock()
+
+                guard let channelData = buffer.floatChannelData else {
+                    // 拿不到通道数据 = 这块用不了：还回去，别漏掉。
+                    lock.lock()
+                    inFlight -= 1
+                    pool.append(buffer)
+                    lock.unlock()
+                    return
                 }
+                let frames = min(chunkCount - offset, Int(buffer.frameCapacity))
+                buffer.frameLength = AVAudioFrameCount(frames)
+                for i in 0..<frames {
+                    channelData[0][i] = sourceScratch[offset + i]
+                }
+
+                // 播完还回池子。
+                //
+                // ## **绝不能在这里（tap 回调 / 音频线程）直接 scheduleBuffer**
+                //
+                // tap 回调是 `AVAudioEngine` 的 `RealtimeMessenger` 调的 ——
+                // 它调用回调时**握着**自己的锁；而 `scheduleBuffer` 要拿引擎的图锁。
+                // 主线程的 `removeTap`（路由变化 → `engine.stop()` → `teardown()`）
+                // 正好反过来：拿着图锁等 `RealtimeMessenger` 的锁。
+                // 两边一交叉就死锁，主线程卡满 5 秒会被看门狗杀掉
+                //（`0x8BADF00D`，build 12 真机实测：监听中插拔耳机）。
+                //
+                // 所以 `scheduleBuffer` 一律扔到 `controlQueue`（串行）上做 ——
+                // 和 `play()` / `stop()` 同一条队列，顺序和结束后的清理都由它保证。
+                // 音频线程只负责填 buffer，不碰引擎。
+                controlQueue.async { [weak self] in
+                    guard let self else { return }
+                    // 停止之后才轮到的调度：把 buffer 还回池子，不要再排。
+                    guard self.isRunning else {
+                        self.lock.lock()
+                        self.inFlight -= 1
+                        self.pool.append(buffer)
+                        self.lock.unlock()
+                        return
+                    }
+                    self.player.scheduleBuffer(buffer) { [weak self] in
+                        guard let self else { return }
+                        self.lock.lock()
+                        self.inFlight -= 1
+                        self.pool.append(buffer)
+                        self.lock.unlock()
+                    }
+                }
+
+                offset += frames
             }
 
-            offset += frames
+            sourceOffset += chunkCount
         }
     }
 

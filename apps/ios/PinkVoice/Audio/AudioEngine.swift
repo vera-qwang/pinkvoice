@@ -91,6 +91,25 @@ final class AudioEngine: @unchecked Sendable {
     /// （见 `rebuildEngine`）—— 这是唯一可靠的办法。
     private var engine = AVAudioEngine()
 
+    /// 串行化音频图的创建、启动和销毁。
+    ///
+    /// 生命周期操作现在可能来自主线程（用户操作）和后台（路由变化后的重启）。
+    /// 之前只靠“调用方串行发起”的约定；但用户在后台重启期间按停止/回放会
+    /// 直接并发操作同一个 `AVAudioEngine`，可能出现两个线程同时 rebuild/installTap。
+    /// 这里用递归锁守住整个生命周期；递归是因为 `start()` 内部会调用
+    /// `rebuildEngine()` / `teardown()`。重试之间的 `Thread.sleep` 不在锁内。
+    private let lifecycleLock = NSRecursiveLock()
+
+    /// 在音频生命周期锁内执行一段需要跨多次引擎调用的工作。
+    ///
+    /// 后台重启任务用它把“代次仍然有效”和“这次引擎操作”放在同一个临界区里，
+    /// 避免检查之后、真正调用之前，主线程已经把这次重启取消掉。
+    func withLifecycleLock<T>(_ body: () throws -> T) rethrows -> T {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return try body()
+    }
+
     /// 给「别的播放器」用的引擎句柄。
     var playerEngine: AVAudioEngine { engine }
 
@@ -114,6 +133,9 @@ final class AudioEngine: @unchecked Sendable {
     ///
     /// **必须在主线程调用**（要动音频图和播放器节点）。
     func rebuildEngine() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         // 录音环挂在 `ReplayPlayer` 里，重建整个换新会把录音丢掉 ——
         // 真机实测：不回放前重建一次引擎，回放就变成「没有数据」。
         let oldReplay = replay
@@ -190,6 +212,9 @@ final class AudioEngine: @unchecked Sendable {
     /// 回放期间用它 —— 音频线程不再回调，也就不会和播放器抢锁
     ///（真机实测过那种卡死）。
     func suspendCapture() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         guard tapInstalled else { return }
         engine.inputNode.removeTap(onBus: 0)
         tapInstalled = false
@@ -198,13 +223,98 @@ final class AudioEngine: @unchecked Sendable {
         #endif
     }
 
-    /// 恢复采集：把 tap 重新装上（引擎一直在跑，不需要重建）。
+    /// 恢复采集：在**仍在运行的引擎**上重新安装 input tap。
+    ///
+    /// 不能直接调用 `start()`：`suspendCapture()` 只摘 tap、不停止引擎，
+    /// 所以 `isRunning` 仍为 true，而 `start()` 一进门就会因为 `isRunning`
+    /// 提前返回 —— 结果是日志说“capture resumed”，却没有任何新样本。
+    /// 这里只重建转换器和 tap，不重建整张图，保留当前播放器及音量状态。
     func resumeCapture() throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         guard !tapInstalled else { return }
-        try start()
+
+        // 引擎真的已经停了（路由变化/打断等）才走完整重建路径。
+        // 先清掉残留的 isRunning，否则 start() 仍会直接早退。
+        guard isRunning, engine.isRunning else {
+            isRunning = false
+            try start()
+            return
+        }
+
+        guard let format = AudioEngine.validatedTapFormat(engine: engine) else {
+            throw AudioEngineError.inputUnavailable
+        }
+        try installCaptureTap(format: format)
+        captureSampleIndex = 0
+
         #if DEBUG
         NSLog("[PVPerf] capture resumed")
         #endif
+    }
+
+    /// 在当前 `engine.inputNode` 上安装采集 tap。
+    ///
+    /// 只负责转换器 + tap，不重建引擎、不启动引擎；`start()` 和
+    /// `resumeCapture()` 共用，避免两条安装路径的格式/容量规则漂移。
+    private func installCaptureTap(format: AVAudioFormat) throws {
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw AudioEngineError.inputUnavailable
+        }
+
+        // 采集速率**不是 App 能定的** —— 它由当前的音频路由决定：
+        // 内置麦是 48 kHz，插上 AirPods 走蓝牙 HFP 链路就变成 24 kHz。
+        //
+        // 共享核心（`PitchPipeline`）是按 48 kHz 写死的
+        // （FIR 的抽头数与截止频率都按 48 kHz 算），
+        // 所以这里**统一转成 48 kHz** 再往下游送 ——
+        // 核心一行都不用改，读数也和 Android 必然一致。
+        //
+        // （以前这里是直接抛「采样率不对」——
+        //  结果是插上 AirPods 整个 App 就用不了。路由是用户的行为，
+        //  App 不该因为它罢工。）
+        let input = engine.inputNode
+        tapFrames = AudioEngine.tapFrames(for: format.sampleRate)
+        guard let converter = CaptureConverter(
+            inputFormat: format,
+            targetRate: AudioSession.sampleRate,
+            maxInputFrames: AudioEngine.converterCapacityFrames(for: Int(tapFrames))
+        ) else {
+            throw AudioEngineError.unsupportedFormat(format)
+        }
+        self.converter = converter
+        tapFormatResolved = format
+
+        // 在输入节点上装 tap。
+        //
+        // ## 为什么是 4800 帧（改不动）
+        //
+        // iPhone 15 Pro Max / iOS 26.6 实测：输入 tap **每次给 4800 帧**
+        // （48 kHz 下 = 100 ms）。下面这些都试过，全部无效：
+        //
+        // - `installTap(bufferSize: 1024)` → 照样 4800；
+        // - `setPreferredIOBufferDuration` 20/10/5 ms → 会话采纳了（ioBuffer=5 ms），
+        //   tap 照样 4800；
+        // - 把输入接到 mixer、在 mixer 上装 tap（想让它跟 5 ms 渲染周期走）
+        //   → **音频路由直接坏掉**（inputs=[]，麦克风没了），已回退。
+        //
+        // 结论：内置麦的输入缓冲是系统定死的。要更细的块只能换 Core Audio
+        // 的 RemoteIO AudioUnit（不在 AVAudioEngine 这条路上）。
+        // 上一次失败留下的残局，先清掉（见 `tapInstalled` 的说明）。
+        if tapInstalled {
+            input.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+
+        input.installTap(onBus: 0, bufferSize: tapFrames, format: format) { [weak self] buffer, _ in
+            self?.handle(buffer: buffer)
+        }
+        tapInstalled = true
+
+        // 返听通道要先准备好（池子填满），
+        // 否则引擎一起手就有数据要写，池子空的就得丢第一块。
+        monitor.prepare()
     }
 
     /// 纯播放模式启动（回放用）：**不装 input tap**。
@@ -215,6 +325,9 @@ final class AudioEngine: @unchecked Sendable {
     ///
     /// 录音不会丢：`rebuildEngine()` 会把录音整体搬过去。
     func startPlaybackOnly() throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         guard !isRunning else { return }
         rebuildEngine()
         engine.prepare()
@@ -226,6 +339,9 @@ final class AudioEngine: @unchecked Sendable {
     }
 
     func start() throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         guard !isRunning else { return }
 
         // **每次都从一张全新的音频图开始**。
@@ -257,58 +373,8 @@ final class AudioEngine: @unchecked Sendable {
             throw AudioEngineError.inputUnavailable
         }
         // 重建过引擎就必须重新取节点，否则装 tap 还是旧节点。
-        let input = engine.inputNode
-
-        // 采集速率**不是 App 能定的** —— 它由当前的音频路由决定：
-        // 内置麦是 48 kHz，插上 AirPods 走蓝牙 HFP 链路就变成 24 kHz。
-        //
-        // 共享核心（`PitchPipeline`）是按 48 kHz 写死的
-        // （FIR 的抽头数与截止频率都按 48 kHz 算），
-        // 所以这里**统一转成 48 kHz** 再往下游送 ——
-        // 核心一行都不用改，读数也和 Android 必然一致。
-        //
-        // （以前这里是直接抛「采样率不对」——
-        //  结果是插上 AirPods 整个 App 就用不了。路由是用户的行为，
-        //  App 不该因为它罢工。）
-        tapFrames = AudioEngine.tapFrames(for: format.sampleRate)
-        guard let converter = CaptureConverter(
-            inputFormat: format,
-            targetRate: AudioSession.sampleRate,
-            maxInputFrames: AudioEngine.converterCapacityFrames(for: Int(tapFrames))
-        ) else {
-            throw AudioEngineError.unsupportedFormat(format)
-        }
-        self.converter = converter
-
-        // 在输入节点上装 tap。
-        //
-        // ## 为什么是 4800 帧（改不动）
-        //
-        // iPhone 15 Pro Max / iOS 26.6 实测：输入 tap **每次给 4800 帧**
-        // （48 kHz 下 = 100 ms）。下面这些都试过，全部无效：
-        //
-        // - `installTap(bufferSize: 1024)` → 照样 4800；
-        // - `setPreferredIOBufferDuration` 20/10/5 ms → 会话采纳了（ioBuffer=5 ms），
-        //   tap 照样 4800；
-        // - 把输入接到 mixer、在 mixer 上装 tap（想让它跟 5 ms 渲染周期走）
-        //   → **音频路由直接坏掉**（inputs=[]，麦克风没了），已回退。
-        //
-        // 结论：内置麦的输入缓冲是系统定死的。要更细的块只能换 Core Audio
-        // 的 RemoteIO AudioUnit（不在 AVAudioEngine 这条路上）。
-        // 上一次失败留下的残局，先清掉（见 `tapInstalled` 的说明）。
-        if tapInstalled {
-            input.removeTap(onBus: 0)
-            tapInstalled = false
-        }
-
-        input.installTap(onBus: 0, bufferSize: tapFrames, format: format) { [weak self] buffer, _ in
-            self?.handle(buffer: buffer)
-        }
-        tapInstalled = true
-
-        // 返听通道要先准备好（池子填满），
-        // 否则引擎一起手就有数据要写，池子空的就得丢第一块。
-        monitor.prepare()
+        // 转换器与 tap 的安装在 `installCaptureTap` 里，和 resume 共用。
+        try installCaptureTap(format: format)
 
         engine.prepare()
         do {
@@ -328,6 +394,9 @@ final class AudioEngine: @unchecked Sendable {
     /// `stop()` 和 `start()` 的失败路径共用它 ——
     /// 之前失败路径什么都不清，是「再点一次就崩」的根源。
     func teardown() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -340,6 +409,9 @@ final class AudioEngine: @unchecked Sendable {
 
     /// 停止采集。
     func stop() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         guard isRunning || tapInstalled else { return }
 
         // ## 顺序很重要：**先停引擎，再停播放器**
@@ -524,17 +596,12 @@ final class AudioEngine: @unchecked Sendable {
     /// ## 为什么不能直接用 tap 的**请求值**
     ///
     /// 系统不听 `installTap(bufferSize:)` 的请求 ——
-    /// 实测内置麦每次给 **4800 帧**（见 `docs/ios-port.md` §9.5）。
-    /// 而转换器的输出容量是按「输入帧数 × 采样率比例 + 4096」算的：
+    /// iPhone 15 Pro Max / iOS 26.6 实测：内置麦 48 kHz 每次给 4800 帧；
+    /// AirPods HFP 24 kHz 给 2400 帧，转换后 4800 帧。
+    /// 块大小不是 API 保证，所以这里仍按 `max(tapFrames, 4800)` 留保守余量。
     ///
-    /// | 路由 | 请求 | 实际块 | 需要的输出帧 | 只按请求算的容量 |
-    /// |---|---|---|---|---|
-    /// | 内置麦 48 kHz | 1024 | 4800 | 5224 | 5211（**差 13 帧**） |
-    /// | AirPods HFP 24 kHz | 512 | 4800 | **9600** | 5120（**差一半**） |
-    ///
-    /// 输出缓冲装不下时，`AVAudioConverter` 只吐容量那一点，
-    /// 剩下的输入**当场丢弃** —— 蓝牙下表现就是「捕捉不到声音」
-    /// （输入 24 kHz、比例 2 倍，差得最狠）。
+    /// 输出容量按「输入帧数 × 采样率比例 + 4096」算；输出缓冲装不下时，
+    /// `AVAudioConverter` 只吐容量那一点，剩下的输入会被丢弃。
     private static func converterCapacityFrames(for tapFrames: Int) -> Int {
         max(tapFrames, 4800)
     }
