@@ -47,7 +47,7 @@ struct VoiceScreen: View {
     /// 曲线绘图区高度（平移时把像素换算成对数距离）。
     @State private var curveHeight: CGFloat = 300
 
-    /// 「点左边音名听琴声」的提示。
+    /// 「点格子听琴声」的提示。
     ///
     /// ## 为什么要有这个提示
     ///
@@ -104,7 +104,7 @@ struct VoiceScreen: View {
             SettingsSheet(model: model)
         }
         .task {
-            // 4 秒后收起「点左边音名听琴声」的提示。
+            // 4 秒后收起「点格子听琴声」的提示。
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             showPianoHint = false
         }
@@ -432,15 +432,17 @@ struct VoiceScreen: View {
                         .onEnded { _ in lastMagnification = nil }
                 )
 
-                // 「点左边音名听琴声」的提示：浮在绘图区左上角。
+                // 「点格子听琴声」的提示：浮在绘图区左上角。
                 //
                 // 为什么不放在底部信息条里：那一行已经装了
                 // 「90–300 Hz (B2–D4)」和「10 秒」，
                 // 再塞一句提示会把频率范围挤掉（窄屏上会折行）。
                 if showPianoHint {
-                    Text("点左边音名听琴声")
+                    Text("点格子听琴声")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.axisLabel)
+                        // 别挡住格子上的点击 —— 提示只是一块文字。
+                        .allowsHitTesting(false)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(

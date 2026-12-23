@@ -41,7 +41,7 @@ let axisBottomHeight: CGFloat = 8
 /// 自然音的半音偏移（C D E F G A B）。
 let naturalPitchClasses: Set<Int> = [0, 2, 4, 5, 7, 9, 11]
 
-/// 是自然音（要标音名的那些）。
+/// 是自然音（始终显示音名的那些；升号在空间够时也显示）。
 func isWholeTone(_ midi: Int) -> Bool {
     let pitchClass = ((midi % 12) + 12) % 12
     return naturalPitchClasses.contains(pitchClass)
@@ -77,9 +77,9 @@ func y(for hz: Double, height: CGFloat, range: ClosedRange<Double>) -> CGFloat {
     return CGFloat(1.0 - t) * height
 }
 
-/// 左轴上某个 y 坐标对应哪个音名。
+/// 绘图区里某个 y 坐标对应哪个音名（整块格子区域可点，不只左轴）。
 ///
-/// 取**最近的那个自然音** —— 标签之间有缝，点缝里也给出个答案，
+/// 取**最近的那个半音** —— 标签之间有缝，点缝里也给出个答案，
 /// 比「点不中，什么都没发生」好用。
 ///
 /// - Parameters:
@@ -96,8 +96,9 @@ func noteAtAxisY(
     let plotHeight = max(1, viewHeight - axisBottomHeight)
     var best: Int32?
     var bestDistance = CGFloat.greatestFiniteMagnitude
-    for midi in midiRange(range) where isWholeTone(midi) {
+    for midi in midiRange(range) {
         let hz = 440.0 * pow(2.0, (Double(midi) - 69.0) / 12.0)
+        guard hz >= range.lowerBound, hz <= range.upperBound else { continue }
         let distance = abs(y(for: hz, height: plotHeight, range: range) - yPosition)
         if distance < bestDistance {
             bestDistance = distance

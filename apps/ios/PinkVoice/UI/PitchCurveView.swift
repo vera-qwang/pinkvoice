@@ -151,11 +151,11 @@ struct PitchCurveView: View {
     ///
     /// nil = 不可点（默认）。
     ///
-    /// ## 为什么可点的只有自然音
+    /// ## 可点的音
     ///
-    /// 左轴只给**自然音**标了音名（C3、D3…），
-    /// 升号那些半音只有一条淡淡的网格线、没有标签 ——
-    /// 没有标签的东西点起来是猜谜，所以不做。
+    /// 左轴只标自然音（全标高太挤、太丑）。但**整块格子区域都可点**：
+    /// 点任意 y 都会取最近的半音 —— 升号（F#3…）虽然不标名字，
+    /// 点它那一格照样有声音。
     var onNoteTap: ((Int32) -> Void)? = nil
 
     /// 刚刚点过的音（MIDI 号）—— 给它的标签垫一块底色。
@@ -249,9 +249,10 @@ struct PitchCurveView: View {
                 }
             }
         }
-        // 左边的音名可以点 —— 点了播那个音（钢琴参考音）。
+        // **整块格子都能点** —— 点 y 所在的最近半音，播那个音（钢琴参考音）。
         //
-        // 只认**左轴那一列**（22 pt 宽）：其余地方照常上下滑动平移频率轴。
+        // 之前只认左轴 22 pt 宽的音名列，太难点了；现在格子区域都认。
+        // 竖向拖动仍然归外层 DragGesture：SpatialTapGesture 只认「点」。
         //
         // 用 `simultaneousGesture` 而不是 `gesture`：
         // 外层（`VoiceScreen`）挂着一个平移频率轴的 `DragGesture`，
@@ -262,7 +263,6 @@ struct PitchCurveView: View {
             SpatialTapGesture()
                 .onEnded { value in
                     guard let onNoteTap else { return }
-                    guard value.location.x <= axisLeftWidth else { return }
                     guard let midi = noteAtAxisY(
                         yPosition: value.location.y,
                         viewHeight: axisHeight,
@@ -676,6 +676,8 @@ struct PitchAxisLayer: View, Equatable {
     ///
     /// 音名与频率都走共享核心（`PitchMath`）—— 和 Android 同一份实现。
     private func drawAxisLabels(context: GraphicsContext, size: CGSize, plot: Plot) {
+        // 左轴**只标自然音**（升号全标出来太挤、太丑）。
+        // 但整块格子可点 —— 升号的格子也按得到它自己的半音。
         for midi in midiRange(range) where isWholeTone(midi) {
             let hz = PitchMath.shared.midiToHz(midi: Int32(midi))
             guard hz >= range.lowerBound, hz <= range.upperBound else { continue }

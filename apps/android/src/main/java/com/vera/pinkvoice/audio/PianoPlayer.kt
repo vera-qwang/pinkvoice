@@ -3,6 +3,8 @@ package com.vera.pinkvoice.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 
 /**
@@ -17,7 +19,7 @@ import android.util.Log
  *   播的时候直接送进混音器，几十毫秒就出声。
  *   MediaPlayer 每次 `play()` 都要走一遍解码器和缓冲，首音明显慢半拍。
  * - **内存**：SoundPool 的解码结果留在内存里，
- *   29 个键一共约 7 MB（每个 4 秒 × 32 kHz × 16 bit）。
+ *   57 个半音一共约 9 MB（平均 2.5 秒 × 32 kHz × 16 bit）。
  *   这是「随时点都不卡」要付的代价。
  *
  * ## 为什么是 Ogg Vorbis
@@ -55,6 +57,19 @@ class PianoPlayer private constructor(context: Context) {
     /** 已经解码完、可以播的键。 */
     private val ready = HashSet<Int>()
 
+    /**
+     * 当前正在响的 streamId。
+     *
+     * 参考音一次只响一个：连点格子时如果每次 `pool.play` 都叠一层，
+     * 两个采样都接近满幅，混音就削波成「爆破音」。新版先 `stop`
+     * 上一个 stream，再播新按的音。
+     */
+    private var activeStreamId = 0
+
+    /** 连续点时用来串行化「先淡出旧音、再开新音」。 */
+    private val handler = Handler(Looper.getMainLooper())
+    private var playGeneration = 0
+
     /** 正在解码：句柄 → MIDI。 */
     private val decoding = HashMap<Int, Int>()
 
@@ -80,7 +95,7 @@ class PianoPlayer private constructor(context: Context) {
      * 第一次点某个键时才开始加载的话，那个音会晚几十毫秒才响 ——
      * 听起来像「按下去没反应，过一下才有声音」。
      *
-     * 所以启动时就把 29 个键都挂上解码队列。
+     * 所以启动时就把 57 个半音都挂上解码队列。
      * `load()` 立刻返回，解码在后台线程做，不挡 UI。
      */
     private fun preloadAll() {
@@ -162,7 +177,42 @@ class PianoPlayer private constructor(context: Context) {
     /** 真的播出去（前提：已经解码完）。 */
     private fun playNow(midi: Int) {
         val sampleId = synchronized(lock) { soundIds[midi] } ?: return
-        pool.play(sampleId, 1f, 1f, 1, 0, 1f)
+        val generation: Int
+        val previous: Int
+        synchronized(lock) {
+            playGeneration += 1
+            generation = playGeneration
+            previous = activeStreamId
+            if (previous == 0) {
+                activeStreamId = pool.play(sampleId, 1f, 1f, 1, 0, 1f)
+                return
+            }
+        }
+
+        // SoundPool 没有内置淡出。直接 stop 一个正响的音会把波形截成
+        // 一个台阶 —— 那就是连点时听到的「爆破音」。用 6 步 × 5 ms
+        // 把上一路音量压到 0，再停掉、开新音；这 32 ms 的间隔已经
+        // 比人耳能分辨的点击延迟短得多。
+        val steps = 6
+        val stepMs = 5L
+        for (step in 1..steps) {
+            handler.postDelayed({
+                synchronized(lock) {
+                    if (playGeneration == generation) {
+                        val v = (steps - step) / steps.toFloat()
+                        pool.setVolume(previous, v, v)
+                    }
+                }
+            }, step * stepMs)
+        }
+        handler.postDelayed({
+            synchronized(lock) {
+                if (playGeneration == generation) {
+                    pool.stop(previous)
+                    activeStreamId = pool.play(sampleId, 1f, 1f, 1, 0, 1f)
+                }
+            }
+        }, steps * stepMs + 2)
     }
 
     /** 释放（进程结束时；正常情况下不用调）。 */
@@ -176,9 +226,10 @@ class PianoPlayer private constructor(context: Context) {
         /**
          * 同时能播几个音。
          *
-         * 4 个足够：用户连点四下就该都听见，而不是互相打断。
+         * 参考音是单音的：后一个把前一个停掉，所以 1 路就够。
+         * （之前是 4 路，连点会叠在一起削波成爆破音。）
          */
-        private const val MAX_STREAMS = 4
+        private const val MAX_STREAMS = 1
 
         @Volatile
         private var instance: PianoPlayer? = null
@@ -188,11 +239,11 @@ class PianoPlayer private constructor(context: Context) {
          *
          * ## 为什么不跟着界面走
          *
-         * 采样解码完要占 7 MB 内存。
+         * 采样解码完要占约 9 MB 内存。
          * 跟着界面创建/销毁的话，切一次页（Android 的 F0 ↔ F1/F2）
          * 就得重新解码一遍 —— 用户切回来再点音名，又得等几十毫秒。
          *
-         * 进程内一直留着，代价就是那 7 MB。
+         * 进程内一直留着，代价就是那约 9 MB。
          */
         fun shared(context: Context): PianoPlayer =
             instance ?: synchronized(this) {

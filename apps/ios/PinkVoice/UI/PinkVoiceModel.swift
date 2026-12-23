@@ -531,6 +531,13 @@ final class PinkVoiceModel: ObservableObject {
     /// 连点两个音时，后一个会把前一个的恢复定时器作废。
     private var referenceNoteUntil: Date?
 
+    /// 这次参考音是不是借了媒体播放通道（.playback）—— 扬声器 / 有线时用。
+    ///
+    /// 监听中的 `.playAndRecord` + `.voiceChat` 走的是通话音量曲线，
+    /// 同一格音量比媒体播放低 6~10 dB。钢琴参考音播放的这几秒本来就要
+    /// 停掉分析，干脆和回放一样临时切成 `.playback`，播完再重建采集。
+    private var referenceNoteUsesMediaPath = false
+
     /// 播一个钢琴参考音（用户点了曲线左边的音名）。
     ///
     /// ## 为什么要停掉音高分析
@@ -545,8 +552,38 @@ final class PinkVoiceModel: ObservableObject {
     ///
     /// 和 Android 的 `VoiceEngine.referenceNotePlaying` 同一套做法。
     func playPianoNote(midi: Int32) {
-        let durationMs = PianoPlayer.shared.play(midi: midi)
-        guard durationMs > 0 else { return }
+        guard PianoNotes.shared.isAvailable(midi: midi) else { return }
+
+        // 蓝牙时保留 .playAndRecord：蓝牙耳机切到 .playback 会改走 A2DP 的
+        // 媒体音量，和通话音量是两套（回放那边踩过）。扬声器 / 有线才走
+        // 临时媒体通道。
+        let useMediaPath = state.isRunning
+            && output.kind != .bluetooth
+            && !isReplaying
+            && !isRestartingCapture
+            && !referenceNoteUsesMediaPath
+        if useMediaPath {
+            // 切会话类别会发路由变化通知 —— 先立 flag，别让观察者又去重启采集。
+            captureGeneration.bump()
+            routeRestartWorkItem?.cancel()
+            routeRestartWorkItem = nil
+            engine.stop()
+            referenceNoteUsesMediaPath = true
+            AudioSession.configureForPlayback()
+        }
+
+        let durationMs = PianoPlayer.shared.play(
+            midi: midi,
+            sessionHeldByCaller: state.isRunning
+        )
+        guard durationMs > 0 else {
+            // 极少数情况（包缺文件）切了通道却没播出来：立刻还原采集中。
+            if useMediaPath {
+                referenceNoteUsesMediaPath = false
+                restartCapture(reconfigureSession: true, preserveHistory: true)
+            }
+            return
+        }
 
         analyzer.suspended = true
         let until = Date().addingTimeInterval(Double(durationMs) / 1000.0)
@@ -559,6 +596,11 @@ final class PinkVoiceModel: ObservableObject {
             if self.referenceNoteUntil == until {
                 self.analyzer.suspended = false
                 self.referenceNoteUntil = nil
+                if self.referenceNoteUsesMediaPath {
+                    self.referenceNoteUsesMediaPath = false
+                    // 和回放结束一样：先把会话配置回录音通道，再重建采集。
+                    self.restartCapture(reconfigureSession: true, preserveHistory: true)
+                }
             }
         }
     }
@@ -632,7 +674,7 @@ final class PinkVoiceModel: ObservableObject {
                 // 那时会话没有输入，重启采集必然报「采集设备不可用」
                 //（真机实测：8 次重试全失败，然后弹错误）。
                 // 回放结束后由 `stopReplay()` 负责把采集切回来。
-                guard !self.isReplaying else { return }
+                guard !self.isReplaying, !self.referenceNoteUsesMediaPath else { return }
                 if self.state.isRunning {
                     // ## 路由变化的处理顺序（真机踩出来的）
                     //
@@ -825,6 +867,7 @@ final class PinkVoiceModel: ObservableObject {
 
         // 回放也要停 —— `engine.stop()` 里会做，这里显式写一遍意图。
         isReplaying = false
+        referenceNoteUsesMediaPath = false
         replayFreezeNs = nil
         replayProgress = 0
         replayCurvePoints = []
@@ -940,7 +983,9 @@ final class PinkVoiceModel: ObservableObject {
     func startReplay() -> Bool {
         // 路由重启还在后台操作引擎时别开始回放：即便有 lifecycle 锁，
         // 让两个状态机同时改会话/播放器也只会产生更难解释的中间状态。
-        guard state.isRunning, !isRestartingCapture else { return false }
+        guard state.isRunning, !isRestartingCapture, !referenceNoteUsesMediaPath else {
+            return false
+        }
 
         // 回放期间禁止后台采集重启冒出来；让任何进行中的重启立即过期。
         captureGeneration.bump()
@@ -1150,7 +1195,7 @@ final class PinkVoiceModel: ObservableObject {
             NSLog("[PVPerf] restart capture skipped (replaying)")
             return
         }
-        guard state.isRunning, !isRestartingCapture else { return }
+        guard state.isRunning, !isRestartingCapture, !referenceNoteUsesMediaPath else { return }
         isRestartingCapture = true
         let generationBox = captureGeneration
         let generation = generationBox.current()

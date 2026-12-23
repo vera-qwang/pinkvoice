@@ -498,6 +498,47 @@ adb logcat -s VoiceEngine
 # D VoiceEngine: pitch raw=221.0 stable=221.0 clarity=0.88 rms=0.0021
 ```
 
+### 钢琴参考音资源是怎么做出来的
+
+用户在 F0 **曲线格子区域**点一下，`PianoPlayer` 就播「点的地方最近的半音」
+（Android 用 `SoundPool`，iOS 用 `AVAudioPlayer`）。
+
+- **音域 E1–C6（MIDI 28–84），57 个半音全部有采样。** 以前只打了自然音，
+  升号（F#3…）点在它自己的位置会被吸附到最近的 `F3/G3`，所以点不出来。
+  资源键名（`c4` / `fs3` / `as4`）由共享核心 `PianoNotes.assetKey` 生成；
+  但左轴**仍只标自然音**（57 个全标出来太挤、太丑）。整块格子区域可点，
+  `noteAtAxisY` 取最近半音 —— 升号虽然没标签，点它那一格一样能播。
+  Android 的 tap 是挂在 transformable 同一 Box 上的 pointerInput，
+  只观察、不消费事件（位移超过 touchSlop 就交给原来的平移 / 捏合）；
+  iOS 直接放宽原来的 `SpatialTapGesture`：不再要求 x 在左轴 22 pt 内。
+  **新增 / 删除 iOS 的 m4a 后一定要 `cd apps/ios && xcodegen generate`。**
+  `.xcodeproj` 是生成物；不然新文件不在工程资源列表里，代码点了没报错、
+  但 `Bundle.main.url` 找不到 —— 这次补 `F#3` 就是漏了这一步。
+- **转码**：CC0 的 Meta Piano（velocity 3）48 kHz Opus 源，经
+  `tools/build_piano_assets.py` 重采样到 32 kHz 单声道，
+  Android 出 Ogg Vorbis（`res/raw/piano_*.ogg`），iOS 出 AAC/m4a（64 kbps）。
+- **尾部静音**：10 ms RMS 包络先做 200 ms 平滑，低于峰值 −25 dB 的尾音裁掉，
+ 并硬上限 2.5 s（−45 时基本都留满 4 s，−30 时用户仍嫌长）。平均 1.48 s；
+  F3 1.24 s、F#3 1.54 s、C4 0.89 s（上一版 1.63 / 1.93 / 2.16 s）。
+  UI 用返回的 `durationMs` 到时恢复分析，所以素材变短 = 更早恢复。
+- **单音 + 淡出**：连点格子时不能叠放（两个 −1 dBFS 采样同时响会削波），
+  也不能直接 `stop()` 正响的音（波形突然截成 0 会产生 pop，用户叫
+  「爆破音」）。所以 iOS 记一个 `activePlayer`：新音先
+  `setVolume(0, fadeDuration: 0.02)`，等 26 ms 后再停掉旧音、开新音；
+  并且用递增 token 让连点时只有最后一次点击的定时器生效
+  （`DispatchWorkItem.cancel()` 不会阻止已提交的 block 跑）。
+  Android 用 6 步 × 5 ms 的 `SoundPool.setVolume` 淡出，32 ms 后
+  `stop(activeStreamId)` 再 `play` 新 stream（`MAX_STREAMS = 1`）。
+- **音量**：只在峰值归一化时从 −3 线性提到 −1 dBFS（+2 dB），**不压波形**。
+  上一版对整段样本做 `tanh(2×)` 软限幅，虽然 RMS 大了 4–5 dB，但每个采样
+  都过了非线性传递函数，泛音变脏（用户反馈「音质变差」）—— 已撤销。
+  iOS 监听中用的是 `.playAndRecord + .voiceChat`，走**通话音量曲线**，
+  同一个滑块位置会比媒体播放低 6–10 dB。所以监听中在扬声器 / 有线输出下，
+  播参考音前会停引擎并临时切 `.playback`（和回放同一招），
+  播完 `restartCapture(reconfigureSession: true, preserveHistory: true)` 切回来；
+  蓝牙保留 `.playAndRecord`（两套音量曲线不能乱切）。
+  `PianoPlayer.play(sessionHeldByCaller: true)` 时它不再自己改会话/停会话。
+
 ### 钢琴当信号源（测音高检测用）
 
 钢琴的每个音都是精确已知的频率（C2=65.41、D2=73.42、…、C4=261.63），

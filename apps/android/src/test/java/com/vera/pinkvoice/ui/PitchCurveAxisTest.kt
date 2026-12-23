@@ -31,45 +31,41 @@ class PitchCurveAxisTest {
     /** 点在音名的**正中间** → 就是那个音。 */
     @Test
     fun tappingLabelGivesThatNote() {
-        for (midi in listOf(43, 45, 48, 52, 57, 60, 62)) {
+        for (midi in listOf(43, 45, 48, 49, 52, 54, 57, 60, 61, 62)) {
             assertEquals(
-                "点 C 系列的音名应该得到它自己",
+                "点音名应该得到它自己",
                 midi,
                 noteAtAxisY(yOf(midi), plotHeight, fMin, fMax),
             )
         }
     }
 
-    /** 只有**自然音**有标签，也只有它们能点。 */
+    /** 升号（比如 F#3）现在也能点，而且点的就是它自己。 */
     @Test
-    fun onlyNaturalNotesAreTappable() {
-        // 升号的半音没有标签 —— 点在它自己的位置上，
-        // 应该落到最近的那个自然音，而不是报一个没有采样的键。
-        val sharp = noteAtAxisY(yOf(49), plotHeight, fMin, fMax)
-        assertTrue("点 C#3 应该落到某个自然音上，实际 $sharp", sharp != null)
-        assertTrue(
-            "不该点到升号上：$sharp",
-            sharp != null && sharp % 12 in intArrayOf(0, 2, 4, 5, 7, 9, 11),
-        )
+    fun sharpNotesAreTappable() {
+        for (midi in listOf(49, 54, 61)) { // C#3, F#3, C#4
+            assertEquals(
+                "升号 $midi 应该能点出来",
+                midi,
+                noteAtAxisY(yOf(midi), plotHeight, fMin, fMax),
+            )
+        }
     }
 
-    /** 点在两个音名之间的缝里 → 给出**最近**的那个，不是什么都不发生。 */
+    /** 点在两个半音之间的缝里 → 给出**最近**的那个，不是什么都不发生。 */
     @Test
     fun tappingBetweenLabelsGivesNearestNote() {
         val g3 = 55
         val a3 = 57
         val middle = (yOf(g3) + yOf(a3)) / 2f
         val got = noteAtAxisY(middle, plotHeight, fMin, fMax)
-        assertTrue(
-            "缝里应该给出 G3 或 A3，实际 $got",
-            got == g3 || got == a3,
-        )
+        assertEquals("G3 和 A3 中间就是 G#3", 56, got)
     }
 
     /** 视野里一个音名都没有时 → null（不响）。 */
     @Test
     fun emptyRangeGivesNothing() {
-        // 200–210 Hz 之间没有自然音（205 Hz 附近只有 A#3 / B3 的中间）。
+        // 200–205 Hz 之间没有半音。
         val got = noteAtAxisY(10f, plotHeight, 200f, 205f)
         assertNull("没有音名就不该有声音", got)
     }
@@ -77,14 +73,13 @@ class PitchCurveAxisTest {
     /** 点出来的音一定要**有采样** —— 否则点了没声音。 */
     @Test
     fun everyTappableNoteHasASample() {
-        for (midi in 36..84) {
-            val got = noteAtAxisY(yOf(midi), plotHeight, 40f, 1000f)
-            if (got != null) {
-                assertTrue(
-                    "MIDI $got 没有钢琴采样",
-                    PianoNotes.isAvailable(got),
-                )
-            }
+        for (midi in 28..83) { // 40–1000 Hz 里能显示的 E1–B5
+            val y = yFor(
+                PitchMath.midiToHz(midi).toFloat(), plotHeight, 40f, 1000f,
+            )
+            val got = noteAtAxisY(y, plotHeight, 40f, 1000f)
+            assertEquals("这个半音应该能点出来：$midi", midi, got)
+            assertTrue("MIDI $got 没有钢琴采样", PianoNotes.isAvailable(got!!))
         }
     }
 }

@@ -14,8 +14,10 @@
 2. **Android 的 SoundPool 也不认 Opus**。它内置的解码器只有
    Ogg Vorbis / PCM / WAV / MP3 / AAC / FLAC —— Opus-in-Ogg 得走
    MediaCodec（API 29+），而 SoundPool 用不了那条路。
-3. **每个音 7~15 秒太长**。当参考音用，4 秒足够；
+3. **每个音 7~15 秒太长**。当参考音用，2.5 秒足够；
    而且 88 键 × 4 层全打进去，包体直接涨 40 MB。
+   尾音在 -25 dB 以下就裁掉（之前 -45 → -30 dB 的尾巴仍长，会把
+   「播放完全部才能继续监听」拖到 4 秒）。
 
 所以这里做三件事：**选键 → 修剪归一化 → 转码**。
 
@@ -34,9 +36,9 @@
 原始 48 kHz Opus
   → 抽取到 32 kHz（多相 FIR，不是线性插值 —— 线性插值会把
     24 kHz 以上的内容混叠到可听频段）
-  → 掐头（保留起音）、掐尾（-45 dB 以下算静音）
-  → 限长 4 s + 150 ms 淡出
-  → 峰值归一化到 -3 dBFS（各键响度一致，不会出现 C2 盖过 C6）
+  → 掐头（保留起音）、掐尾（-25 dB 以下算静音）
+  → 限长 2.5 s + 150 ms 淡出
+  → 线性归一化到 -1 dBFS（不做 tanh 软限幅 —— 那会把音色弄得发脏）
   → 5 ms 淡入（去掉解码器可能带来的咔哒）
 ```
 
@@ -81,6 +83,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+from scipy.ndimage import uniform_filter1d
 from scipy.signal import resample_poly
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -107,30 +110,25 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MIN_MIDI = 28  # E1
 MAX_MIDI = 84  # C6
 
-# 只打包**自然音**（C D E F G A B）—— 29 个键。
+# 全部半音都要打包：用户要点升号（F#3…），曲线上也得画出它们的音名。
+# E1–C6 一共 57 个键，每个约 40 KB。
 #
-# ## 为什么不要全部 49 个
-#
-# 曲线上只给**自然音**标音名（C3、D3…），升号那些半音只有网格线、没有标签。
-# 可点的目标就是那些标签 —— 所以 20 个升号采样永远不会被点到，
-# 白占包体（每个约 40 KB）和内存（解码后每个约 256 KB）。
-#
-# 真要全 49 个：--notes all。
+# `--notes natural` 还留着（只打自然音 34 个），但默认是 all。
 NATURAL_PITCH_CLASSES = {0, 2, 4, 5, 7, 9, 11}
 
 # ---- 处理参数 ------------------------------------------------------------
 
 TARGET_RATE = 32000  # 输出采样率（Hz）
-MAX_SECONDS = 4.0  # 每个音的最长长度
-SILENCE_FLOOR_DB = -45.0  # 低于峰值这么多 dB 算静音（掐尾用）
+MAX_SECONDS = 2.5  # 每个音的最长长度
+SILENCE_FLOOR_DB = -25.0  # 低于峰值这么多 dB 算静音（掐尾用；-30 时用户仍嫌长）
 ATTACK_FLOOR_DB = -50.0  # 起音判定用（比掐尾更宽松，避免吃掉弱起音）
-PEAK_DBFS = -3.0  # 归一化后的峰值
+PEAK_DBFS = -1.0  # 线性归一化的峰值（比原来的 -3 高 2 dB，波形不变形）
 FADE_IN_MS = 5.0  # 淡入（去咔哒）
 FADE_OUT_MS = 150.0  # 淡出（截断处不留硬边）
 LEAD_IN_MS = 20.0  # 起音前保留的余量（别把 attack 削掉）
 
 # Vorbis 质量：0.4 对 32 kHz 单声道钢琴大约 40 kbps，
-# 4 秒一个键 ≈ 20 KB，49 个键 ≈ 1 MB。
+# 4 秒一个键 ≈ 20 KB，57 个键 ≈ 1.2 MB。
 VORBIS_QUALITY = 0.4
 
 # AAC 码率：64 kbps 单声道。钢琴的泛音在 AAC 里会糊一点，
@@ -209,7 +207,11 @@ def process(x: np.ndarray, rate: int) -> tuple[np.ndarray, dict]:
     start = max(0, int(loud[0] * len(x) / len(env)) - int(rate * LEAD_IN_MS / 1000.0))
 
     # 掐尾：最后一个超过 SILENCE_FLOOR_DB 的块。
-    tail = np.nonzero(rel > SILENCE_FLOOR_DB)[0]
+    #
+    # 先做 200 ms 的平滑：钢琴尾音落到阈值附近后会在噪声里来回抖动，
+    # 只看单个 10 ms 块的话，4 秒后的一个偶发高点会把整段尾巴留住。
+    smoothed = uniform_filter1d(rel, size=20, mode="nearest")
+    tail = np.nonzero(smoothed > SILENCE_FLOOR_DB)[0]
     end = int(tail[-1] * len(x) / len(env)) if len(tail) else len(x)
 
     # 限长。
@@ -383,8 +385,8 @@ def main() -> int:
     parser.add_argument(
         "--notes",
         choices=["natural", "all"],
-        default="natural",
-        help="打包哪些键：natural=只有曲线上标了音名的自然音（默认），all=全部半音",
+        default="all",
+        help="打包哪些键：all=全部半音（默认），natural=只打自然音",
     )
     parser.add_argument(
         "--android-dir",
@@ -408,8 +410,8 @@ def main() -> int:
     if shutil.which("afconvert") is None:
         raise SystemExit("找不到 afconvert —— 编 AAC 需要它（macOS 自带）")
 
-    # 先清掉上一轮的产物 —— 换了音域（比如从 49 个键改成 29 个）之后，
-    # 旧文件会留在目录里，白占包体，而且 R.raw 里还留着没人引用的常量。
+    # 先清掉上一轮的产物 —— 换了音域后旧文件会留在目录里，
+    # 白占包体，而且 R.raw 里还留着没人引用的常量。
     for directory, pattern in (
         (args.android_dir, "piano_*.ogg"),
         (args.ios_dir, "piano_*.m4a"),

@@ -1,13 +1,12 @@
 package com.vera.pinkvoice.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -94,11 +93,10 @@ fun PitchCurve(
      *
      * null = 不可点（默认）。
      *
-     * ## 为什么可点的只有自然音
+     * ## 可点的音
      *
-     * 左轴只给**自然音**标了音名（C3、D3…），
-     * 升号那些半音只有一条淡淡的网格线、没有标签 ——
-     * 没有标签的东西点起来是猜谜，所以不做。
+     * 左轴会标出自然音和升号（F#3…）。视野拉得很宽、标签放不下时，
+     * 升号的名字会先藏起来，但仍然可按到最近的半音。
      */
     onNoteTap: ((Int) -> Unit)? = null,
 ) {
@@ -157,7 +155,42 @@ fun PitchCurve(
     Box(
         modifier
             .transformable(transformState)
-            .onSizeChanged { plotHeight.intValue = it.height },
+            .onSizeChanged { plotHeight.intValue = it.height }
+            // 整块格子都能点：点哪儿就播「最近的半音」。
+            // 这里**只观察、不消费**指针事件 —— 位移超过 touchSlop
+            // 就当成平移 / 捏合交给上面的 transformable，所以不会
+            // 像盖一层 detectTapGestures 那样把滑动吃掉。
+            .pointerInput(range, onNoteTap) {
+                if (onNoteTap == null) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val plotH = (size.height - BOTTOM_LABEL_DP.toPx()).coerceAtLeast(1f)
+                    val tapped = noteAtAxisY(
+                        down.position.y,
+                        plotH,
+                        range.min,
+                        range.max,
+                    )
+                    pressedNote = tapped ?: -1
+                    var moved = false
+                    var multiTouch = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.count { it.pressed } > 1) multiTouch = true
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (!moved && !multiTouch && tapped != null) onNoteTap(tapped)
+                            break
+                        }
+                        if ((change.position - down.position).getDistance() >
+                            viewConfiguration.touchSlop
+                        ) {
+                            moved = true
+                        }
+                    }
+                    pressedNote = -1
+                }
+            },
     ) {
         // ---- 静态层：音域色带 / 半音辅助线 / 音名 + 频率 ----
         // 不读 tick，因此只在自身参数变化时才重绘。
@@ -212,6 +245,10 @@ fun PitchCurve(
             // 两个数各自有稳定的对齐边，读起来是一行行"音名 → 频率"。
             //
             // 标签按所在音域着色：女声区粉色、中性区粉色、男声区蓝色。
+            //
+            // 左轴**只标自然音**（升号全标出来太挤、太丑）。
+            // 但整块格子可点（见上面的 pointerInput）—— 升号的格子
+            // 也按得到它自己的半音。
             for (midi in midiRange(fMin, fMax)) {
                 if (!isWholeTone(midi)) continue
                 val hz = PitchMath.midiToHz(midi)
@@ -230,14 +267,14 @@ fun PitchCurve(
                 }
 
                 drawLabel(
-                    textMeasurer = textMeasurer,
-                    text = PitchMath.midiToName(midi),
-                    x = 0f,
-                    y = y - 7f,
-                    style = TextStyle(
-                        fontSize = 10.sp,
-                        color = color,
-                        fontWeight = if (isOctave) FontWeight.Bold else FontWeight.Normal,
+                     textMeasurer = textMeasurer,
+                     text = PitchMath.midiToName(midi),
+                     x = 0f,
+                     y = y - 7f,
+                     style = TextStyle(
+                         fontSize = 10.sp,
+                         color = color,
+                         fontWeight = if (isOctave) FontWeight.Bold else FontWeight.Normal,
                     ),
                 )
                 // 频率右对齐到画布右边缘
@@ -372,56 +409,13 @@ fun PitchCurve(
             }
         }
 
-        // ---- 左轴热区：点音名听钢琴声 ----
-        //
-        // 只覆盖左边那一列音名（22 dp 宽），不挡曲线区的滑动和缩放。
-        //
-        // ## 为什么单独一个透明层
-        //
-        // 曲线的两层 Canvas 都是**画**出来的，没有可点的东西。
-        // 要让「音名」能点，就得在上面盖一层能收手势的图层 ——
-        // 盖在整个曲线上会把上下滑动（平移频率轴）也吃掉。
-        //
-        // 盖在左边这一列上就没有这个冲突：
-        // 手指落在音名那一列 = 点音名，落在别处 = 照常滑曲线。
-        if (onNoteTap != null) {
-            Box(
-                Modifier
-                    .width(LEFT_AXIS_DP)
-                    .fillMaxHeight()
-                    .pointerInput(range, onNoteTap) {
-                        detectTapGestures(
-                            onPress = { offset ->
-                                // 按下的那一下先给个底色（静态层会重画）。
-                                pressedNote = noteAtAxisY(
-                                    offset.y,
-                                    size.height.toFloat(),
-                                    range.min,
-                                    range.max,
-                                ) ?: -1
-                                tryAwaitRelease()
-                                pressedNote = -1
-                            },
-                            onTap = { offset ->
-                                val midi = noteAtAxisY(
-                                    offset.y,
-                                    size.height.toFloat(),
-                                    range.min,
-                                    range.max,
-                                )
-                                if (midi != null) onNoteTap(midi)
-                            },
-                        )
-                    },
-            )
-        }
     }
 }
 
 /**
- * 左轴上某个 y 坐标对应哪个音名。
+ * 绘图区里某个 y 坐标对应哪个音名（整块格子区域可点，不只左轴）。
  *
- * 取**最近的那个自然音** —— 标签之间有缝，点缝里也给出个答案，
+ * 取**最近的那个半音** —— 标签之间有缝，点缝里也给出个答案，
  * 比「点不中，什么都没发生」好用。
  *
  * @return MIDI 号；不在音域里时返回 null。
@@ -437,8 +431,8 @@ internal fun noteAtAxisY(
     var best: Int? = null
     var bestDistance = Float.MAX_VALUE
     for (midi in lo..hi) {
-        if (!isWholeTone(midi)) continue
         val hz = PitchMath.midiToHz(midi).toFloat()
+        if (hz < fMin || hz > fMax) continue
         val distance = kotlin.math.abs(yFor(hz, plotHeight, fMin, fMax) - y)
         if (distance < bestDistance) {
             bestDistance = distance
@@ -596,7 +590,7 @@ private val LEFT_AXIS_DP = 22.dp
 private val BOTTOM_LABEL_DP = 8.dp
 private val RIGHT_AXIS_DP = 26.dp
 
-/** 自然音的半音偏移（C D E F G A B）。 */
+/** 自然音的半音偏移（C D E F G A B）；升号在空间够时也显示。 */
 private val NATURAL_PITCH_CLASSES = intArrayOf(0, 2, 4, 5, 7, 9, 11)
 
 private fun isWholeTone(midi: Int): Boolean = midi % 12 in NATURAL_PITCH_CLASSES

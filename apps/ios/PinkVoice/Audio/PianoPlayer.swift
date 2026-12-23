@@ -26,13 +26,28 @@ final class PianoPlayer: NSObject, AVAudioPlayerDelegate {
     ///
     /// ## 为什么不跟着界面走
     ///
-    /// 采样解码完要占内存（29 个键一共约 7 MB）。
+    /// 采样解码完要占内存（57 个半音一共约 9 MB）。
     /// 跟着界面创建/销毁的话，每次进 F0 页都要重新解码一遍 ——
     /// 用户点音名时又得等几十毫秒才响。
     static let shared = PianoPlayer()
 
     /// MIDI → 播放器。
     private var players: [Int32: AVAudioPlayer] = [:]
+
+    /// 当前正在响的那个参考音。
+    ///
+    /// 连续点格子时不能叠着放：每个采样峰值 −1 dBFS，两个一起响就会
+    /// 让系统混音器削波，听起来就是「爆破音」。参考音本来就是单个、
+    /// 用来听音高的，所以后一个把前一个停掉（单音）。
+    private var activePlayer: AVAudioPlayer?
+
+    /// 每次点音递增。旧的「淡出后开新音」定时器醒来时，
+    /// 如果已经不是最新的那次点击，就什么都别做。
+    ///
+    /// （`DispatchWorkItem.cancel()` 并不会阻止已提交的 block 跑 ——
+    /// 之前连点两下时两个 block 都会启动，旧的那个又 `stop()` 新音，
+    /// 所以「还是有一点」爆破音。）
+    private var playSequence = 0
 
     /// 锁：播放器的创建要保证只有一个线程在做。
     private let lock = NSLock()
@@ -46,19 +61,52 @@ final class PianoPlayer: NSObject, AVAudioPlayerDelegate {
 
     /// 播一个键。
     ///
-    /// - Parameter midi: MIDI 号。
+    /// - Parameters:
+    ///   - midi: MIDI 号。
+    ///   - sessionHeldByCaller: 调用方（监听中的参考音通道）已经把会话
+    ///     切到 `.playback` 并保证激活 —— 这里不要再改类别或注册
+    ///     「播完自动 deactivate」，否则会把调用方的会话停掉。
     /// - Returns: 这个音的时长（毫秒）；没有采样时返回 0。
     ///   调用方用它来决定「什么时候恢复音高分析」。
     @discardableResult
-    func play(midi: Int32) -> Int {
+    func play(midi: Int32, sessionHeldByCaller: Bool = false) -> Int {
         guard PianoNotes.shared.isAvailable(midi: midi) else { return 0 }
         guard let player = player(for: midi) else { return 0 }
 
-        ensureSession()
-        player.currentTime = 0
+        if sessionHeldByCaller {
+            // 会话归调用方管：之前没监听时自己借的会话别在播放完后被顺手关掉。
+            ownsSession = false
+        } else {
+            ensureSession()
+        }
         let durationMs = Int((player.duration * 1000).rounded())
-        player.play()
+
+        // 直接 `stop()` 一个正在响的音会把波形从当前幅度瞬间切成 0 ——
+        // 那就是连点时听到的「爆破音」（pop）。先让上一个音在 20 ms 内
+        // 淡到 0，停掉后再开新音；同一时间只有一个参考音。
+        // 连点两下时也要只让最后一次点击启动新音（见 playSequence）。
+        playSequence += 1
+        let sequence = playSequence
+        if let previous = activePlayer, previous.isPlaying {
+            previous.setVolume(0, fadeDuration: 0.02)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.026) { [weak self] in
+                guard let self, self.playSequence == sequence else { return }
+                previous.stop()
+                previous.volume = 1
+                self.start(player)
+            }
+            return durationMs + 26
+        }
+        start(player)
         return durationMs
+    }
+
+    /// 真正开始播一个采样（已经处理过淡出 / 会话）。
+    private func start(_ player: AVAudioPlayer) {
+        player.currentTime = 0
+        player.volume = 1
+        player.play()
+        activePlayer = player
     }
 
     /// 拿到（必要时创建）某个键的播放器。
@@ -93,7 +141,9 @@ final class PianoPlayer: NSObject, AVAudioPlayerDelegate {
     /// 「放完了」的通知走代理 `audioPlayerDidFinishPlaying(_:successfully:)`。
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         DispatchQueue.main.async { [weak self] in
-            self?.releaseSessionIfNeeded()
+            guard let self, self.activePlayer === player else { return }
+            self.activePlayer = nil
+            self.releaseSessionIfNeeded()
         }
     }
 

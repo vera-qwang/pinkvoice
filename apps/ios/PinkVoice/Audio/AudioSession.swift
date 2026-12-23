@@ -181,6 +181,9 @@ enum AudioSession {
         // 兜底在 `AudioEngine` 里：把大块切成 1024 帧的小块喂分析。
         try session.setPreferredIOBufferDuration(0.005)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
+        // 重新配置回录音会话，就离开了刚才可能处于的媒体播放通道。
+        // （之前 recover 完一直忘了清，导致下一次 stopReplay 走错分支。）
+        isPlaybackMode = false
 
         #if DEBUG
         NSLog("[AudioSession] ioBuffer=%.4fs inputLatency=%.4fs outputLatency=%.4fs sampleRate=%.0f route=%@",

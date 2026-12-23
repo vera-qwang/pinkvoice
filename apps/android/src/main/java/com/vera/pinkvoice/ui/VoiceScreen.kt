@@ -183,7 +183,7 @@ fun MonitorContent(
 
     // ---------------- 钢琴参考音 ----------------
     //
-    // 点曲线左边的音名，就播那个音 —— 听着参考音唱，是练音准最直接的办法。
+    // 点格子（或左边的音名），就播那个最近半音 —— 听着参考音唱，是练音准最直接的办法。
     val pianoPlayer = remember { PianoPlayer.shared(context) }
 
     // 正在播参考音的**截止时刻**（`SystemClock.elapsedRealtime` 的刻度）。
@@ -213,7 +213,7 @@ fun MonitorContent(
         onDispose { engine.referenceNotePlaying = false }
     }
 
-    // 「点左边音名听琴声」的提示。
+    // 「点格子听琴声」的提示。
     //
     // ## 为什么要有这个提示
     //
@@ -513,14 +513,14 @@ fun MonitorContent(
                         },
                     )
 
-                    // 「点左边音名听琴声」的提示：浮在绘图区左上角。
+                    // 「点格子听琴声」的提示：浮在绘图区左上角。
                     //
                     // 为什么不放在底部信息条里：那一行已经装了
                     // 「90–300 Hz (B2–D4)」和「10 秒」，
                     // 再塞一句提示会把频率范围挤掉（窄屏上会折行）。
                     if (showPianoHint) {
                         Text(
-                            text = "点左边音名听琴声",
+                            text = "点格子听琴声",
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -588,7 +588,7 @@ fun MonitorContent(
 /** UI 刷新限速：30 fps。屏幕是 120 Hz，但曲线与读数都是慢变量。 */
 private const val UI_FRAME_INTERVAL_MS = 33L
 
-/** 「点左边音名听琴声」提示停留的时长（毫秒）。 */
+/** 「点格子听琴声」提示停留的时长（毫秒）。 */
 private const val PIANO_HINT_MILLIS = 4000L
 
 /**

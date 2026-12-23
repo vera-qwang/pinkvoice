@@ -16,7 +16,7 @@ package com.vera.pinkvoice.audio
  * 资源本身由 `tools/build_piano_assets.py` 生成
  * （音源是 CC0 的 Meta Piano 采样包）。
  *
- * ## 为什么是 E1–C6
+ * ## 为什么是 E1–C6、全部半音
  *
  * 按「**频率轴能显示的范围**」定，不是按「人声能唱的范围」定：
  * 轴最低能滑到 40 Hz（E1），曲线上会标出它的音名 ——
@@ -24,6 +24,10 @@ package com.vera.pinkvoice.audio
  *
  * 再往上（C#6–C8）是钢琴的高音区，弦乐和金属泛音多于基频，
  * 当参考音反而会让人误判自己的音准。
+ *
+ * 以前只打包自然音（C D E F G A B），因为左轴只标了自然音。
+ * 但用户需要点的升号（比如 F#3）就永远点不到 —— 所以现在
+ * E1–C6 的 **57 个半音** 全部有采样，左轴空间够时也会把它们标出来。
  */
 object PianoNotes {
 
@@ -32,16 +36,6 @@ object PianoNotes {
 
     /** 最高的键：C6（MIDI 84）。 */
     const val MAX_MIDI = 84
-
-    /**
-     * 自然音的半音偏移（C D E F G A B）。
-     *
-     * 曲线上**只给自然音标音名**（C3、D3、E3…），
-     * 升号那些半音只有一条淡淡的网格线、没有标签。
-     *
-     * 所以「能点的音」就是自然音 —— 采样也只打这些（29 个键）。
-     */
-    private val naturalPitchClasses = intArrayOf(0, 2, 4, 5, 7, 9, 11)
 
     /**
      * 键名（资源文件名里 `piano_` 后面那部分）。
@@ -55,9 +49,8 @@ object PianoNotes {
         "c", "cs", "d", "ds", "e", "f", "fs", "g", "gs", "a", "as", "b",
     )
 
-    /** 这个键有没有采样。 */
-    fun isAvailable(midi: Int): Boolean =
-        midi in MIN_MIDI..MAX_MIDI && midi.rem(12) in naturalPitchClasses
+    /** 这个键有没有采样。E1–C6 的全部半音都有。 */
+    fun isAvailable(midi: Int): Boolean = midi in MIN_MIDI..MAX_MIDI
 
     /**
      * 资源文件名的键名部分。
@@ -75,7 +68,6 @@ object PianoNotes {
     /** 音名（带升号）：61 → `C#4`。走共享核心的 [PitchMath]，两端显示一致。 */
     fun noteName(midi: Int): String = PitchMath.midiToName(midi)
 
-    /** 有采样的全部键（升序）。 */
-    fun availableMidi(): List<Int> =
-        (MIN_MIDI..MAX_MIDI).filter { it.rem(12) in naturalPitchClasses }
+    /** 有采样的全部键（升序，E1–C6 共 57 个半音）。 */
+    fun availableMidi(): List<Int> = (MIN_MIDI..MAX_MIDI).toList()
 }

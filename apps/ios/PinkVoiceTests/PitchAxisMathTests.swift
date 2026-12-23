@@ -27,7 +27,7 @@ final class PitchAxisMathTests: XCTestCase {
 
     /// 点在音名的**正中间** → 就是那个音。
     func testTappingLabelGivesThatNote() {
-        for midi in [43, 45, 48, 52, 57, 60, 62] {
+        for midi in [43, 45, 48, 49, 52, 54, 57, 60, 61, 62] {
             XCTAssertEqual(
                 noteAtAxisY(yPosition: yOf(midi), viewHeight: plotHeight, range: range),
                 Int32(midi),
@@ -36,30 +36,24 @@ final class PitchAxisMathTests: XCTestCase {
         }
     }
 
-    /// 只有**自然音**有标签，也只有它们能点。
-    func testOnlyNaturalNotesAreTappable() {
-        // 升号的半音没有标签 —— 点在它自己的位置上，
-        // 应该落到最近的那个自然音，而不是报一个没有采样的键。
-        let got = noteAtAxisY(yPosition: yOf(49), viewHeight: plotHeight, range: range)
-        XCTAssertNotNil(got, "点 C#3 应该落到某个自然音上")
-        if let got {
-            XCTAssertTrue(
-                naturalPitchClasses.contains(Int(got) % 12),
-                "不该点到升号上：\(got)"
+    /// 升号（比如 F#3）现在也能点，而且点的就是它自己。
+    func testSharpNotesAreTappable() {
+        for midi in [49, 54, 61] { // C#3, F#3, C#4
+            XCTAssertEqual(
+                noteAtAxisY(yPosition: yOf(midi), viewHeight: plotHeight, range: range),
+                Int32(midi),
+                "升号 \(midi) 应该能点出来"
             )
         }
     }
 
-    /// 点在两个音名之间的缝里 → 给出**最近**的那个，不是什么都不发生。
+    /// 点在两个半音之间的缝里 → 给出**最近**的那个，不是什么都不发生。
     func testTappingBetweenLabelsGivesNearestNote() {
         let g3 = 55
         let a3 = 57
         let middle = (yOf(g3) + yOf(a3)) / 2
         let got = noteAtAxisY(yPosition: middle, viewHeight: plotHeight, range: range)
-        XCTAssertTrue(
-            got == Int32(g3) || got == Int32(a3),
-            "缝里应该给出 G3 或 A3，实际 \(String(describing: got))"
-        )
+        XCTAssertEqual(got, 56, "G3 和 A3 中间就是 G#3")
     }
 
     /// 视野里一个音名都没有时 → nil（不响）。
@@ -80,18 +74,20 @@ final class PitchAxisMathTests: XCTestCase {
     ///
     /// 轴最低能滑到 40 Hz（E1），所以下限取 E1（MIDI 28）。
     func testEveryTappableNoteIsInsideThePianoRange() {
-        for midi in 28...84 {
+        for midi in 28...83 { // 40–1000 Hz 里能显示的 E1–B5
+            let hz = 440.0 * pow(2.0, (Double(midi) - 69.0) / 12.0)
+            let yPosition = y(
+                for: hz,
+                height: plotHeight - axisBottomHeight,
+                range: 40...1000
+            )
             let got = noteAtAxisY(
-                yPosition: yOf(midi),
+                yPosition: yPosition,
                 viewHeight: plotHeight,
                 range: 40...1000
             )
-            if let got {
-                XCTAssertTrue(
-                    (28...84).contains(Int(got)),
-                    "MIDI \(got) 不在钢琴的音域里"
-                )
-            }
+            XCTAssertEqual(got, Int32(midi), "这个半音应该能点出来")
+            XCTAssertTrue((28...84).contains(Int(got ?? -1)), "不在钢琴的音域里")
         }
     }
 }

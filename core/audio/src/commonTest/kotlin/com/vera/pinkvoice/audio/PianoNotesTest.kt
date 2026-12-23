@@ -11,19 +11,19 @@ class PianoNotesTest {
     fun rangeCoversE1ToC6() {
         assertEquals(28, PianoNotes.MIN_MIDI)
         assertEquals(84, PianoNotes.MAX_MIDI)
-        // 两端都必须是自然音 —— 曲线上只标自然音。
         assertEquals("E1", PianoNotes.noteName(PianoNotes.MIN_MIDI))
         assertEquals("C6", PianoNotes.noteName(PianoNotes.MAX_MIDI))
     }
 
     @Test
-    fun onlyNaturalNotesAreAvailable() {
-        // 曲线上只给自然音标音名，能点的也只有它们。
+    fun allSemitonesAreAvailable() {
+        // 用户要点升号（比如 F#3）—— 不能再把半音排除在外。
         assertTrue(PianoNotes.isAvailable(28))   // E1
         assertTrue(PianoNotes.isAvailable(36))   // C2
-        assertFalse(PianoNotes.isAvailable(37))  // C#2 —— 曲线上没有它的标签
+        assertTrue(PianoNotes.isAvailable(37))   // C#2
+        assertTrue(PianoNotes.isAvailable(54))   // F#3
         assertTrue(PianoNotes.isAvailable(60))   // C4
-        assertFalse(PianoNotes.isAvailable(61))  // C#4
+        assertTrue(PianoNotes.isAvailable(61))   // C#4
         assertTrue(PianoNotes.isAvailable(84))   // C6
     }
 
@@ -34,16 +34,16 @@ class PianoNotesTest {
     }
 
     @Test
-    fun availableMidiIs34NaturalNotes() {
+    fun availableMidiCoversEverySemitone() {
         val midis = PianoNotes.availableMidi()
-        // E1–B1 五个 + 四个整八度各七个 + 最上面的 C6。
-        assertEquals(34, midis.size)
+        // E1–C6：4 个整八度零 8 个半音 = 57 个。
+        assertEquals(57, midis.size)
         assertEquals(28, midis.first())
         assertEquals(84, midis.last())
         assertEquals(midis.size, midis.toSet().size)
-        // 全部都是自然音。
+        assertEquals(midis, (28..84).toList())
         for (midi in midis) {
-            assertTrue(PianoNotes.isAvailable(midi), "MIDI $midi 不该有采样")
+            assertTrue(PianoNotes.isAvailable(midi), "MIDI $midi 应该有采样")
         }
     }
 
