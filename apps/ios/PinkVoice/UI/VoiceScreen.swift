@@ -47,6 +47,20 @@ struct VoiceScreen: View {
     /// 曲线绘图区高度（平移时把像素换算成对数距离）。
     @State private var curveHeight: CGFloat = 300
 
+    /// 「点左边音名听琴声」的提示。
+    ///
+    /// ## 为什么要有这个提示
+    ///
+    /// 左边的音名从外形上看就是坐标轴刻度 ——
+    /// 不提示的话，用户根本不知道它能点。
+    ///
+    /// ## 为什么每次启动都闪一次（不记在 UserDefaults 里）
+    ///
+    /// 只在第一次提示的话，错过提示的人就永远不知道这个功能了。
+    /// 每次启动闪 4 秒：第一次看到的人靠它知道，
+    /// 已经知道的人扫一眼就过去了。
+    @State private var showPianoHint = true
+
     var body: some View {
         let palette = VoicePalette.of(colorScheme)
 
@@ -88,6 +102,11 @@ struct VoiceScreen: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(model: model)
+        }
+        .task {
+            // 4 秒后收起「点左边音名听琴声」的提示。
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            showPianoHint = false
         }
     }
 
@@ -193,7 +212,7 @@ struct VoiceScreen: View {
     private func readoutCard(_ palette: VoicePalette) -> some View {
         VStack(spacing: 6) {
             HStack(alignment: .center, spacing: 14) {
-                // 大音名。按所在音域着色：女声区粉、男声区蓝、之外灰。
+                // 大音名。按所在参考区着色：女声区粉、中性区粉、男声区蓝。
                 Text(model.currentHz > 0 ? model.currentNote : "—")
                     .font(.system(size: 50, weight: .bold))
                     .foregroundStyle(
@@ -247,8 +266,8 @@ struct VoiceScreen: View {
                     palette: palette
                 )
                 .frame(maxWidth: .infinity)
-                // 音域：两个音名**各按自己所在音域上色** ——
-                // 跨过 E3 分界线时一眼就能看出来（低端蓝、高端粉）。
+                // 音域：两个音名**各按自己所在参考区上色** ——
+                // 跨过 165 / 185 Hz 边界时一眼就能看出来（蓝 / 灰 / 粉）。
                 // 频率放不下，另起一行。
                 statChip(
                     label: "音域",
@@ -342,70 +361,97 @@ struct VoiceScreen: View {
     /// 曲线卡：曲线吃掉剩余空间，底部一行信息条。
     private func curveCard(_ palette: VoicePalette) -> some View {
         VStack(spacing: 0) {
-            PitchCurveView(
-                pointsProvider: {
-                    model.isReplaying ? model.replayCurvePoints : model.curvePoints
-                },
-                isRunning: model.state.isRunning,
-                windowSeconds: model.windowSecondsDouble,
-                range: model.frequencyRange,
-                currentHz: model.currentHz,
-                bandBoundaryHz: model.bandBoundaryHz,
-                voicedMinRms: model.voicedMinRms,
-                voicedClarity: model.voicedClarity,
-                palette: palette,
-                frozenNowNs: model.replayFreezeNs,
-                replayProgress: model.isReplaying ? model.replayProgress : nil,
-                replayCursorStart: model.replayCursorStart,
-                nowShiftNs: model.curveTimeShiftNs
-            )
-            // 底部 8 pt 的标签留位在 PitchCurveView 的 plotRect 里
-            // （axisBottomHeight），这里不再额外加下边距。
-            .padding(.leading, 14)
-            .padding(.trailing, 14)
-            // 顶部保持 12 pt（和 Android 一致）——真机反馈的是底下留白大，
-            // 不是要上面也空出来，**不要**加大这里去凑「居中」。
-            .padding(.top, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 量一下实际高度：平移要把像素换算成对数距离，得知道绘图区多高。
-            .background(
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { curveHeight = geo.size.height }
-                        .onChange(of: geo.size.height) { _, h in curveHeight = h }
-                }
-            )
-            .contentShape(Rectangle())
-            .gesture(
-                // 上下滑动 = **对数空间**平移（保持视觉跨度不变）。
+            ZStack(alignment: .topLeading) {
+                PitchCurveView(
+                    pointsProvider: {
+                        model.isReplaying ? model.replayCurvePoints : model.curvePoints
+                    },
+                    isRunning: model.state.isRunning,
+                    windowSeconds: model.windowSecondsDouble,
+                    range: model.frequencyRange,
+                    currentHz: model.currentHz,
+                    bandTransitionStartHz: model.transitionBandStartHz,
+                    femaleBandStartHz: model.femaleBandStartHz,
+                    transitionGradientStartHz: model.transitionGradientStartHz,
+                    transitionGradientEndHz: model.transitionGradientEndHz,
+                    voicedMinRms: model.voicedMinRms,
+                    voicedClarity: model.voicedClarity,
+                    palette: palette,
+                    frozenNowNs: model.replayFreezeNs,
+                    replayProgress: model.isReplaying ? model.replayProgress : nil,
+                    replayCursorStart: model.replayCursorStart,
+                    nowShiftNs: model.curveTimeShiftNs,
+                    // 点左边的音名 → 播那个音（钢琴参考音）。
+                    onNoteTap: { midi in model.playPianoNote(midi: midi) }
+                )
+                // 底部 8 pt 的标签留位在 PitchCurveView 的 plotRect 里
+                // （axisBottomHeight），这里不再额外加下边距。
+                .padding(.leading, 14)
+                .padding(.trailing, 14)
+                // 顶部保持 12 pt（和 Android 一致）——真机反馈的是底下留白大，
+                // 不是要上面也空出来，**不要**加大这里去凑「居中」。
+                .padding(.top, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 量一下实际高度：平移要把像素换算成对数距离，得知道绘图区多高。
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { curveHeight = geo.size.height }
+                            .onChange(of: geo.size.height) { _, h in curveHeight = h }
+                    }
+                )
+                .contentShape(Rectangle())
+                .gesture(
+                    // 上下滑动 = **对数空间**平移（保持视觉跨度不变）。
+                    //
+                    // 之前是直接给上下限加固定 Hz 值（`高度 × 0.4`），
+                    // 在频率轴（对数）上等价于"改变缩放"而不是"平移"——
+                    // 90–300 往上拖 100 pt 会变成 41–232，看起来是放大了。
+                    DragGesture(minimumDistance: 8)
+                        .onChanged { value in
+                            // translation 是**累计**位移，所以每帧的增量 = 本次 − 上次。
+                            let previous = lastTranslation ?? 0
+                            lastTranslation = value.translation.height
+                            let dy = Double(value.translation.height - previous)
+                            guard abs(dy) > 0.01 else { return }
+                            model.panRange(deltaY: dy, height: curveHeight)
+                        }
+                        .onEnded { _ in lastTranslation = nil }
+                )
+                .simultaneousGesture(
+                    // 双指捏合 = 缩放（文档和 design-spec 里一直写着，但之前**没实现**）。
+                    MagnificationGesture()
+                        .onChanged { scale in
+                            // 用增量而不是绝对倍率，避免手势开始时的跳变。
+                            let previous = lastMagnification ?? 1
+                            lastMagnification = scale
+                            let ratio = scale / max(previous, 0.01)
+                            guard abs(ratio - 1) > 0.001 else { return }
+                            model.zoomRange(scale: Double(ratio))
+                        }
+                        .onEnded { _ in lastMagnification = nil }
+                )
+
+                // 「点左边音名听琴声」的提示：浮在绘图区左上角。
                 //
-                // 之前是直接给上下限加固定 Hz 值（`高度 × 0.4`），
-                // 在频率轴（对数）上等价于"改变缩放"而不是"平移"——
-                // 90–300 往上拖 100 pt 会变成 41–232，看起来是放大了。
-                DragGesture(minimumDistance: 8)
-                    .onChanged { value in
-                        // translation 是**累计**位移，所以每帧的增量 = 本次 − 上次。
-                        let previous = lastTranslation ?? 0
-                        lastTranslation = value.translation.height
-                        let dy = Double(value.translation.height - previous)
-                        guard abs(dy) > 0.01 else { return }
-                        model.panRange(deltaY: dy, height: curveHeight)
-                    }
-                    .onEnded { _ in lastTranslation = nil }
-            )
-            .simultaneousGesture(
-                // 双指捏合 = 缩放（文档和 design-spec 里一直写着，但之前**没实现**）。
-                MagnificationGesture()
-                    .onChanged { scale in
-                        // 用增量而不是绝对倍率，避免手势开始时的跳变。
-                        let previous = lastMagnification ?? 1
-                        lastMagnification = scale
-                        let ratio = scale / max(previous, 0.01)
-                        guard abs(ratio - 1) > 0.001 else { return }
-                        model.zoomRange(scale: Double(ratio))
-                    }
-                    .onEnded { _ in lastMagnification = nil }
-            )
+                // 为什么不放在底部信息条里：那一行已经装了
+                // 「90–300 Hz (B2–D4)」和「10 秒」，
+                // 再塞一句提示会把频率范围挤掉（窄屏上会折行）。
+                if showPianoHint {
+                    Text("点左边音名听琴声")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.axisLabel)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(palette.surface.opacity(0.88))
+                        )
+                        // 让开左边的音名列（22 pt）和顶部固定的「女声」标签。
+                        .padding(.leading, 30)
+                        .padding(.top, 28)
+                }
+            }
 
             // 底部信息条：频率范围 / 窗口秒数。
             //
@@ -454,9 +500,9 @@ struct VoiceScreen: View {
         // 只用 Hz 看不出这两个数在音阶上的位置。
         let loNote = noteName(model.rangeMin)
         let hiNote = noteName(model.rangeMax)
-        // 和读数卡的「音域」一样：低端 / 高端各按**自己所在的音域**上色
-        // （分界线以下是男声区蓝、以上是女声区粉）—— 一眼能看出
-        // 这个范围跨没跨过 E3。
+        // 和读数卡的「音域」一样：低端 / 高端各按**自己所在的参考区**上色
+        //（男声区蓝、中性区粉、女声区粉）—— 一眼能看出
+        // 这个范围跨没跨过 165 / 185 Hz。
         let loColor = bandColor(model.rangeMin, palette)
         let hiColor = bandColor(model.rangeMax, palette)
         let chip = Text("\(lo)").foregroundColor(loColor)
@@ -589,22 +635,18 @@ struct VoiceScreen: View {
             )
     }
 
-    /// 频率所在的音域颜色。**只按分界线判**。
+    /// 频率所在的参考区颜色。
     ///
-    /// 分界线以上是女声区（粉色），以下是男声区（蓝色）——
-    /// 和曲线上画出来的色带完全一致。
+    /// 165 Hz 以下男声区（蓝色）、165–185 Hz 中性区（蓝 → 粉渐变，音名粉色）、
+    /// 185 Hz 及以上女声区（粉色）—— 和曲线上画出来的色带完全一致。
     ///
-    /// 早先这里还有个"中性灰"的档：只有 82–255 Hz 之间才算有音域，
-    /// 之外是灰色。但**画出来的色带不是这么画的**（分界线以下整片蓝、
-    /// 以上整片粉，一直铺到画布边缘），于是 C4 往上的音名全是灰色的，
-    /// 却画在粉色带上 —— 用户反馈"B3 以上的音阶不是粉色而是灰色"。
-    ///
-    /// 与 Android 版同源：两边都按共享核心的 `VoiceBands.isFemaleBand` 判。
+    /// 与 Android 版同源：两个边界都来自共享核心的 `VoiceBands`。
     private func bandColor(_ hz: Double, _ palette: VoicePalette) -> Color {
-        if hz >= model.bandBoundaryHz {
-            return palette.trace
-        }
-        return palette.primaryInk
+        palette.bandColor(
+            for: hz,
+            transitionBandStartHz: model.transitionBandStartHz,
+            femaleBandStartHz: model.femaleBandStartHz
+        )
     }
 
     /// 音分的颜色（±10 绿、±25 黄、再往外红）。

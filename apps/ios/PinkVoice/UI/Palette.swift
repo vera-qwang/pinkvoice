@@ -25,6 +25,42 @@ enum Palette {
     /// 品牌浅色上的文字色。
     static let inkOnBrand = Color(hex: 0x063043)
 
+    // MARK: 中性区（判定 165–185 Hz；背景渐变 160–190 Hz）
+
+    /// 中性区色带的渐变（浅色主题；上端 190 Hz → 下端 160 Hz）。
+    /// 取用户给的参考图「天蓝 → 近白 → 浅粉」那一段映射到 160–190 Hz：
+    /// 中段是很宽的柔和近白（`#F2EFF4`），不是硬白线；
+    /// 两端微调成相邻平色带（`#FCE5EA` / `#D8F3FE`），所以没有台阶。
+    static let transitionBandStopsLight: [Color] = [
+        Color(hex: 0xFCE5EA),
+        Color(hex: 0xF8E8ED),
+        Color(hex: 0xF6E9EF),
+        Color(hex: 0xF5ECF1),
+        Color(hex: 0xF2EFF4),
+        Color(hex: 0xF0F2F7),
+        Color(hex: 0xEBF3F9),
+        Color(hex: 0xE3F4FB),
+        Color(hex: 0xD8F3FE),
+    ]
+    /// 中性区色带的渐变（深色主题；上端 190 Hz → 下端 160 Hz）。
+    /// 深色之前用 HSL 色相插值，中间会明显发紫；改用 OKLab 线性插值
+    /// （感知均匀）：从深蓝到深粉经过很轻的蓝灰色，不发紫也不发脏。
+    static let transitionBandStopsDark: [Color] = [
+        Color(hex: 0x43363F),
+        Color(hex: 0x403740),
+        Color(hex: 0x3C3741),
+        Color(hex: 0x383842),
+        Color(hex: 0x353844),
+        Color(hex: 0x313945),
+        Color(hex: 0x2C3946),
+        Color(hex: 0x283A47),
+        Color(hex: 0x233A48),
+    ]
+    /// 中性区上的音名 / 参考线 / 当前音高指示（浅色主题）：比女声粉再深一点的粉。
+    static let transitionInkLight = Color(hex: 0xC13869)
+    /// 中性区上的音名 / 参考线 / 当前音高指示（深色主题）。
+    static let transitionInkDark = Color(hex: 0xFFD0DE)
+
     // MARK: 品牌描边档
 
     /// 蓝色描边（浅色主题）。
@@ -66,6 +102,9 @@ struct VoicePalette: Equatable {
     let maleBand: Color
     /// 女声参考区背景。
     let femaleBand: Color
+    /// 165–185 Hz 中性区的色带渐变（从上端 185 Hz 到下端 165 Hz）。
+    /// 两端接回相邻的平色带（不生硬），中段加浓。
+    let transitionBandStops: [Color]
     /// 曲线轨迹。
     let trace: Color
     /// 第二条轨迹线。
@@ -90,6 +129,8 @@ struct VoicePalette: Equatable {
     let cardBorder: Color
     /// 当前音高指示。
     let primaryInk: Color
+    /// 中性区上的音名 / 参考线 / 当前音高指示（粉色系）。
+    let transitionInk: Color
     /// 正文的主文字色（读数、标题）。
     let primaryText: Color
     /// 品牌主色（大按钮的底色）。
@@ -111,6 +152,7 @@ struct VoicePalette: Equatable {
     static let light = VoicePalette(
         maleBand: Palette.brandBlue.opacity(0.24),
         femaleBand: Palette.brandPink.opacity(0.30),
+        transitionBandStops: Palette.transitionBandStopsLight,
         trace: Palette.brandPinkInk,
         traceSecondary: Palette.brandBlueInk,
         grid: Color(hex: 0x0F1115),
@@ -123,6 +165,7 @@ struct VoicePalette: Equatable {
         needleInner: .white,
         cardBorder: Color(hex: 0x0F1115).opacity(0.06),
         primaryInk: Palette.brandBlueInk,
+        transitionInk: Palette.transitionInkLight,
         primaryText: Palette.primaryTextLight,
         brandBlue: Palette.brandBlue,
         inkOnBrand: Palette.inkOnBrand,
@@ -139,6 +182,7 @@ struct VoicePalette: Equatable {
     static let dark = VoicePalette(
         maleBand: Palette.brandBlue.opacity(0.18),
         femaleBand: Palette.brandPink.opacity(0.20),
+        transitionBandStops: Palette.transitionBandStopsDark,
         trace: Palette.brandPinkSoft,
         traceSecondary: Palette.brandBlueSoft,
         grid: .white,
@@ -151,6 +195,7 @@ struct VoicePalette: Equatable {
         needleInner: Color(hex: 0x0E1014),
         cardBorder: .white.opacity(0.10),
         primaryInk: Palette.brandBlueSoft,
+        transitionInk: Palette.transitionInkDark,
         primaryText: Palette.primaryTextDark,
         brandBlue: Palette.brandBlueSoft,
         inkOnBrand: Palette.inkOnBrand,
@@ -164,6 +209,21 @@ struct VoicePalette: Equatable {
     /// 按当前主题取一套。
     static func of(_ scheme: ColorScheme) -> VoicePalette {
         scheme == .dark ? .dark : .light
+    }
+
+    /// 三段参考区里某个频率的语义色。
+    ///
+    /// 两个边界都由调用方从共享核心的 `VoiceBands` 取来 ——
+    /// Android 用 `VoiceBands.bandOf`，iOS 在这里按同样的两步比较，
+    /// 两端不会出现「曲线说灰色、读数说蓝色」。
+    func bandColor(
+        for hz: Double,
+        transitionBandStartHz: Double,
+        femaleBandStartHz: Double
+    ) -> Color {
+        if hz >= femaleBandStartHz { return trace }
+        if hz >= transitionBandStartHz { return transitionInk }
+        return primaryInk
     }
 }
 

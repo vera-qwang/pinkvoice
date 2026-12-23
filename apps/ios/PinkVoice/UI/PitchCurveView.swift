@@ -38,8 +38,9 @@ struct CurvePoint {
 ///
 /// 1. **频率轴是对数的** —— 人耳对音高是等比感知的。
 ///    横轴是时间，纵轴是频率（半音格）。
-/// 2. **男女声区以 E3（164.81 Hz）分界** —— 下面是蓝色（男声区），
-///    上面是粉色（女声区）。**E3 本身归粉色区**（女声区优先判定）。
+/// 2. **参考区有三段** —— 165 Hz 以下是蓝色（男声区），
+///    165–185 Hz 是蓝 → 粉渐变（中性区），185 Hz 及以上是粉色（女声区）。
+///    边界归上方的区：正好 165 Hz 算中性区，正好 185 Hz 算女声区。
 /// 3. **半音辅助线** —— 每 12 个半音一条主线，中间每 1 个半音一条淡线。
 /// 4. **视野可以滑动和缩放** —— 上下滑动平移、双指捏合缩放。
 /// 5. **音高刻度**：**左边一列音名（C4、B3…），右边一列频率（262、247…）**。
@@ -110,11 +111,20 @@ struct PitchCurveView: View {
     /// 当前音高（Hz）。0 = 没检出。
     let currentHz: Double
 
-    /// 男女声分界线（Hz，= E3）。由模型从共享核心的 `VoiceBands` 取来。
+    /// 中性区下界（Hz，含）。由模型从共享核心的 `VoiceBands` 取来。
     ///
     /// 不在这个文件里写死 —— 之前这里有个 `164.81` 字面量，
-    /// 而核心里有 `VoiceBands.BOUNDARY_HZ`，两个数字各改各的迟早对不上。
-    let bandBoundaryHz: Double
+    /// 而核心里有 `VoiceBands`，两个数字各改各的迟早对不上。
+    let bandTransitionStartHz: Double
+
+    /// 女声区下界（Hz，含）。也由模型从共享核心取来。
+    let femaleBandStartHz: Double
+
+    /// 背景渐变的可见下界（Hz）：160，比判定边界外扩 5 Hz。
+    let transitionGradientStartHz: Double
+
+    /// 背景渐变的可见上界（Hz）：190。
+    let transitionGradientEndHz: Double
 
     /// 「有声」的最低电平（RMS）—— 和读数、和统计同一个判据。
     let voicedMinRms: Double
@@ -136,6 +146,23 @@ struct PitchCurveView: View {
 
     /// 回放结束时累计的显示时间轴平移量（纳秒）；实时画面用 `now - shift`。
     var nowShiftNs: Int64 = 0
+
+    /// 点左边的音名时的回调（参数是 MIDI 号）。
+    ///
+    /// nil = 不可点（默认）。
+    ///
+    /// ## 为什么可点的只有自然音
+    ///
+    /// 左轴只给**自然音**标了音名（C3、D3…），
+    /// 升号那些半音只有一条淡淡的网格线、没有标签 ——
+    /// 没有标签的东西点起来是猜谜，所以不做。
+    var onNoteTap: ((Int32) -> Void)? = nil
+
+    /// 刚刚点过的音（MIDI 号）—— 给它的标签垫一块底色。
+    @State private var highlightedMidi: Int32?
+
+    /// 绘图区（整个曲线视图）的高度 —— 点左轴时按 y 换算音名要用。
+    @State private var axisHeight: CGFloat = 0
 
     var body: some View {
         if let frozenNowNs {
@@ -201,8 +228,12 @@ struct PitchCurveView: View {
             // 每帧都在重排音名和频率文字（那是最贵的一步）。
             PitchAxisLayer(
                 range: range,
-                bandBoundaryHz: bandBoundaryHz,
-                palette: palette
+                bandTransitionStartHz: bandTransitionStartHz,
+                femaleBandStartHz: femaleBandStartHz,
+                transitionGradientStartHz: transitionGradientStartHz,
+                transitionGradientEndHz: transitionGradientEndHz,
+                palette: palette,
+                highlightedMidi: highlightedMidi
             )
             .equatable()
 
@@ -218,6 +249,44 @@ struct PitchCurveView: View {
                 }
             }
         }
+        // 左边的音名可以点 —— 点了播那个音（钢琴参考音）。
+        //
+        // 只认**左轴那一列**（22 pt 宽）：其余地方照常上下滑动平移频率轴。
+        //
+        // 用 `simultaneousGesture` 而不是 `gesture`：
+        // 外层（`VoiceScreen`）挂着一个平移频率轴的 `DragGesture`，
+        // `simultaneous` 让两个手势同时成立 ——
+        // 不然点音名会把滑动吃掉（或者反过来）。
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    guard let onNoteTap else { return }
+                    guard value.location.x <= axisLeftWidth else { return }
+                    guard let midi = noteAtAxisY(
+                        yPosition: value.location.y,
+                        viewHeight: axisHeight,
+                        range: range
+                    ) else { return }
+                    highlightedMidi = midi
+                    onNoteTap(midi)
+                    // 亮一小会儿，让用户看清刚才是哪个音。
+                    Task {
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                        if highlightedMidi == midi { highlightedMidi = nil }
+                    }
+                }
+        )
+        // 量一下绘图区高度：点左轴时要按 y 换算成音名。
+        //
+        // 放 `background` 里 —— 它在画布**后面**，不吃触摸。
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { axisHeight = geo.size.height }
+                    .onChange(of: geo.size.height) { _, h in axisHeight = h }
+            }
+        )
     }
 
     // MARK: - 曲线本体
@@ -457,11 +526,25 @@ struct PitchAxisLayer: View, Equatable {
     /// 当前频率范围（Hz）。
     let range: ClosedRange<Double>
 
-    /// 男女声分界线（Hz，= E3）。
-    let bandBoundaryHz: Double
+    /// 中性区下界（Hz，含）。
+    let bandTransitionStartHz: Double
+
+    /// 女声区下界（Hz，含）。
+    let femaleBandStartHz: Double
+
+    /// 背景渐变的可见下界（Hz）。
+    let transitionGradientStartHz: Double
+
+    /// 背景渐变的可见上界（Hz）。
+    let transitionGradientEndHz: Double
 
     /// 主色板。
     let palette: VoicePalette
+
+    /// 刚刚点过的音（MIDI 号）—— 给它的标签垫一块底色。
+    ///
+    /// nil = 没有高亮。
+    var highlightedMidi: Int32?
 
     var body: some View {
         Canvas { context, size in
@@ -474,104 +557,95 @@ struct PitchAxisLayer: View, Equatable {
 
     // MARK: - 各层
 
-    /// 男女声参考区 + 音域标签。
+    /// 男声 / 中性 / 女声参考区 + 音域标签。
     private func drawBands(context: GraphicsContext, plot: Plot) {
-        let boundaryY = y(for: bandBoundaryHz, height: plot.height, range: range)
-        guard boundaryY.isFinite else { return }
+        // 背景渐变从 160 Hz 铺到 190 Hz。
+        // 先把 y 夹到绘图区里，色带才不会盖到底部留白或坐标栏。
+        // （y(for:) 对视野外的频率会返回负数 / 超过 plot.height 的值。）
+        let gradientStartY = min(
+            max(y(for: transitionGradientStartHz, height: plot.height, range: range), 0),
+            plot.height
+        )
+        let gradientEndY = min(
+            max(y(for: transitionGradientEndHz, height: plot.height, range: range), 0),
+            plot.height
+        )
+        guard gradientStartY.isFinite, gradientEndY.isFinite else { return }
 
         // 色带**只画在绘图区里**。
-        //
-        // boundaryY 是未夹紧的：分界线滑出视野之后（比如范围
-        // 179–436 Hz、E3 在下界以下），它的值会大于 plot.height，
-        // 而两条色带的高度没有跟着夹——女声带会一路铺到 Canvas 底边，
-        // 把底部留给音名标签的 12 pt 也涂满，看起来色带压到了
-        // 底部信息条上、文字行高被挤没了。
-        // 和动态层的曲线一样：先 clip 到绘图区再画。
         var context = context
         context.clip(to: Path(CGRect(
             x: plot.left, y: plot.top, width: plot.width, height: plot.height
         )))
 
-        // 下面（y > boundaryY）是男声区，上面是女声区。
-        var male = Path()
-        male.addRect(
-            CGRect(
-                x: plot.left,
-                y: boundaryY,
-                width: plot.width,
-                height: max(0, plot.height - boundaryY)
-            )
-        )
-        context.fill(male, with: .color(palette.maleBand))
-
+        // 上面是女声区，下面是男声区；蓝 → 粉的渐变从 160 Hz 铺到 190 Hz
+        // （比判定边界 165 / 185 各外扩 5 Hz —— 渐变范围更大）。
         var female = Path()
         female.addRect(
             CGRect(
                 x: plot.left,
                 y: 0,
                 width: plot.width,
-                height: max(0, boundaryY)
+                height: gradientEndY
             )
         )
         context.fill(female, with: .color(palette.femaleBand))
 
-        // 音域标签：「女声」在上、「男声」在下，贴着分界线。
-        //
-        // 色带是**无限延伸**的，所以有两种摆法：
-        // - 视野横跨分界线 → 贴着分界线；
-        // - 整个视野都在同一侧 → 贴在绘图区的上/下边缘。
-        if let labelY = bandLabelCenterY(female: true, splitY: boundaryY, plotHeight: plot.height) {
-            context.draw(
-                Text("女声")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.trace.opacity(0.9)),
-                at: CGPoint(x: plot.left + 8, y: labelY),
-                anchor: .leading
+        var transition = Path()
+        transition.addRect(
+            CGRect(
+                x: plot.left,
+                y: gradientEndY,
+                width: plot.width,
+                height: max(0, gradientStartY - gradientEndY)
+            )
+        )
+        // 中间带：从上端 190 Hz 的粉渐变到下端 160 Hz 的蓝。
+        // 色标两端和相邻平色带同色（衔接没有台阶），中段加浓。
+        let transitionHeight = gradientStartY - gradientEndY
+        if transitionHeight > 0 {
+            context.fill(
+                transition,
+                with: .linearGradient(
+                    Gradient(colors: palette.transitionBandStops),
+                    startPoint: CGPoint(x: plot.left, y: gradientEndY),
+                    endPoint: CGPoint(x: plot.left, y: gradientStartY)
+                )
             )
         }
-        if let labelY = bandLabelCenterY(female: false, splitY: boundaryY, plotHeight: plot.height) {
-            context.draw(
-                Text("男声")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.primaryInk.opacity(0.9)),
-                at: CGPoint(x: plot.left + 8, y: labelY),
-                anchor: .leading
-            )
-        }
-    }
 
-    /// 音域标签的纵向位置（文字**中心**的 y）。
-    ///
-    /// 该音域完全不在视野内时返回 nil（不画）。
-    private func bandLabelCenterY(
-        female: Bool,
-        splitY: CGFloat,
-        plotHeight: CGFloat
-    ) -> CGFloat? {
+        var male = Path()
+        male.addRect(
+            CGRect(
+                x: plot.left,
+                y: gradientStartY,
+                width: plot.width,
+                height: max(0, plot.height - gradientStartY)
+            )
+        )
+        context.fill(male, with: .color(palette.maleBand))
+
+        // 音域标签固定：女声永远在最上侧，男声永远在最下侧；
+        // 不再跟着 165 / 185 的分界跑到中间。「中性」标签已删掉。
         let gap: CGFloat = 4
         let labelHeight: CGFloat = 11
-        let center: CGFloat
-        if female {
-            // 女声区在分界以上
-            if range.upperBound <= bandBoundaryHz { return nil }
-            if range.lowerBound >= bandBoundaryHz {
-                // 整个视野都在女声区 → 贴顶部
-                center = gap + labelHeight / 2
-            } else {
-                center = splitY - gap - labelHeight / 2
-            }
-        } else {
-            // 男声区在分界以下
-            if range.lowerBound >= bandBoundaryHz { return nil }
-            if range.upperBound <= bandBoundaryHz {
-                // 整个视野都在男声区 → 贴底部
-                center = plotHeight - gap - labelHeight / 2
-            } else {
-                center = splitY + gap + labelHeight / 2
-            }
-        }
-        // 兜底：标签**一定**在绘图区内（越界的标签画不出来）。
-        return min(max(center, 0), max(0, plotHeight - labelHeight / 2))
+        let topCenter = plot.top + gap + labelHeight / 2
+        let bottomCenter = max(topCenter, plot.bottom - gap - labelHeight / 2)
+
+        context.draw(
+            Text("女声")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(palette.trace.opacity(0.9)),
+            at: CGPoint(x: plot.left + 8, y: topCenter),
+            anchor: .leading
+        )
+        context.draw(
+            Text("男声")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(palette.primaryInk.opacity(0.9)),
+            at: CGPoint(x: plot.left + 8, y: bottomCenter),
+            anchor: .leading
+        )
     }
 
     /// 半音辅助线。
@@ -608,6 +682,16 @@ struct PitchAxisLayer: View, Equatable {
             let lineY = y(for: hz, height: plot.height, range: range)
             let isOctave = midi % 12 == 0
 
+            // 刚刚点过的那个音名垫一块底色 ——
+            // 让「点了有反应」看得见（Android 版是同一套做法）。
+            if highlightedMidi == Int32(midi) {
+                context.fill(
+                    Path(roundedRect: CGRect(x: 0, y: lineY - 8, width: axisLeftWidth, height: 15),
+                         cornerRadius: 4),
+                    with: .color(palette.trace.opacity(0.22))
+                )
+            }
+
             // 左边：音名（C4、B3…）。八度音名加粗。
             context.draw(
                 Text(PitchMath.shared.midiToName(midi: Int32(midi)))
@@ -628,12 +712,16 @@ struct PitchAxisLayer: View, Equatable {
         }
     }
 
-    /// 频率所在的音域颜色（**只按分界线判**）。
+    /// 频率所在的参考区颜色。
     ///
-    /// 和曲线上画出来的色带完全一致：分界线以上女声区（粉），
-    /// 以下男声区（蓝）。
+    /// 和曲线上画出来的色带完全一致：165 Hz 以下男声蓝、
+    /// 165–185 Hz 中性区粉、185 Hz 及以上女声粉。
     private func bandColor(for hz: Double) -> Color {
-        hz >= bandBoundaryHz ? palette.trace : palette.primaryInk
+        palette.bandColor(
+            for: hz,
+            transitionBandStartHz: bandTransitionStartHz,
+            femaleBandStartHz: femaleBandStartHz
+        )
     }
 }
 
@@ -654,39 +742,12 @@ private struct Plot {
     var height: CGFloat { bottom - top }
 }
 
-/// 左侧音名列的宽度（pt）。
-///
-/// 和 Android 的 `LEFT_AXIS_DP = 22` 对齐。
-private let axisLeftWidth: CGFloat = 22
-
-/// 右侧频率列的宽度（pt）。
-///
-/// 和 Android 的 `RIGHT_AXIS_DP = 26` 对齐。
-private let axisRightWidth: CGFloat = 26
-
-/// 底部给「女声 / 男声」标签留的位置（pt）。
-///
-/// 最低音的标签会往下探出绘图区一点，不留这一条会被裁掉半截
-/// （Android 那边是 `BOTTOM_LABEL_DP = 12`）。
-/// 10 pt 的标签行盒一半才 6 pt，8 pt 够用；12 会在底部多出一截
-/// 没有内容的留白（真机反馈「下边留白太大」）。
-private let axisBottomHeight: CGFloat = 8
-
 /// 算出绘图区。
 private func plotRect(in size: CGSize) -> Plot {
     let left = axisLeftWidth
     let right = max(left + 1, size.width - axisRightWidth)
     let bottom = max(1, size.height - axisBottomHeight)
     return Plot(left: left, right: right, top: 0, bottom: bottom)
-}
-
-/// 频率 → y 坐标（0 是顶，1 是底）。
-private func y(for hz: Double, height: CGFloat, range: ClosedRange<Double>) -> CGFloat {
-    let lo = log(range.lowerBound)
-    let hi = log(range.upperBound)
-    guard hi > lo, hz > 0 else { return 0 }
-    let t = (log(hz) - lo) / (hi - lo)
-    return CGFloat(1.0 - t) * height
 }
 
 /// 时间（秒前）→ x 坐标。
@@ -708,34 +769,6 @@ private func x(
 ) -> CGFloat {
     let secondsAgo = Double(nowNs - timeNs) / 1_000_000_000.0
     return x(secondsAgo: secondsAgo, width: width, windowSeconds: windowSeconds)
-}
-
-/// 频率 → MIDI 音符号（A4 = 69 = 440 Hz）。
-///
-/// `69 + 12·log₂(f/440)`。
-///
-/// **之前这里写错过**：写成了 `12·(log₂(f) + 3)`，那是把
-/// 「12 平均律的对数」和「MIDI 编号」混在了一起 ——
-/// 算出来 80 Hz 是 MIDI 111（实际是 39），
-/// 于是每条辅助线都被 `hz >= lowerBound` 过滤掉，**一条都不画**。
-private func midiOf(_ hz: Double) -> Double {
-    69.0 + 12.0 * log2(hz / 440.0)
-}
-
-/// 落在频率范围内的所有半音的 MIDI 号。
-private func midiRange(_ range: ClosedRange<Double>) -> ClosedRange<Int> {
-    let lo = Int(midiOf(range.lowerBound).rounded(.up))
-    let hi = Int(midiOf(range.upperBound).rounded(.down))
-    return lo...max(lo, hi)
-}
-
-/// 自然音的半音偏移（C D E F G A B）。
-private let naturalPitchClasses: Set<Int> = [0, 2, 4, 5, 7, 9, 11]
-
-/// 是自然音（要标音名的那些）。
-private func isWholeTone(_ midi: Int) -> Bool {
-    let pitchClass = ((midi % 12) + 12) % 12
-    return naturalPitchClasses.contains(pitchClass)
 }
 
 #if DEBUG

@@ -32,6 +32,7 @@ class SystemPromptTest {
         assertTrue(prompt.contains("A3"))
         assertTrue(prompt.contains("220 Hz"))
         assertTrue(prompt.contains("女声参考区"))
+        assertTrue(prompt.contains("165–185 Hz 中性区"))
         assertTrue(prompt.contains("不是目标"))
     }
 

@@ -169,6 +169,34 @@ class VoiceEngine(
     @Volatile
     var analysisSuspended: Boolean = false
 
+    /**
+     * 正在播钢琴参考音（用户点了曲线左边的音名）。
+     *
+     * ## 为什么单独一个标志，而不是复用 [analysisSuspended]
+     *
+     * [analysisSuspended] 是 AI 版在说话时用的，
+     * 两边**同时**为真的情况是有的（AI 说话时用户又点了个音）。
+     * 共用一个标志的话，谁最后写谁说了算 ——
+     * AI 说完了把它写成 false，钢琴还在响，曲线就又开始跳了。
+     *
+     * 分成两个标志，引擎取「或」，谁也不覆盖谁。
+     *
+     * ## 为什么播放参考音时要停分析
+     *
+     * 扬声器放出来的钢琴声会被麦克风收回去 ——
+     * 曲线上会出现钢琴的音高轨迹，和用户自己的声音混在一起。
+     * 更糟的是钢琴的基频很弱、泛音比基频响（见 `technical-notes`），
+     * 检测器可能报出**高八度**的音 —— 曲线上冒出一个根本不存在的音。
+     *
+     * 所以弹的时候停掉分析：画面冻结在弹之前那一帧，
+     * 弹完自动恢复（中间那段是干净的空档）。
+     *
+     * **只停分析，不停采集** —— 麦克风照常开着，
+     * 录下的声音里本来就该有这段钢琴声。
+     */
+    @Volatile
+    var referenceNotePlaying: Boolean = false
+
     companion object {
         private const val TAG = "VoiceEngine"
         private const val IN_CHANNEL = AudioFormat.CHANNEL_IN_MONO
@@ -1583,6 +1611,10 @@ class VoiceEngine(
         running = false
         // 旁路回调可能还持有 AI 侧的对象；会话结束后不再回调。
         analysisTap = null
+        // 挂起分析的两个标志都要清掉 ——
+        // 否则停止监听后分析还冻着，下次开始监听时曲线不动。
+        analysisSuspended = false
+        referenceNotePlaying = false
         monitorMuted = false
         echoCanceler?.release()
         echoCanceler = null
@@ -1839,8 +1871,12 @@ class VoiceEngine(
                 // 不是语音帧就根本不跑 LPC，否则环境噪音会被拟合成
                 // 「看起来很合理」的共振峰，界面在没人说话时乱跳。
                 //
-                // 挂起（[analysisSuspended]）时：检测器照跑，但**不写历史**
+                // 挂起（[analysisSuspended] / [referenceNotePlaying]）时：
+                // 检测器照跑，但**不写历史**
                 // → 曲线的「最新时刻」不动 → 画面冻结；恢复时不会有滞后。
+                //
+                // 两个标志取「或」：AI 在说话时用户也可能正好在弹参考音，
+                // 两个原因都得停。
                 pipe.onFrame = { hz, clarity, rms ->
                     quality?.voiced = hz > 0f && clarity >= 0.5f
                     if (++frameCount % 32 == 0) {
@@ -1854,7 +1890,7 @@ class VoiceEngine(
                         )
                     }
                 }
-                pipe.detect(m, captureNs, analysisSuspended)
+                pipe.detect(m, captureNs, analysisSuspended || referenceNotePlaying)
                 pipe.onFrame = null
 
                 // 放在 detector 之后：门控用的是**本块**的判定，不是上一块的。

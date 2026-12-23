@@ -185,7 +185,7 @@ Thank you.
 | 扬声器 | Speaker | 顶部芯片，无耳机时 |
 | 有线 / 蓝牙 | Wired / Bluetooth | 顶部芯片 |
 | 未知 | Unknown | 认不出的设备 |
-| 女声 / 男声 | Female range / Male range | 曲线上的色带（只是频率参考） |
+| 女声 / 中性 / 男声 | Female / Neutral / Male range | 曲线上的色带（只是频率参考） |
 | 平均音高 | Average pitch | 读数卡第三格 |
 | 平均响度 | Average loudness | |
 | 峰值 | Peak | |

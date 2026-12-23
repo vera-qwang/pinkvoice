@@ -3,6 +3,7 @@ package com.vera.pinkvoice.ai.prompt
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
 import com.vera.pinkvoice.audio.PitchStats
+import com.vera.pinkvoice.audio.VoiceBand
 import com.vera.pinkvoice.audio.VoiceBands
 import com.vera.pinkvoice.audio.formatFixed
 import kotlin.math.roundToInt
@@ -11,7 +12,7 @@ import kotlin.math.roundToInt
  * 用户说完一轮后、从本机音高历史里算出来的摘要。
  *
  * 只把这份**文字**发给 LLM，音频和原始 PCM 不出设备。
- * 摘要里的「参考区」用 App 现有的 164.81 Hz 分界，不是身份判定。
+ * 摘要里的「参考区」和 App 的色带同源（165 Hz / 185 Hz 两处分界），不是身份判定。
  */
 data class PitchSummary(
     /** 有声帧的**算术平均**音高（Hz）。 */
@@ -43,7 +44,11 @@ data class PitchSummary(
     val bandLabel: String
         get() {
             val hz = referenceHz ?: return "无稳定音高"
-            return if (hz > VoiceBands.BOUNDARY_HZ) "女声参考区" else "男声参考区"
+            return when (VoiceBands.bandOf(hz.toDouble())) {
+                VoiceBand.Male -> "男声参考区"
+                VoiceBand.Transition -> "中性参考区"
+                VoiceBand.Female -> "女声参考区"
+            }
         }
 
     private fun note(hz: Float?): String =
@@ -107,7 +112,10 @@ data class PitchSummary(
             )
             appendLine("- 音域（P5–P95）$range")
             appendLine("- $current")
-            appendLine("- 参考区：${bandLabel}（App 以 ${VoiceBands.BOUNDARY_HZ.roundToInt()} Hz 为分界，不是身份判定）")
+            appendLine(
+                "- 参考区：${bandLabel}（App 参考区：165 Hz 以下男声区，" +
+                    "165–185 Hz 中性区，185 Hz 及以上女声区；不是身份判定）"
+            )
             append("说明：以上只是测量值，不是目标；回复里最多自然提一次，不要每轮都提，也不要据此评价「像不像女生」。")
         }
     }

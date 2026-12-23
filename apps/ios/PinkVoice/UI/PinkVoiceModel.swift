@@ -488,12 +488,29 @@ final class PinkVoiceModel: ObservableObject {
         analyzer.noteName(hz: hz)
     }
 
-    /// 男女声分界线（Hz，= E3）。
+    /// 中性区下界（Hz，含）。以下仍是男声参考区。
     ///
-    /// 取自共享核心的 `VoiceBands.BOUNDARY_HZ` —— 曲线画色带、
-    /// 读数上色都用这一个数，不会再出现「曲线说粉色、读数说蓝色」。
-    var bandBoundaryHz: Double {
-        analyzer.femaleBandBoundaryHz
+    /// 取自共享核心的 `VoiceBands.TRANSITION_START_HZ` —— 曲线画色带、
+    /// 读数上色都用这一个数，不会再出现「曲线说灰色、读数说蓝色」。
+    var transitionBandStartHz: Double {
+        analyzer.transitionBandStartHz
+    }
+
+    /// 女声区下界（Hz，含）。以下到中性区下界之间是中性区。
+    ///
+    /// 同样取自共享核心的 `VoiceBands.FEMALE_START_HZ`。
+    var femaleBandStartHz: Double {
+        analyzer.femaleBandStartHz
+    }
+
+    /// 背景渐变的可见下界（Hz）。= 160，比判定边界各外扩 5 Hz。
+    var transitionGradientStartHz: Double {
+        analyzer.transitionGradientStartHz
+    }
+
+    /// 背景渐变的可见上界（Hz）。= 190。
+    var transitionGradientEndHz: Double {
+        analyzer.transitionGradientEndHz
     }
 
     /// 采集 + 播放的固有延迟（毫秒）—— **估计值**。
@@ -505,6 +522,46 @@ final class PinkVoiceModel: ObservableObject {
 
     /// 窗口的秒数。
     var windowSecondsDouble: Double { Double(windowSeconds) }
+
+    // MARK: 钢琴参考音
+
+    /// 正在播钢琴参考音的**截止时刻**。
+    ///
+    /// 用来判断「这个音是不是已经放完了」——
+    /// 连点两个音时，后一个会把前一个的恢复定时器作废。
+    private var referenceNoteUntil: Date?
+
+    /// 播一个钢琴参考音（用户点了曲线左边的音名）。
+    ///
+    /// ## 为什么要停掉音高分析
+    ///
+    /// 扬声器放出来的钢琴声会被麦克风收回去 ——
+    /// 曲线上会出现钢琴的音高轨迹，和用户自己的声音混在一起。
+    /// 更糟的是钢琴的基频很弱、泛音比基频响（见 `technical-notes`），
+    /// 检测器可能报出**高八度**的音 —— 曲线上冒出一个根本不存在的音。
+    ///
+    /// 所以弹的时候挂起分析：画面冻结在弹之前那一帧，弹完自动恢复
+    /// （中间那段是干净的空档）。
+    ///
+    /// 和 Android 的 `VoiceEngine.referenceNotePlaying` 同一套做法。
+    func playPianoNote(midi: Int32) {
+        let durationMs = PianoPlayer.shared.play(midi: midi)
+        guard durationMs > 0 else { return }
+
+        analyzer.suspended = true
+        let until = Date().addingTimeInterval(Double(durationMs) / 1000.0)
+        referenceNoteUntil = until
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(durationMs) * 1_000_000)
+            guard let self else { return }
+            // 期间又弹了新的音 → 那个音的定时器管恢复，这里别插手。
+            if self.referenceNoteUntil == until {
+                self.analyzer.suspended = false
+                self.referenceNoteUntil = nil
+            }
+        }
+    }
 
     // MARK: 生命周期
 
@@ -807,6 +864,10 @@ final class PinkVoiceModel: ObservableObject {
         // 放在这里而不是拖延到下次 start，避免「停止后历史还在长」的错觉。
         // 注意：`curvePoints` 是上面已经取好的快照，不受影响。
         analyzer.reset()
+        // 挂起分析也要解除 —— 否则停止监听后分析还冻着，
+        // 下次开始监听时曲线不动（Android 那边在 `stop()` 里也做同样的事）。
+        analyzer.suspended = false
+        referenceNoteUntil = nil
     }
 
     /// 要不要返听。

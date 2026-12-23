@@ -1,20 +1,28 @@
 package com.vera.pinkvoice.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -30,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
+import com.vera.pinkvoice.audio.VoiceBand
 import com.vera.pinkvoice.audio.VoiceBands
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -40,7 +49,7 @@ private const val CURVE_FRAME_INTERVAL_NS = 50_000_000L
 /**
  * 实时音高曲线。
  *
- * 纵轴为对数频率轴，横轴为时间；背景色带标出男声 / 女声参考音域，
+ * 纵轴为对数频率轴，横轴为时间；背景色带标出男声 / 中性 / 女声参考音域，
  * 右侧虚线 + 圆点指示"此刻听到"的音高。
  *
  * **分两层画**：静态层（色带 / 参考线 / 坐标标签）与动态层（曲线本体）。
@@ -80,6 +89,18 @@ fun PitchCurve(
      * 用 lambda 而不是 Compose state：游标跟着 `tick` 重绘，不带动整屏重组。
      */
     replayProgressProvider: (() -> Float?)? = null,
+    /**
+     * 点左边音名时的回调（参数是 MIDI 号）。
+     *
+     * null = 不可点（默认）。
+     *
+     * ## 为什么可点的只有自然音
+     *
+     * 左轴只给**自然音**标了音名（C3、D3…），
+     * 升号那些半音只有一条淡淡的网格线、没有标签 ——
+     * 没有标签的东西点起来是猜谜，所以不做。
+     */
+    onNoteTap: ((Int) -> Unit)? = null,
 ) {
     // 重绘心跳（数据本身由引擎线程写入，不走 Compose 状态）
     //
@@ -127,6 +148,12 @@ fun PitchCurve(
     val outClarity = remember { FloatArray(4096) }
     val outRms = remember { FloatArray(4096) }
 
+    // 按住的音名（MIDI 号；-1 = 没按着）。
+    //
+    // 只在**静态层**里读（画按下的底色），
+    // 所以按下去只重画那一层，不带动动态层重画曲线。
+    var pressedNote by remember { mutableIntStateOf(-1) }
+
     Box(
         modifier
             .transformable(transformState)
@@ -157,7 +184,7 @@ fun PitchCurve(
             // 强度只有两档：八度线明显一点，半音线更淡。
             //
             // 早先还分"在音域色带里 / 不在"两档，现在去掉了——色带改成
-            // **整片铺满**之后（分界线以下全是男声区，以上全是女声区），
+            // **整片铺满**之后（下面男声、中间中性、上面女声），
             // 整个绘图区都在色带上，没有"带外"这个概念了。而且那两档
             // 的差距太大（八度线 1.0 vs 0.55，半音线 0.45 vs 0.18），
             // 一滑到色带边界外，整片网格线会突然变亮，看着像有一道白线。
@@ -184,13 +211,23 @@ fun PitchCurve(
             // 右边一列频率贴着右边缘，曲线区在中间。
             // 两个数各自有稳定的对齐边，读起来是一行行"音名 → 频率"。
             //
-            // 标签按所在音域着色：女声区粉色、男声区蓝色、其余中性灰。
+            // 标签按所在音域着色：女声区粉色、中性区粉色、男声区蓝色。
             for (midi in midiRange(fMin, fMax)) {
                 if (!isWholeTone(midi)) continue
                 val hz = PitchMath.midiToHz(midi)
                 val y = yFor(hz.toFloat(), plotH, fMin, fMax)
                 val color = bandColorOf(hz.toFloat(), palette)
                 val isOctave = midi % 12 == 0
+
+                // 按下的那个音名垫一块底色 —— 让「这里能点」看得见。
+                if (pressedNote == midi) {
+                    drawRoundRect(
+                        color = palette.trace.copy(alpha = 0.22f),
+                        topLeft = Offset(0f, y - 8f),
+                        size = Size(LEFT_AXIS_DP.toPx(), 15f),
+                        cornerRadius = CornerRadius(4f),
+                    )
+                }
 
                 drawLabel(
                     textMeasurer = textMeasurer,
@@ -284,8 +321,8 @@ fun PitchCurve(
 
             // 窗口平均音高参考线：练声时能一眼看出"我整体在多高"
             //
-            // 颜色跟着它所在的音域走：平均音高落在女声区就是粉色，
-            // 落在男声区就是蓝色。这样虚线和背景色带、左侧音名、
+            // 颜色跟着它所在的参考区走：女声区粉色、中性区粉色、男声区蓝色。
+            // 这样虚线和背景色带、左侧音名、
             // 右上角的大音名是同一套语义，不用再解释"这个蓝是什么意思"。
             if (avgHz != null && avgHz > 0f) {
                 val y = yFor(avgHz, plotH, fMin, fMax)
@@ -334,66 +371,107 @@ fun PitchCurve(
                 }
             }
         }
+
+        // ---- 左轴热区：点音名听钢琴声 ----
+        //
+        // 只覆盖左边那一列音名（22 dp 宽），不挡曲线区的滑动和缩放。
+        //
+        // ## 为什么单独一个透明层
+        //
+        // 曲线的两层 Canvas 都是**画**出来的，没有可点的东西。
+        // 要让「音名」能点，就得在上面盖一层能收手势的图层 ——
+        // 盖在整个曲线上会把上下滑动（平移频率轴）也吃掉。
+        //
+        // 盖在左边这一列上就没有这个冲突：
+        // 手指落在音名那一列 = 点音名，落在别处 = 照常滑曲线。
+        if (onNoteTap != null) {
+            Box(
+                Modifier
+                    .width(LEFT_AXIS_DP)
+                    .fillMaxHeight()
+                    .pointerInput(range, onNoteTap) {
+                        detectTapGestures(
+                            onPress = { offset ->
+                                // 按下的那一下先给个底色（静态层会重画）。
+                                pressedNote = noteAtAxisY(
+                                    offset.y,
+                                    size.height.toFloat(),
+                                    range.min,
+                                    range.max,
+                                ) ?: -1
+                                tryAwaitRelease()
+                                pressedNote = -1
+                            },
+                            onTap = { offset ->
+                                val midi = noteAtAxisY(
+                                    offset.y,
+                                    size.height.toFloat(),
+                                    range.min,
+                                    range.max,
+                                )
+                                if (midi != null) onNoteTap(midi)
+                            },
+                        )
+                    },
+            )
+        }
     }
+}
+
+/**
+ * 左轴上某个 y 坐标对应哪个音名。
+ *
+ * 取**最近的那个自然音** —— 标签之间有缝，点缝里也给出个答案，
+ * 比「点不中，什么都没发生」好用。
+ *
+ * @return MIDI 号；不在音域里时返回 null。
+ */
+internal fun noteAtAxisY(
+    y: Float,
+    plotHeight: Float,
+    fMin: Float,
+    fMax: Float,
+): Int? {
+    val lo = kotlin.math.ceil(PitchMath.hzToMidi(fMin.toDouble())).toInt()
+    val hi = kotlin.math.floor(PitchMath.hzToMidi(fMax.toDouble())).toInt()
+    var best: Int? = null
+    var bestDistance = Float.MAX_VALUE
+    for (midi in lo..hi) {
+        if (!isWholeTone(midi)) continue
+        val hz = PitchMath.midiToHz(midi).toFloat()
+        val distance = kotlin.math.abs(yFor(hz, plotHeight, fMin, fMax) - y)
+        if (distance < bestDistance) {
+            bestDistance = distance
+            best = midi
+        }
+    }
+    return best
 }
 
 /**
  * 音域标签的纵向位置（文字顶边）。
  *
- * 色带是无限延伸的，所以标签有两种摆法：
- * - 视野横跨分界线 → 贴着分界线（女声在上、男声在下）
- * - 整个视野都在同一侧 → 贴在绘图区的上/下边缘
+ * 用户要求标签**固定**在绘图区最上 / 最下侧，不再跟着 165 / 185 的分界跑：
+ * 「女声」永远在最上侧，「男声」永远在最下侧；「中性」不画标签。
  *
- * @param female 要算女声标签（true）还是男声标签（false）
- * @param splitY 分界线（164.81 Hz / E3）的 y 坐标
+ * @param band 要算哪个参考区的标签
+ * @param height 绘图区高度（px）
  * @param labelHeight 文字高度（px）
- * @param gap 与分界线/边缘的间距（px）
- * @return 标签顶边的 y；该音域完全不在视野内时返回 null（不画）
+ * @param gap 与绘图区上 / 下边缘的间距（px）
+ * @return 标签顶边的 y；Transition 不再显示标签时返回 null
  */
 internal fun bandLabelY(
-    female: Boolean,
-    fMin: Float,
-    fMax: Float,
-    splitY: Float,
+    band: VoiceBand,
     height: Float,
     labelHeight: Float,
     gap: Float,
 ): Float? {
-    // 分界线按 **Float** 比较。
-    //
-    // fMin / fMax 都是 Float，而共享核心那个 Double 的 164.81
-    // 转成 Float 是 164.8099975 —— 拿 Double 去比，
-    // 「范围下界刚好等于分界线」就会被判成「跨过分界线」，
-    // 于是男声标签被放到画布底下（越界，画不出来）。
-    // 两边都用同一个 Float 才自洽。
-    val boundary = BandBoundaryHz.toFloat()
-    val y = if (female) {
-        // 女声区在分界以上
-        if (fMax <= boundary) {
-            null
-        } else if (fMin >= boundary) {
-            // 整个视野都在女声区 → 贴顶部
-            gap
-        } else {
-            splitY - gap - labelHeight
-        }
-    } else {
-        // 男声区在分界以下
-        if (fMin >= boundary) {
-            null
-        } else if (fMax <= boundary) {
-            // 整个视野都在男声区 → 贴底部
-            height - gap - labelHeight
-        } else {
-            splitY + gap
-        }
+    val y = when (band) {
+        VoiceBand.Female -> gap
+        VoiceBand.Male -> height - gap - labelHeight
+        VoiceBand.Transition -> return null
     }
-    // 兜底：标签**一定**在画布内。
-    //
-    // 上面几个分支算出来的位置都落在画布内，但只要分界线被钳到边缘
-    // （比如范围下界刚好贴着分界线），就可能差那么几个像素。
-    // 越界的标签画不出来 —— 早先还因为负的布局约束直接崩过。
-    return y?.coerceIn(0f, (height - labelHeight).coerceAtLeast(0f))
+    return y.coerceIn(0f, (height - labelHeight).coerceAtLeast(0f))
 }
 
 private fun DrawScope.drawBands(
@@ -405,34 +483,47 @@ private fun DrawScope.drawBands(
     fMax: Float,
     palette: VoicePalette,
 ) {
-    // 男女声分界（E3 = 164.81 Hz）
-    val splitY = yFor(BandBoundaryHz.toFloat(), height, fMin, fMax)
+    // 背景渐变的可见范围更宽：160–190 Hz（各外扩 5 Hz）。
+    val gradientStartY = yFor(VoiceBands.TRANSITION_GRADIENT_START_HZ.toFloat(), height, fMin, fMax)
+    val gradientEndY = yFor(VoiceBands.TRANSITION_GRADIENT_END_HZ.toFloat(), height, fMin, fMax)
 
-    // 色带是**无限延伸**的：分界以下整片男声区浅蓝，以上整片女声区浅粉。
+    // 色带是**无限延伸**的：下面整片男声区浅蓝，上面整片女声区浅粉，
+    // 160–190 Hz 是蓝 → 粉的渐变（比判定边界宽；图上不再写「中性」标签）。
     //
     // 之前色带是有限区间（82–147 / 147–255），滑到 255 Hz 以上时
     // 两个色带都在视野外，整个绘图区变成一片空白——看着像坏了。
-    // 现在色带只回答"这里是男声还是女声"，边界只有一条：
-    // BandBoundaryHz = 164.81 Hz（E3）。
+    // 现在色带只回答"这里在哪个参考区"，三段的边界固定。
     drawRect(
         color = palette.femaleBand,
         topLeft = Offset(left, 0f),
-        size = Size(width, splitY),
+        size = Size(width, gradientEndY),
     )
+    // 中间带：从上端 190 Hz 的粉渐变到下端 160 Hz 的蓝。
+    // 色标两端的颜色和相邻平色带相同，所以上下衔接没有台阶。
+    val transitionHeight = gradientStartY - gradientEndY
+    if (transitionHeight > 0f) {
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = palette.transitionBandStops,
+                startY = gradientEndY,
+                endY = gradientStartY,
+            ),
+            topLeft = Offset(left, gradientEndY),
+            size = Size(width, transitionHeight),
+        )
+    }
     drawRect(
         color = palette.maleBand,
-        topLeft = Offset(left, splitY),
-        size = Size(width, height - splitY),
+        topLeft = Offset(left, gradientStartY),
+        size = Size(width, (height - gradientStartY).coerceAtLeast(0f)),
     )
-    // 标签只在对应音域**可见**时画。
-    //
-    // 位置由 bandLabelY 算——它保证标签一定在画布内。
-    // （之前是无条件画、位置取自 yFor(音域边界)，而 yFor 会把频率钳到
-    //   可见范围，范围滑到音域外时标签会被放到画布**下方**，
-    //   drawText 算出负的布局约束，直接把 App 干翻。）
+    // 音域标签固定在最上 / 最下侧，不再跟着 165 / 185 的分界跑到中间；
+    // 「中性」标签已按用户要求删掉。bandLabelY 仍把位置夹在画布内。
     val labelHeight = 11f.dp.toPx()
     val gap = 4f.dp.toPx()
-    bandLabelY(true, fMin, fMax, splitY, height, labelHeight, gap)?.let { labelY ->
+    bandLabelY(
+        VoiceBand.Female, height, labelHeight, gap,
+    )?.let { labelY ->
         drawLabel(
             textMeasurer = textMeasurer,
             text = "女声",
@@ -445,7 +536,9 @@ private fun DrawScope.drawBands(
             ),
         )
     }
-    bandLabelY(false, fMin, fMax, splitY, height, labelHeight, gap)?.let { labelY ->
+    bandLabelY(
+        VoiceBand.Male, height, labelHeight, gap,
+    )?.let { labelY ->
         drawLabel(
             textMeasurer = textMeasurer,
             text = "男声",
@@ -516,23 +609,20 @@ private fun midiRange(fMin: Float, fMax: Float): IntRange {
 }
 
 /**
- * 某个频率所在音域的标签色。
+ * 某个频率所在参考区的标签色。
  *
- * **只按分界线判**：分界线以上是女声区（粉色），以下是男声区（蓝色）。
- *
- * 早先还有个"中性灰"的档 —— 只有 82–255 Hz 之间才算有音域。
- * 但**画出来的色带不是这么画的**：分界线以下整片男声区浅蓝、
- * 以上整片女声区浅粉，一直铺到画布边缘。
- * 于是 C4（261.6 Hz）往上的音名全是灰色的，**画在粉色带上** ——
- * 用户反馈"B3 以上的音阶不是粉色而是灰色"。
- *
- * 现在和色带、和共享核心的 [VoiceBands.isFemaleBand] 完全一致：
- * 三处都是同一条分界线，没有"灰色"这一档。
+ * 和色带、和共享核心的 [VoiceBands.bandOf] 完全一致：
+ * 165 Hz 以下男声蓝、165–185 Hz 中性区粉、185 Hz 及以上女声粉。
+ * 整条频率轴都有颜色，不再有"带外灰色"。
  *
  * 坐标轴刻度和读数卡的大音名共用这个判定，两处颜色永远一致。
  */
 internal fun bandColorOf(hz: Float, palette: VoicePalette): Color =
-    if (VoiceBands.isFemaleBand(hz.toDouble())) palette.trace else palette.primaryInk
+    when (VoiceBands.bandOf(hz.toDouble())) {
+        VoiceBand.Male -> palette.primaryInk
+        VoiceBand.Transition -> palette.transitionInk
+        VoiceBand.Female -> palette.trace
+    }
 
 /** 对数频率轴：频率越高越靠上。 */
 internal fun yFor(hz: Float, height: Float, fMin: Float, fMax: Float): Float {

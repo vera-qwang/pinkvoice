@@ -114,6 +114,12 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: PinkVoice
+        excludes:
+          # 钢琴采样的**清单**（哪个键、几秒、增益多少）。
+          #
+          # 它是给人和给构建脚本看的记录，不是 App 的内容 ——
+          # 不该打进 App 包里。
+          - "Resources/piano_manifest.json"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.vera.pinkvoice
@@ -180,6 +186,12 @@ targets:
       - path: PinkVoice/Prefs.swift
       # 音量刻度换算 —— 纯数学，同理能单独编进测试 target。
       - path: PinkVoice/UI/VolumeScale.swift
+      # 音高轴的纯数学（MIDI ↔ 频率 ↔ y，以及「点的位置对应哪个音名」）。
+      #
+      # 同样**不依赖任何东西**（连共享核心都不用），
+      # 所以能单独编进测试 target —— 不用把整个 `PitchCurveView.swift`
+      # （它拖着 SwiftUI、配色、音频引擎）拖进去。
+      - path: PinkVoice/UI/PitchAxisMath.swift
     dependencies:
       - target: PinkVoice
     settings:

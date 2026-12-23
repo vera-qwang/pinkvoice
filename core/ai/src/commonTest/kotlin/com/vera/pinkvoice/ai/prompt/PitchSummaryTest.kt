@@ -67,4 +67,29 @@ class PitchSummaryTest {
         val summary = PitchSummary.summarize(history, 0L, end)!!
         assertEquals("男声参考区", summary.bandLabel)
     }
+
+    @Test
+    fun midPitchFallsInTransitionReferenceBand() {
+        val samples = Array(10) { 175f to 0.9f }
+        val (history, end) = historyWith(*samples)
+        val summary = PitchSummary.summarize(history, 0L, end)!!
+        assertEquals("中性参考区", summary.bandLabel)
+        val prompt = summary.toPromptText()
+        assertTrue(prompt.contains("中性参考区"))
+        assertTrue(prompt.contains("165–185 Hz 中性区"))
+    }
+
+    @Test
+    fun bandBoundariesMatchSharedCore() {
+        assertEquals("男声参考区", summaryAt(164f).bandLabel)
+        assertEquals("中性参考区", summaryAt(165f).bandLabel)
+        assertEquals("中性参考区", summaryAt(184f).bandLabel)
+        assertEquals("女声参考区", summaryAt(185f).bandLabel)
+    }
+
+    private fun summaryAt(hz: Float): PitchSummary {
+        val samples = Array(4) { hz to 0.9f }
+        val (history, end) = historyWith(*samples)
+        return PitchSummary.summarize(history, 0L, end)!!
+    }
 }

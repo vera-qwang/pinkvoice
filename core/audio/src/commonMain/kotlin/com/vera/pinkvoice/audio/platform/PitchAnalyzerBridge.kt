@@ -196,6 +196,30 @@ class PitchAnalyzerBridge(
      *   - count: 有效样本数
      */
     /**
+     * 挂起音高分析（**冻结曲线**）。
+     *
+     * ## 为什么需要
+     *
+     * App 自己播出来的声音会被麦克风收回去 —— 播钢琴参考音时，
+     * 曲线上会出现钢琴的音高轨迹，而不是用户自己的声音。
+     * 那段轨迹还会和用户的音混在一起，分不清哪段是谁唱的。
+     *
+     * 挂起期间检测器照跑，但**不写历史**：
+     * - 画面的时间基准是 `history.latestTimeNs`，不写数据它就不动 → 曲线冻结；
+     * - 恢复时不会有滞后（不会突然跳一大段）。
+     *
+     * 和 Android 那边同名性质（`VoiceEngine.analysisSuspended`）。
+     *
+     * ## 为什么是 `@Volatile`
+     *
+     * 它在**主线程**写、在**采集线程**读（`process` 是采集回调里调的）。
+     * 不加 volatile 的话，采集线程可能一直看着旧值 ——
+     * 表现是「弹了琴，曲线还在跳」。
+     */
+    @Volatile
+    var suspended: Boolean = false
+
+    /**
      * 处理一块采集数据。
      *
      * @param count 有效样本数（不超过 [inputCapacity]）
@@ -204,7 +228,7 @@ class PitchAnalyzerBridge(
     fun process(count: Int, timeNs: Long) {
         val n = count.coerceIn(0, input.size)
         if (n <= 0) return
-        pipeline.process(input, n, timeNs)
+        pipeline.process(input, n, timeNs, suspended)
     }
 
     /**
@@ -305,13 +329,32 @@ class PitchAnalyzerBridge(
     }
 
     /**
-     * 男女声分界线（Hz）。= E3。
+     * 中性区的下界（Hz，含）。以下仍是男声参考区。
      *
      * 界面用它给「大音名」和「平均音高」上色 ——
      * 必须和曲线上色带的边界是**同一个数**，
-     * 不然读数说粉色、曲线画在蓝色那边。
+     * 不然读数是灰色、曲线画在蓝色那边。
      */
-    val femaleBandBoundaryHz: Double get() = VoiceBands.BOUNDARY_HZ
+    val transitionBandStartHz: Double get() = VoiceBands.TRANSITION_START_HZ
+
+    /**
+     * 女声区的下界（Hz，含）。以下到中性区下界之间是中性区。
+     *
+     * 和 [transitionBandStartHz] 一起构成三段参考区；
+     * 两个数字都取自共享核心，Android 与 iOS 不会各算各的。
+     */
+    val femaleBandStartHz: Double get() = VoiceBands.FEMALE_START_HZ
+
+    /**
+     * 背景渐变的可见下界（Hz）。= 160。
+     *
+     * 比判定边界 165 各外扩 5 Hz；只影响曲线上背景色带的渐变范围，
+     * 不影响音名颜色 / AI 摘要的判定。
+     */
+    val transitionGradientStartHz: Double get() = VoiceBands.TRANSITION_GRADIENT_START_HZ
+
+    /** 背景渐变的可见上界（Hz）。= 190。 */
+    val transitionGradientEndHz: Double get() = VoiceBands.TRANSITION_GRADIENT_END_HZ
 
     /**
      * 「有声」的清晰度阈值。

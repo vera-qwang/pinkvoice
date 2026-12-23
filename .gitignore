@@ -78,3 +78,13 @@ Pods/
 *.m4a
 formants.txt
 formant_*.txt
+
+# ---- 例外：钢琴参考音 ----
+#
+# 上面那条 `*.m4a` 是为了挡住本地调试录音（里面有人的声音）。
+# 但 iOS 端的钢琴采样也是 `.m4a`，而且**必须进仓库**：
+# CI 不跑 `tools/build_piano_assets.py`（它需要原始采样包），
+# 所以资源只能提交进仓库。
+#
+# 只有这一个目录例外，别的目录的 `.m4a` 照旧被忽略。
+!apps/ios/PinkVoice/Resources/Piano/*.m4a

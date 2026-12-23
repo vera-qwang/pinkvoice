@@ -1,29 +1,31 @@
 package com.vera.pinkvoice.audio
 
 /**
- * 男女声参考区的**分界线**。
+ * 音高在参考区里的位置。
  *
- * ## 这个数字为什么是 164.81 Hz
+ * 参考区只是曲线上色带的语义，不是身份判定：
+ * - [Male]：165 Hz 以下，蓝色；
+ * - [Transition]：165 Hz（含）到 185 Hz（不含），蓝 → 粉渐变（中性区）；
+ * - [Female]：185 Hz 及以上，粉色。
+ */
+enum class VoiceBand {
+    Male,
+    Transition,
+    Female,
+}
+
+/**
+ * 男女声参考区的**分界**。
  *
- * 164.81 Hz 是 **E3**（中央 C 上方第 5 个半音），
- * 也就是钢琴上的「升 E 小三度」。
- *
- * ## 它是什么、不是什么
- *
- * 它是**画图用的参考线**，不是身份判定。
- * 界面上用蓝色（男声区）和粉色（女声区）两个色带标出来，
- * 让人一眼看出「我现在在哪个区」。
- *
- * 但它**不是**「男声/女声」的判定标准：
- * - 变声期的歌手可能落在任何一边；
+ * 165–185 Hz 是中性区：它既不该被强行涂成男声蓝，也不该被算作女声粉。
+ * 两端的数字是**画图用的参考线**，不是身份判定：
+ * - 变声期的歌手可能落在任何一段；
  * - 声部划分有多种流派说法，没有唯一标准；
- * - 同一个人的音域可以横跨这条线。
- *
- * 所以界面和提示词里都要说清楚「参考区，不是身份判定」。
+ * - 同一个人的音域可以横跨三段。
  *
  * ## 为什么放在共享核心
  *
- * 这个数字同时出现在三个地方：
+ * 这两个数字同时出现在三个地方：
  * 1. Android 的曲线绘制；
  * 2. iOS 的曲线绘制；
  * 3. 发给 LLM 的音高摘要（`PitchSummary`）。
@@ -32,31 +34,40 @@ package com.vera.pinkvoice.audio
  */
 object VoiceBands {
 
-    /** 分界线（Hz）。E3。 */
-    const val BOUNDARY_HZ: Double = 164.81
+    /** 中性区的下界（Hz，含）。165 Hz 以下仍是男声参考区。 */
+    const val TRANSITION_START_HZ: Double = 165.0
+
+    /** 女声区的下界（Hz，含）。185 Hz 及以上是女声参考区。 */
+    const val FEMALE_START_HZ: Double = 185.0
 
     /**
-     * 判断一个频率落在哪个区。
+     * 背景渐变的可见范围（Hz）：160–190。
      *
-     * **女声区优先**：分界线本身（正好 164.81 Hz）归女声区。
-     *
-     * 这么定是因为「E3」在合唱谱里通常是女声（女低）的最低音 ——
-     * 把边界本身给女声区，两个区就没有「缝隙」。
-     *
-     * @return true = 女声区（粉色），false = 男声区（蓝色）
+     * 比颜色的判定边界 165 / 185 各外扩 5 Hz —— 渐变看起来更宽、更柔和。
+     * 判定（音名颜色、AI 摘要）仍按 [TRANSITION_START_HZ] / [FEMALE_START_HZ]；
+     * 这里只影响曲线上那块背景的颜色范围。
      */
-    fun isFemaleBand(hz: Double): Boolean = hz >= BOUNDARY_HZ
+    const val TRANSITION_GRADIENT_START_HZ: Double = 160.0
+
+    /** 背景渐变的上端（Hz）。 */
+    const val TRANSITION_GRADIENT_END_HZ: Double = 190.0
 
     /**
-     * 一段频率范围整体在哪个区。
+     * 判断一个频率落在哪一段。
      *
-     * 整段都在分界线**下方**才算男声区 ——
-     * 跨线的（比如横跨 E3 的音域）按女声区算（与上面的「女声区优先」一致）。
-     *
-     * @param minHz 范围下限
-     * @param maxHz 范围上限
-     * @return true = 女声区（粉色）
+     * 边界归上面的区：正好 165 Hz 起算中性区，正好 185 Hz 起算女声区。
+     * 这样三段首尾相接，没有缝隙，也不会重叠。
      */
-    fun isFemaleBand(minHz: Double, maxHz: Double): Boolean =
-        minHz >= BOUNDARY_HZ
+    fun bandOf(hz: Double): VoiceBand = when {
+        hz < TRANSITION_START_HZ -> VoiceBand.Male
+        hz < FEMALE_START_HZ -> VoiceBand.Transition
+        else -> VoiceBand.Female
+    }
+
+    /**
+     * 判断一个频率是不是落在女声参考区。
+     *
+     * 中性区不算女声区 —— 它有自己的颜色和语义。
+     */
+    fun isFemaleBand(hz: Double): Boolean = bandOf(hz) == VoiceBand.Female
 }

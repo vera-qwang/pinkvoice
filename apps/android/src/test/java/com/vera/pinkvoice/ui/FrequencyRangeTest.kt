@@ -1,5 +1,6 @@
 package com.vera.pinkvoice.ui
 
+import com.vera.pinkvoice.audio.VoiceBand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -242,9 +243,8 @@ class FrequencyRangeSetterTest {
 /**
  * 音域标签的位置计算。
  *
- * 这个函数出过一个真 bug：标签位置无条件取自 yFor(音域边界)，
- * 而 yFor 会把频率钳到可见范围，所以范围滑到男声区以下时，
- * 标签被放到画布**下方**，drawText 算出负的布局约束直接崩溃。
+ * 用户要求标签固定在最上 / 最下侧：女声永远在顶部、男声永远在底部，
+ * 不再跟着 165 / 185 Hz 的分界跑到中间；「中性」标签已删掉。
  */
 class BandLabelPositionTest {
 
@@ -252,80 +252,32 @@ class BandLabelPositionTest {
     private val labelHeight = 30f
     private val gap = 11f
 
-    /** 分界线在 E3（164.81 Hz）上。 */
-    private fun splitY(fMin: Float, fMax: Float) =
-        yFor(BandBoundaryHz.toFloat(), height, fMin, fMax)
+    private fun labelY(band: VoiceBand): Float? =
+        bandLabelY(band, height, labelHeight, gap)
 
-    /** 视野横跨分界线时，两个标签都该有。 */
     @Test
-    fun bothLabelsVisibleWhenRangeSpansBoundary() {
-        val split = splitY(80f, 270f)
-        assertTrue("女声标签应该在", bandLabelY(true, 80f, 270f, split, height, labelHeight, gap) != null)
-        assertTrue("男声标签应该在", bandLabelY(false, 80f, 270f, split, height, labelHeight, gap) != null)
+    fun femaleStaysAtTop() {
+        assertEquals(gap, labelY(VoiceBand.Female)!!, 0.001f)
     }
 
-    /** 视野完全在女声区 → 只有女声标签。 */
     @Test
-    fun onlyFemaleLabelWhenRangeAboveBoundary() {
-        val split = splitY(200f, 400f)   // 都在 164.81 以上
-        assertTrue(
-            "女声标签应该在",
-            bandLabelY(true, 200f, 400f, split, height, labelHeight, gap) != null,
-        )
-        assertEquals(
-            "男声标签不该有",
-            null,
-            bandLabelY(false, 200f, 400f, split, height, labelHeight, gap),
-        )
+    fun maleStaysAtBottom() {
+        assertEquals(height - gap - labelHeight, labelY(VoiceBand.Male)!!, 0.001f)
     }
 
-    /** 视野完全在男声区 → 只有男声标签。 */
     @Test
-    fun onlyMaleLabelWhenRangeBelowBoundary() {
-        val split = splitY(40f, 135f)
-        assertEquals(
-            "女声标签不该有",
-            null,
-            bandLabelY(true, 40f, 135f, split, height, labelHeight, gap),
-        )
-        assertTrue(
-            "男声标签应该在",
-            bandLabelY(false, 40f, 135f, split, height, labelHeight, gap) != null,
-        )
+    fun transitionHasNoLabel() {
+        assertEquals(null, labelY(VoiceBand.Transition))
     }
 
-    /** 标签位置必须始终在画布内——越界就是之前那个崩溃。 */
     @Test
-    fun labelAlwaysInsideCanvas() {
-        val ranges = listOf(
-            40f to 80f,
-            60f to 100f,
-            80f to 270f,
-            164.81f to 255f,
-            200f to 500f,
-            296f to 1000f,
-            82f to 164.81f,
-            160f to 170f,
-        )
-        for ((lo, hi) in ranges) {
-            val split = splitY(lo, hi)
-            for (female in listOf(true, false)) {
-                val y = bandLabelY(female, lo, hi, split, height, labelHeight, gap) ?: continue
-                assertTrue(
-                    "范围 $lo–$hi 标签 y=$y 超出画布",
-                    y >= 0f && y + labelHeight <= height,
-                )
-            }
+    fun labelsStayInsideCanvas() {
+        for (band in listOf(VoiceBand.Female, VoiceBand.Male)) {
+            val y = labelY(band)!!
+            assertTrue("$band 标签 y=$y 超出画布", y >= 0f && y + labelHeight <= height)
         }
-    }
-
-    /** 视野横跨分界线时，两个标签不能重叠。 */
-    @Test
-    fun labelsDoNotOverlap() {
-        val split = splitY(80f, 270f)
-        val femaleY = bandLabelY(true, 80f, 270f, split, height, labelHeight, gap)!!
-        val maleY = bandLabelY(false, 80f, 270f, split, height, labelHeight, gap)!!
-        assertTrue("女声标签应该在分界线上方", femaleY + labelHeight <= split + gap)
-        assertTrue("男声标签应该在分界线下方", maleY >= split)
+        // 画布比标签还矮时不出现负坐标（drawText 会崩）。
+        val tiny = bandLabelY(VoiceBand.Male, labelHeight = 30f, height = 20f, gap = 4f)!!
+        assertTrue("小画布下标签也不能是负坐标：$tiny", tiny >= 0f)
     }
 }

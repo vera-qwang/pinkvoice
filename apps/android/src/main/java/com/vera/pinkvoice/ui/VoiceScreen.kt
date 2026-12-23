@@ -5,6 +5,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
@@ -47,8 +48,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
@@ -70,6 +73,7 @@ import com.vera.pinkvoice.audio.AudioOutputInfo
 import com.vera.pinkvoice.audio.EngineStatus
 import com.vera.pinkvoice.audio.LatencyInfo
 import com.vera.pinkvoice.audio.NoiseGate
+import com.vera.pinkvoice.audio.PianoPlayer
 import com.vera.pinkvoice.audio.PitchMath
 import com.vera.pinkvoice.audio.PitchStats
 import com.vera.pinkvoice.Prefs
@@ -176,6 +180,59 @@ fun MonitorContent(
 
     val textMeasurer = rememberTextMeasurer()
     val palette = LocalVoicePalette.current
+
+    // ---------------- 钢琴参考音 ----------------
+    //
+    // 点曲线左边的音名，就播那个音 —— 听着参考音唱，是练音准最直接的办法。
+    val pianoPlayer = remember { PianoPlayer.shared(context) }
+
+    // 正在播参考音的**截止时刻**（`SystemClock.elapsedRealtime` 的刻度）。
+    //
+    // 播的时候要把音高分析停掉 —— 否则 App 会把自己的钢琴声
+    // 当成用户的声音（钢琴基频弱、泛音响，检测器还可能报出高八度）。
+    // 停掉之后画面冻结在弹之前那一帧，弹完自动恢复。
+    var referenceNoteUntil by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(referenceNoteUntil) {
+        val until = referenceNoteUntil
+        if (until <= 0L) {
+            engine.referenceNotePlaying = false
+            return@LaunchedEffect
+        }
+        engine.referenceNotePlaying = true
+        val wait = until - SystemClock.elapsedRealtime()
+        if (wait > 0) delay(wait)
+        // 下一个音接手时这个 effect 会被取消（key 变了），
+        // 走不到这里 —— 所以这里恢复是安全的。
+        engine.referenceNotePlaying = false
+    }
+
+    // 离开这一页时把标志清掉 ——
+    // 否则引擎会一直以为「还在弹」，分析就永远停着。
+    DisposableEffect(engine) {
+        onDispose { engine.referenceNotePlaying = false }
+    }
+
+    // 「点左边音名听琴声」的提示。
+    //
+    // ## 为什么要有这个提示
+    //
+    // 左边的音名从外形上看就是坐标轴刻度 ——
+    // 不提示的话，用户根本不知道它能点。
+    //
+    // ## 为什么每次启动都闪一次（不记在 Prefs 里）
+    //
+    // 只在第一次提示的话，错过提示的人就永远不知道这个功能了。
+    // 每次启动闪 4 秒：第一次看到的人靠它知道，
+    // 已经知道的人扫一眼就过去了。
+    //
+    // 用 [rememberSaveable] 而不是 [remember]：切到 F1/F2 页再切回来
+    // 不该再闪一次（那一页是**离开**再**回来**，不是重新启动）。
+    var showPianoHint by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(PIANO_HINT_MILLIS)
+        showPianoHint = false
+    }
 
     // 读数：采样"此刻听到"的那个采样点。
     // 限速到 UI_FRAME_INTERVAL_MS——本机屏幕是 120 Hz，withFrameNanos 会按
@@ -285,8 +342,8 @@ fun MonitorContent(
                         // 整张卡片就会跟着一高一低（踩过一次，见 `noteNames`）。
                         lineHeight = 64.sp,
                         fontWeight = FontWeight.Bold,
-                        // 大音名按当前音高所在音域着色：唱到女声区就是粉色，
-                        // 在男声区是蓝色，两个音域之外是中性灰。
+                        // 大音名按当前音高所在参考区着色：女声区粉色、
+                        // 中性区粉色、男声区蓝色。
                         // 坐标轴刻度用的是同一个判定，两处颜色永远对得上。
                         color = if (readout.voiced) {
                             bandColorOf(readout.hz, palette)
@@ -338,8 +395,8 @@ fun MonitorContent(
                 // 其它两条规矩：
                 // - **等宽**（`weight(1f)`）：以前用 `SpaceBetween`，
                 //   每格宽度跟着内容走，五列的标签就对不齐了。
-                // - **音域的两个音名各按自己所在音域上色**：低端在男声区就是蓝的、
-                //   高端在女声区就是粉的 —— 跨过分界线时一眼就能看出来。
+                // - **音域的两个音名各按自己所在参考区上色**：低端在男声区是蓝的、
+                //   中间中性区是粉的、高端在女声区是粉的 —— 跨过边界时一眼就能看出来。
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top,
@@ -446,7 +503,38 @@ fun MonitorContent(
                         range = range,
                         replayFreezeEndNs = if (replaying) engine.replayCurveEndNs() else null,
                         replayProgressProvider = { engine.replayCursorFraction() },
+                        // 点左边的音名 → 播那个音。
+                        onNoteTap = { midi ->
+                            val durationMs = pianoPlayer.play(midi)
+                            if (durationMs > 0) {
+                                referenceNoteUntil =
+                                    SystemClock.elapsedRealtime() + durationMs
+                            }
+                        },
                     )
+
+                    // 「点左边音名听琴声」的提示：浮在绘图区左上角。
+                    //
+                    // 为什么不放在底部信息条里：那一行已经装了
+                    // 「90–300 Hz (B2–D4)」和「10 秒」，
+                    // 再塞一句提示会把频率范围挤掉（窄屏上会折行）。
+                    if (showPianoHint) {
+                        Text(
+                            text = "点左边音名听琴声",
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                // 让开左边的音名列（22 dp）和顶部固定的「女声」标签。
+                                .padding(start = 30.dp, top = 28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
 
                 // 底部信息条：频率范围（带音名）/ 时间跨度，一行。
@@ -499,6 +587,9 @@ fun MonitorContent(
 
 /** UI 刷新限速：30 fps。屏幕是 120 Hz，但曲线与读数都是慢变量。 */
 private const val UI_FRAME_INTERVAL_MS = 33L
+
+/** 「点左边音名听琴声」提示停留的时长（毫秒）。 */
+private const val PIANO_HINT_MILLIS = 4000L
 
 /**
  * 设备变化后等多久再读。

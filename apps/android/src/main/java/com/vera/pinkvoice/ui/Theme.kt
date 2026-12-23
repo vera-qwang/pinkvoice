@@ -8,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import com.vera.pinkvoice.audio.VoiceBands
 
 /**
  * MTF（Male to Female，跨性别声音训练）品牌色。
@@ -26,6 +25,57 @@ val BrandBlue = Color(0xFF5CCEFA)
 val BrandBlueSoft = Color(0xFF8BDCFB)
 val BrandPink = Color(0xFFF5A8B8)
 val BrandPinkSoft = Color(0xFFFFC2D3)
+
+/**
+ * 160–190 Hz 中性区背景渐变（浅色主题；上端 190 Hz → 下端 160 Hz）。
+ *
+ * 取用户给的参考图里「天蓝 → 近白 → 浅粉」那一段，映射到 160–190 Hz：
+ * 中段是很宽的柔和近白（#F2EFF4），不是一条硬白线；两端微调成
+ * 相邻平色带的颜色（女声 #FCE5EA / 男声 #D8F3FE），所以没有台阶。
+ * 9 个色标从参考图渐变的蓝端到粉端等距采样。
+ */
+val TransitionBandStopsLight = listOf(
+    Color(0xFFFCE5EA),
+    Color(0xFFF8E8ED),
+    Color(0xFFF6E9EF),
+    Color(0xFFF5ECF1),
+    Color(0xFFF2EFF4),
+    Color(0xFFF0F2F7),
+    Color(0xFFEBF3F9),
+    Color(0xFFE3F4FB),
+    Color(0xFFD8F3FE),
+)
+
+/**
+ * 中性区色带的渐变（深色主题；上端 190 Hz → 下端 160 Hz）。
+ *
+ * 深色之前用 HSL 色相插值，会在中间憋出一段明显发紫的带子。
+ * 改用 **OKLab 线性插值**（感知均匀）：从深蓝到深粉经过一段很轻的
+ * 蓝灰色，不再发紫、也不发脏。同样 9 个色标，不经过白色。
+ */
+val TransitionBandStopsDark = listOf(
+    Color(0xFF43363F),
+    Color(0xFF403740),
+    Color(0xFF3C3741),
+    Color(0xFF383842),
+    Color(0xFF353844),
+    Color(0xFF313945),
+    Color(0xFF2C3946),
+    Color(0xFF283A47),
+    Color(0xFF233A48),
+)
+
+/**
+ * 中性区的音名、参考线和当前音高指示（浅色主题）。
+ *
+ * 用比女声描边档再深一点的粉：渐变的中间色变浓之后，
+ * 原来的 `trace` 粉在这条带上对比度只有 ~2.5:1，10 sp 的音名会看不清。
+ * 这个粉在白底上 5.2:1、在渐变带上最低 4.3:1。仍和女声区是同一色相。
+ */
+val TransitionInkLight = Color(0xFFC13869)
+
+/** 中性区的音名、参考线和当前音高指示（深色主题）。 */
+val TransitionInkDark = Color(0xFFFFD0DE)
 
 /** 品牌蓝的描边档（浅色背景上的细线/小字，白底对比度 3.61:1）。 */
 val BrandBlueInk = Color(0xFF2A8FC4)
@@ -54,51 +104,20 @@ enum class ThemeMode(val storageKey: String) {
 }
 
 /**
- * 男女声参考音域的**分界线**。
- *
- * **只有一个分界，没有两个区间。**
- *
- * 早先还定义过 `MaleRange = 82f..164.81f` 和 `FemaleRange = 164.81f..255f`，
- * 也就是"只在 82–255 Hz 之间算有音域，之外是中性灰"。
- *
- * 但**画出来的色带不是这么画的**：分界线以下整片男声区浅蓝、
- * 以上整片女声区浅粉，一直铺到画布边缘。
- * 于是 C4（261.6 Hz）往上的音名全是灰色的，**画在粉色带上**——
- * 用户反馈"B3 以上的音阶不是粉色而是灰色"，看着像配色坏了。
- *
- * 现在的规矩：**颜色只按分界线判**，和色带、和共享核心的
- * `VoiceBands.isFemaleBand` 三处一致 ——
- * 分界线以上全是女声色，以下全是男声色，没有"灰色"这一档。
- *
- * ## 分界点为什么是 164.81 Hz（E3）
- *
- * 早先定在 147 Hz（D3，85×255 的几何中点），是为了让男女声两个色带
- * 在对数轴上差不多大。但实际用下来，男声的音域比按几何中点算的要高——
- * 变声期往上走之后，基频落在 D3 附近的男声其实不多，分界偏低会
- * 让蓝区显得"总是偏大"。抬到 E3 之后更贴合实际音高分布。
- *
- * 代价是蓝色块在对数轴上占 62%、粉色占 38%——不再是对称的。
- *
- * E3 正好是整音，音名标注不会出现"蓝一半粉一半"的错位跳变。
- *
- * ## 为什么用 Double，而且直接取自共享核心
- *
- * 早先是 `val BandBoundaryHz = 164.81f`（Float）。
- * Float 的 164.81 实际是 164.80999755859375 —— **比共享核心的 164.81 小一点**。
- * 于是 `VoiceBands.isFemaleBand(BandBoundaryHz.toDouble())` 判成**男声区**，
- * 而共享核心自己判的是女声区 —— 同一个分界线，两个结论。
- *
- * 所以这里直接用共享核心那个 Double 值，一个数，两端一致。
- */
-val BandBoundaryHz: Double = VoiceBands.BOUNDARY_HZ
-
-/**
  * 声学相关的语义色。深浅色主题下取值不同，所以单独抽出来，
  * 避免在 Canvas 里到处 if (isSystemInDarkTheme())。
  */
 data class VoicePalette(
     val maleBand: Color,
     val femaleBand: Color,
+    /**
+     * 165–185 Hz 中性区的色带渐变（从上端 185 Hz 到下端 165 Hz）。
+     *
+     * 两端接回相邻的平色带（不产生台阶），中段加浓 ——
+     * 不是一块单独颜色的带子，也不是两个独立的色带。
+     * 它只是参考区，不是身份判定。
+     */
+    val transitionBandStops: List<Color>,
     val trace: Color,
     /**
      * 第二条轨迹线的颜色。
@@ -126,6 +145,8 @@ data class VoicePalette(
     val cardBorder: Color,
     /** 当前音高指示（虚线 + 圆点）的颜色，用描边档保证细线也看得清。 */
     val primaryInk: Color,
+    /** 中性区上的音名、参考线和当前音高指示的颜色（粉色系）。 */
+    val transitionInk: Color,
     /** 页面背景的渐变上色（浅色偏蓝、下色偏粉，呼应跨性别旗）。 */
     val backgroundTop: Color,
     val backgroundBottom: Color,
@@ -138,6 +159,7 @@ data class VoicePalette(
 private val LightPalette = VoicePalette(
     maleBand = BrandBlue.copy(alpha = 0.24f),
     femaleBand = BrandPink.copy(alpha = 0.30f),
+    transitionBandStops = TransitionBandStopsLight,
     trace = BrandPinkInk,
     traceSecondary = BrandBlueInk,
     grid = Color(0xFF0F1115),
@@ -150,6 +172,7 @@ private val LightPalette = VoicePalette(
     needleInner = Color.White,
     cardBorder = Color(0x0F0F1115),
     primaryInk = BrandBlueInk,
+    transitionInk = TransitionInkLight,
     backgroundTop = Color(0xFFF4F8FE),
     backgroundBottom = Color(0xFFFDF6F9),
 )
@@ -158,6 +181,7 @@ private val LightPalette = VoicePalette(
 private val DarkPalette = VoicePalette(
     maleBand = BrandBlue.copy(alpha = 0.18f),
     femaleBand = BrandPink.copy(alpha = 0.20f),
+    transitionBandStops = TransitionBandStopsDark,
     trace = BrandPinkSoft,
     traceSecondary = BrandBlueSoft,
     grid = Color(0xFFFFFFFF),
@@ -170,6 +194,7 @@ private val DarkPalette = VoicePalette(
     needleInner = Color(0xFF0E1014),
     cardBorder = Color(0x1AFFFFFF),
     primaryInk = BrandBlueSoft,
+    transitionInk = TransitionInkDark,
     backgroundTop = Color(0xFF0D1118),
     backgroundBottom = Color(0xFF16101A),
 )
