@@ -78,28 +78,29 @@ Apple 的原话：`CFBundleShortVersionString` 只能是**纯数字的点分版�
 `1.0.0-beta1` 会被直接拒收（`Invalid CFBundleShortVersionString`）。
 **beta 的身份靠 build 号和 TestFlight 里的标注体现，不靠 marketing version。**
 
-### 现在的问题（下一个版本要改的）
+### 已经改好了（1.1.0 那次一起做的）
 
-仓库现在的 build 号是一条**全局递增**的计数器，不是按版本轨道分的：
+build 号现在是**按版本轨道**走的：
 
-| 位置 | 现状 | 要改成 |
-|---|---|---|
-| `apps/ios/project.yml` | `CURRENT_PROJECT_VERSION` 是全局号；1.0.0 线当前在 **15** | 升 marketing version 时**改成 `"1"`** |
-| `scripts/release-testflight.sh` | `bump_build_number` 无条件 +1 | **marketing version 变了就重置到 1**，否则继续 +1 |
-| `.github/workflows/ios.yml` | build 号用 `GITHUB_RUN_NUMBER`（全局递增，35+） | 不能用全局号 —— 要么读 `project.yml` 的号 +1，要么用 `1.<run_number>` 这种带点号的（Apple 允许 1~3 段点分整数） |
-| `docs/app-store.md` | 「build 号必须每次不同」那节 | 同步改成「每个版本轨道内递增」的口径 |
+| 位置 | 现在的做法 |
+|---|---|
+| `apps/ios/project.yml` | `CURRENT_PROJECT_VERSION` 是**当前轨道内**的号；升 marketing version 时手动改成 `"1"` |
+| `scripts/release-testflight.sh` | `next_build_number`：轨道记在 `apps/ios/build/.build-track`，同轨道 +1、换版本重置为 1 |
+| `.github/workflows/ios.yml` | build 号用 `1.<run_number>`（Apple 允许 1~3 段点分整数），不用全局号 |
+| `docs/app-store.md` | 「build 号必须每次不同」那节已改成「每个版本轨道内递增」的口径 |
 
 ### 两个必须知道的坑
 
 1. **同一个版本轨道里换号重传，必须先在 ASC 删掉旧的 build。**
    旧 build 14 还在的话，传 build 1 会成功，但接着传 2 就被拒（2 < 14）。
-2. **本机脚本和 CI 是两个独立计数器** —— 一个读 `project.yml`，一个读 `GITHUB_RUN_NUMBER`。
-   CI 只要在某条轨道上传过一次（35），本机后续的 build 15 就会被拒（15 < 35）。
-   改 build 号规则时，顺手把这个也统一掉。
+2. **本机脚本和 CI 是两个独立计数器** —— 本机是轨道内的纯数字号，
+   CI 是 `1.<run_number>`。**同一条轨道上别混用**：
+   CI 传过 `1.35` 之后，本机脚本的下一个号 2 会被拒（2 < 1.35）。
+   这条轨道之后要继续用本机传，就用 `--build` 传个更大的号。
 
 ### 当前状态
 
-`1.0.0` 轨道已上传 **build 14**（`v1.0.0-beta1` 标签那次）。下一个 marketing version 从 build 1 开始。
+`1.0.1` 轨道到 build 2 结束。**`1.1.0` 轨道从 build 1 开始**。
 
 ---
 

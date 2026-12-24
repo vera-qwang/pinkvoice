@@ -50,11 +50,13 @@
 #
 # ## build 号
 #
-# 每次上传的 build 号必须比上次**大**，否则 App Store Connect 拒收
-# （"The bundle version must be higher"）。
+# build 号按**版本轨道**走：同一个 marketing version 里递增，
+# 换了 marketing version 就从 1 重新开始（Apple 的规则）。
+# 所以「每次上传的 build 号必须比上次大」只在**同一条轨道内**成立 ——
+# 1.1.0 build 1 可以接着 1.0.1 build 2 传。
 #
-# 本脚本默认自增，状态记在 apps/ios/build/.build-number（这个目录在
-# .gitignore 里，不会进仓库）。想手动指定就加 `--build N`。
+# 轨道记在 apps/ios/build/.build-track（这个目录在 .gitignore 里，
+# 不会进仓库）。想手动指定就加 `--build N`。
 #
 # ## 只导出不传
 #
@@ -159,6 +161,46 @@ bump_build_number() {
         "$PROJECT_YML"
 }
 
+# ---- build 号按「版本轨道」走 ----------------------------------------
+#
+# Apple 的规则：CFBundleVersion 在**同一个 CFBundleShortVersionString 内**
+# 必须递增；换了 marketing version 就可以从 1 重新开始
+# （但同一个号在同一轨道里传两次会被拒收）。
+#
+# 所以「下一个 build 号」取决于当前这个号属于哪条轨道：
+# - 同一条轨道 → +1
+# - 换了 marketing version → 1
+#
+# 轨道记在 apps/ios/build/.build-track（gitignore 里的状态文件），
+# 内容是「当前 build 号对应的 marketing version」。
+# 状态文件丢了也不慌：回退成 project.yml 里的版本，
+# 于是下一个号 = 当前号 + 1 —— 宁可跳号，也不能撞号。
+TRACK_FILE="$BUILD_DIR/.build-track"
+
+current_track() {
+    if [ -f "$TRACK_FILE" ]; then
+        cat "$TRACK_FILE"
+    else
+        grep -E '^\s*MARKETING_VERSION:' "$PROJECT_YML" \
+            | head -1 | sed -E 's/.*"([^"]*)".*/\1/'
+    fi
+}
+
+remember_track() {
+    mkdir -p "$BUILD_DIR"
+    printf '%s' "$1" > "$TRACK_FILE"
+}
+
+# 下一个 build 号（同轨道 +1，换轨道 → 1）。
+next_build_number() {
+    local marketing="$1"
+    if [ "$(current_track)" != "$marketing" ]; then
+        echo 1
+    else
+        echo $((BUILD_NUMBER + 1))
+    fi
+}
+
 # ---------------------------------------------------------------- 版本号
 if [ -z "$VERSION" ]; then
     # 从 project.yml 里读 MARKETING_VERSION —— 它是工程定义的唯一真相。
@@ -179,8 +221,12 @@ fi
 # 传 --bump-only 就只把 build 号 +1 —— 给「在 Xcode 界面里归档」那条路用：
 # 先 bump，再在 Xcode 里 Product → Archive。
 if [ "$BUMP_ONLY" = "1" ]; then
-    bump_build_number $((BUILD_NUMBER + 1))
-    note "build 号已改成 $((BUILD_NUMBER + 1))（project.yml 的 CURRENT_PROJECT_VERSION）"
+    NEXT_BUILD="$(next_build_number "$VERSION")"
+    bump_build_number "$NEXT_BUILD"
+    remember_track "$VERSION"
+    # 注意 ${...} 的花括号：$NEXT_BUILD 后面紧跟全角括号时，
+    # bash 会把多字节字符算进变量名（然后报 unbound variable）。
+    note "build 号已改成 ${NEXT_BUILD}（project.yml 的 CURRENT_PROJECT_VERSION）"
     exit 0
 fi
 
@@ -321,7 +367,10 @@ if [ "$SKIP_UPLOAD" = "1" ] || [ -n "$API_KEY_ID" ]; then
     echo "  版本 ${VERSION}，build $BUILD_NUMBER"
 
     # build 号 +1，写回 project.yml —— 下次上传才不会撞号。
+    # 刚传上去的那个号已经被占用了 —— 下一个只能是 +1。
+    # （「换版本就从 1 重开」只适用于 --bump-only：那时尚未上传。）
     bump_build_number $((BUILD_NUMBER + 1))
+    remember_track "$VERSION"
 else
     note "导出并上传到 App Store Connect（用 Xcode 的登录态，不需要 API 密钥）"
 
@@ -345,7 +394,10 @@ else
         }
 
     # build 号 +1，写回 project.yml —— 下次上传才不会撞号。
+    # 刚传上去的那个号已经被占用了 —— 下一个只能是 +1。
+    # （「换版本就从 1 重开」只适用于 --bump-only：那时尚未上传。）
     bump_build_number $((BUILD_NUMBER + 1))
+    remember_track "$VERSION"
 
     note "上传完成。接下来："
     echo "  1. 打开 App Store Connect → 我的 App → PinkVoice → TestFlight"
@@ -394,7 +446,10 @@ xcrun altool --upload-app \
         exit 1
     }
 
+# 刚传上去的那个号已经被占用了 —— 下一个只能是 +1。
+# （「换版本就从 1 重开」只适用于 --bump-only：那时尚未上传。）
 bump_build_number $((BUILD_NUMBER + 1))
+remember_track "$VERSION"
 
 note "上传完成。接下来："
 echo "  1. 打开 App Store Connect → 我的 App → PinkVoice → TestFlight"

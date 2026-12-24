@@ -223,7 +223,8 @@ App Store Connect → 用户和访问 → 集成 → App Store Connect API → �
 ```
 
 脚本会依次做：生成工程 → 归档 → 导出 → **用 Xcode 的登录态上传**
-（`destination = upload`，所以**不需要 API 密钥**），并把 build 号自动 +1。
+（`destination = upload`，所以**不需要 API 密钥**），并把 build 号按
+**版本轨道**自动 +1（同一个 marketing version 内递增；换了版本号就从 1 重开）。
 
 只需要：Xcode 登录了 Apple ID、钥匙串里有 **Apple Distribution** 证书、
 门户里注册了 `com.vera.pinkvoice` 这个 App ID。
@@ -379,6 +380,11 @@ App Store Connect → 我的 App → PinkVoice → **TestFlight**，
 然后再去 Xcode 里 Product → Archive —— 否则 build 号和上次一样，
 App Store Connect 会拒收（"The bundle version must be higher"）。
 
+`--bump-only` 按**版本轨道**算下一个号：同一个 marketing version 里 +1；
+`project.yml` 里的版本号换了，它就从 1 重开（Apple 的规则：
+CFBundleVersion 只在同一个 CFBundleShortVersionString 内比较）。
+轨道记在 `apps/ios/build/.build-track`（gitignore 的状态文件）。
+
 ### 四、GitHub Actions 上传（适合重复发版）
 
 1. 在 Apple Developer 门户 / App Store Connect 准备好：
@@ -466,9 +472,13 @@ App Store Connect 会拒收（"The bundle version must be higher"）。
       验：`find <PinkVoice.app> -name PrivacyInfo.xcprivacy`
 - [ ] **build 号必须每次不同**。
       现在 `Info.plist` 用的是 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`，
-      默认值在 `project.yml`；CI 会用 **tag** 当版本号、**run number** 当 build 号，
-      本机脚本会自动 +1。同一个 build 号传第二次会被 App Store Connect 拒收
+      默认值在 `project.yml`；本机脚本按**版本轨道**自动 +1
+      （同一个 marketing version 内递增，换版本就从 1 重开）；
+      CI 用 **tag** 当版本号、`1.<run number>` 当 build 号。
+      同一个 build 号在同一轨道里传第二次会被 App Store Connect 拒收
       （"The bundle version must be higher"）。
+      ⚠️ 同一条轨道上**别混用** CI 和本机脚本：CI 的号形如 `1.35`，
+      一定大于本机的纯数字号，混用会被拒。
 - [ ] **App 图标**：`apps/ios/PinkVoice/Assets.xcassets/AppIcon.appiconset/`
       里是 1024×1024。**已解决**：`docs/appstore-assets/AppIcon-1024.png` 是矢量重绘版，
       几何和现在这张完全一致（逐像素量过），只是边缘不糊。
