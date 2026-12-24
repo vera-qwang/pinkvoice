@@ -14,6 +14,7 @@ import com.vera.pinkvoice.ai.settings.aiSettingsStore
 import com.vera.pinkvoice.ai.speech.RealtimeAudioPlayer
 import com.vera.pinkvoice.ai.speech.RealtimeAudioSender
 import com.vera.pinkvoice.audio.EngineStatus
+import com.vera.pinkvoice.audio.PitchStats
 import com.vera.pinkvoice.audio.VoiceEngine
 import com.vera.pinkvoice.ui.AiUiState
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -115,6 +117,9 @@ class AiConversationController(
 
     /** AI 说完之后的收尾任务（用于判断「这一轮结束了」）。 */
     private var turnEndJob: Job? = null
+
+    /** 会话建立期间每 100 ms 采样本地 VAD 的协程（记录每轮用户开口起点以计算音高摘要）。 */
+    private var vadJob: Job? = null
 
     /**
      * 服务端说这一轮说完了吗（`response.done` 到了）。
@@ -290,6 +295,11 @@ class AiConversationController(
         engine.echoCancellationEnabled =
             settings.micWhileAiSpeaks == com.vera.pinkvoice.ai.settings.MicWhileAiSpeaks.KEEP
 
+        aiTurnFinished = false
+        utteranceStartNs = 0L
+        aiSpeechStartNs = 0L
+        localSpeaking = false
+
         val newClient = QwenRealtimeClient(
             endpoint = endpoint,
             apiKey = settings.trimmedKey,
@@ -301,8 +311,12 @@ class AiConversationController(
     }
 
     private fun stopSession(notice: String?) {
+        vadJob?.cancel()
+        vadJob = null
         turnEndJob?.cancel()
         turnEndJob = null
+        aiTurnFinished = false
+        localSpeaking = false
         aiSpeaking = false
         // 会话结束 → 曲线恢复（别让监测页永远冻着）。
         engine.analysisSuspended = false
@@ -333,6 +347,7 @@ class AiConversationController(
         override fun onSessionReady() {
             // 配置生效了，这时才能开始往上传音频。
             update(ChatEvent.SetPhase(ChatPhase.Live))
+            startLocalVadLoop()
             // AI 先开口：要在**开始上传音频之前**发。
             // 顺序有讲究 —— 先发问候，等模型开始说话时麦克风还没在传，
             // 用户被问候吸引过去的那一下不会被算进「AI 说话时」的回声窗口。
@@ -350,9 +365,12 @@ class AiConversationController(
             // AI 开口了。字幕本身不显示（纯语音），但这个信号很重要：
             // 要压回声、要暂停 F0 曲线、还要重置回合计时器。
             //
-            // 顺带复位「本轮的音高摘要发过了吗」——
-            // 每一轮 AI 的话只附带一次音高摘要。
-            pitchSentThisTurn = false
+            // 顺带复位「本轮的音高摘要发过了吗」与上一轮遗留的 `aiTurnFinished` ——
+            // 否则第 2 轮起 `aiTurnFinished` 恒为 true，分片间 >250ms 空档就会误触发 `stopAudio()` 截断回复。
+            if (!aiSpeaking) {
+                aiTurnFinished = false
+                pitchSentThisTurn = false
+            }
             aiSpeaking = true
             if (aiSpeechStartNs == 0L) aiSpeechStartNs = engine.history.latestTimeNs
             update(ChatEvent.SetAiSpeaking(true))
@@ -376,6 +394,8 @@ class AiConversationController(
             // 会跑；如果那时 aiSpeaking 还是 false，VAD 会把播放器切掉，
             // 正在写的那一大块就丢了（听感：说话中间断两个字）。
             if (!aiSpeaking) {
+                aiTurnFinished = false
+                pitchSentThisTurn = false
                 aiSpeaking = true
                 if (aiSpeechStartNs == 0L) aiSpeechStartNs = engine.history.latestTimeNs
                 update(ChatEvent.SetAiSpeaking(true))
@@ -397,7 +417,9 @@ class AiConversationController(
         }
 
         override fun onResponseCreated(responseId: String) {
-            // 纯语音模式不需要把回复配对到轮次 —— 用不上。
+            // 新一轮服务端回复开始：显式复位上一轮的完成标志与音高摘要发送标志。
+            aiTurnFinished = false
+            pitchSentThisTurn = false
         }
 
         override fun onResponseDone(responseId: String?) {
@@ -430,6 +452,9 @@ class AiConversationController(
             // 所以这里不动播放器和增益：真的被打断时，服务端自己会取消
             // 这一轮回复，不再下发音频，播放自然就结束了。
             if (!aiSpeaking) {
+                if (utteranceStartNs == 0L && engine.history.latestTimeNs > 0L) {
+                    utteranceStartNs = engine.history.latestTimeNs
+                }
                 update(ChatEvent.SetAiSpeaking(false))
             }
         }
@@ -544,6 +569,7 @@ class AiConversationController(
                 return@launch
             }
             if (!aiSpeaking) return@launch
+            aiTurnFinished = false
             aiSpeaking = false
             update(ChatEvent.SetAiSpeaking(false))
             sender?.inputGain = 1.0f
@@ -645,8 +671,9 @@ class AiConversationController(
                 update(ChatEvent.SetPitch(lastPitch))
             }
             utteranceStartNs = 0L
-            aiSpeechStartNs = 0L
         }
+        aiSpeechStartNs = 0L
+        localSpeaking = false
         aiSpeaking = false
         update(ChatEvent.SetAiSpeaking(false))
     }
@@ -667,14 +694,28 @@ class AiConversationController(
      * - 记住这一轮从哪开始，好算音高摘要；
      * - 用户开口时把 AI 的播放停下来（双工的打断）。
      */
+    private fun startLocalVadLoop() {
+        vadJob?.cancel()
+        vadJob = scope.launch {
+            while (isActive && _state.value.phase == ChatPhase.Live) {
+                tickLocalVad()
+                delay(LOCAL_VAD_INTERVAL_MS)
+            }
+        }
+    }
+
     fun tickLocalVad() {
+        if (aiSpeaking) return
         val end = engine.history.latestTimeNs
         if (end <= 0L) return
         val sample = engine.history.sampleAt(end) ?: return
-        val voiced = sample.hz > 0f && sample.clarity >= 0.3f
+        val voiced = PitchStats.isAudible(sample.hz, sample.clarity, sample.rms)
         if (voiced && !localSpeaking) {
             localSpeaking = true
-            utteranceStartNs = end
+            // 只锚定本轮用户第一次开口的时间戳，避免句中换气覆盖前半句音高窗口。
+            if (utteranceStartNs == 0L) {
+                utteranceStartNs = sample.timeNs
+            }
             // **这里不再停播放器。**
             //
             // 本地 VAD 分不清「用户在说话」和「AI 的声音被麦克风收了回去」——
@@ -684,9 +725,7 @@ class AiConversationController(
             //
             // 真正的打断交给服务端：它检测到用户插话会取消这一轮回复，
             // 不再下发音频，播放自然就结束了。
-            if (!aiSpeaking) {
-                update(ChatEvent.SetAiSpeaking(false))
-            }
+            update(ChatEvent.SetAiSpeaking(false))
         } else if (!voiced && localSpeaking) {
             localSpeaking = false
         }
@@ -794,6 +833,9 @@ class AiConversationController(
 
         /** 回合结束检查周期。 */
         const val TURN_END_CHECK_MS = 250L
+
+        /** 本地 VAD 轮询间隔（毫秒）。 */
+        const val LOCAL_VAD_INTERVAL_MS = 100L
 
         /** 每隔几轮才允许一次「整体听感」的评价。 */
         const val VOICE_COMMENT_INTERVAL = 6

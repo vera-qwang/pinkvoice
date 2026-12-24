@@ -24,14 +24,20 @@ import kotlin.math.ln
 class FrequencyRange internal constructor(
     val defaultMin: Float,
     val defaultMax: Float,
+    initialMin: Float = defaultMin,
+    initialMax: Float = defaultMax,
 ) {
     /** 可见范围下限（Hz）。 */
-    var min by mutableFloatStateOf(defaultMin)
+    var min by mutableFloatStateOf(initialMin)
         private set
 
     /** 可见范围上限（Hz）。 */
-    var max by mutableFloatStateOf(defaultMax)
+    var max by mutableFloatStateOf(initialMax)
         private set
+
+    init {
+        setRange(initialMin, initialMax)
+    }
 
     /** 当前范围是不是默认的。用来决定要不要显示"重置"的提示。 */
     val isDefault: Boolean
@@ -62,8 +68,10 @@ class FrequencyRange internal constructor(
      * 拖上限时按 `下限 + 20` 夹 —— 这里的兜底只是防倒置。）
      */
     fun setRange(newMin: Float, newMax: Float) {
-        val lo = newMin.coerceIn(MIN_HZ, MAX_HZ - MIN_GAP_HZ)
-        val hi = newMax.coerceIn(lo + MIN_GAP_HZ, MAX_HZ)
+        val safeMin = if (newMin.isFinite()) newMin else defaultMin
+        val safeMax = if (newMax.isFinite()) newMax else defaultMax
+        val lo = safeMin.coerceIn(MIN_HZ, MAX_HZ - MIN_GAP_HZ)
+        val hi = safeMax.coerceIn(lo + MIN_GAP_HZ, MAX_HZ)
         min = lo
         max = hi
     }
@@ -123,6 +131,12 @@ class FrequencyRange internal constructor(
     }
 
     companion object {
+        /** 默认可见下限（Hz），与 iOS `defaultRangeMin` 一致。 */
+        const val DEFAULT_MIN_HZ = 90f
+
+        /** 默认可见上限（Hz），与 iOS `defaultRangeMax` 一致。 */
+        const val DEFAULT_MAX_HZ = 300f
+
         /** 能滑到的最低频率。低于人声范围，留一点余量。 */
         const val MIN_HZ = 40f
 
@@ -145,8 +159,8 @@ class FrequencyRange internal constructor(
          */
         const val MIN_LOG_SPAN = 0.2f
 
-        /** 最宽视野：整个 [MIN_HZ]..[MAX_HZ]。 */
-        const val MAX_LOG_SPAN = 3.2f
+        /** 最宽视野：精确覆盖整个 [MIN_HZ]..[MAX_HZ]（`ln(1000 / 40) ≈ 3.218876`，对齐 iOS）。 */
+        val MAX_LOG_SPAN: Float = ln((MAX_HZ / MIN_HZ).toDouble()).toFloat()
     }
 }
 
@@ -159,6 +173,15 @@ class FrequencyRange internal constructor(
  */
 @Composable
 fun rememberFrequencyRange(
-    defaultMin: Float = 90f,
-    defaultMax: Float = 300f,
-): FrequencyRange = remember(defaultMin, defaultMax) { FrequencyRange(defaultMin, defaultMax) }
+    defaultMin: Float = FrequencyRange.DEFAULT_MIN_HZ,
+    defaultMax: Float = FrequencyRange.DEFAULT_MAX_HZ,
+    initialMin: Float = defaultMin,
+    initialMax: Float = defaultMax,
+): FrequencyRange = remember(defaultMin, defaultMax) {
+    FrequencyRange(
+        defaultMin = defaultMin,
+        defaultMax = defaultMax,
+        initialMin = initialMin,
+        initialMax = initialMax,
+    )
+}

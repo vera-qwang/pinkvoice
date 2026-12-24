@@ -2,14 +2,15 @@ package com.vera.pinkvoice.audio
 
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
  * YIN 基频检测（de Cheveigné & Kawahara, 2002），实时单声道。
  *
  * 工作在 16 kHz 分析域：窗口 1024 (64 ms)、跳帧 256 (16 ms)，
- * 因此可以稳定覆盖到 **65 Hz**（C2），
- * 而 64 ms 窗口足以容纳 65 Hz 的 4.2 个周期。
+ * 因此可以稳定覆盖 **65 Hz（C2）– 1200 Hz（约 D6）**，
+ * 64 ms 窗口足以容纳 65 Hz 的 4.2 个周期，同时完整覆盖假声/头声高音滑音与女高音 High C（C6 = 1046.5 Hz）。
  *
  * ## 下限为什么是 65 Hz
  *
@@ -30,6 +31,25 @@ import kotlin.math.sqrt
  * 原来偏 240 cent；改成 65 Hz 之后误差回到 0–1 cent，
  * 而 84 Hz 以上**一个数都没变**。
  *
+ * ## 上限为什么从 500 Hz 提到 1200 Hz
+ *
+ * 界面频率轴允许调到 **1000 Hz**（`FrequencyRange.MAX_HZ`），但检测器早先写死
+ * `maxFreq = 500.0`（`minTau = 32`，约 B4 = 493.88 Hz）。
+ * 当用户做高音滑音越过 500 Hz（例如从 C#4 一路滑到 G5/A5）时，真基频周期
+ * `T < 32` 落在 `[minTau, maxTau]` 搜索起点之外被跳过；而周期为 `T` 的信号在
+ * **`2T`（即 `f0 / 2`，低八度）** 处同样完美重复（`cmnd[2T] < threshold`），
+ * 检测器便锁到 `2T` 上，把 520–900 Hz 全部报成 260–450 Hz ——
+ * 屏幕上同一条上升滑音在 500 Hz 处突然断开、跌落八度后继续平行上升（「截成两段」）。
+ *
+ * ## 高频段非整数周期的采样网格量化消除（[parabolicMin]）
+ *
+ * 高频段周期采样数较少（例如 C5 = 523.25 Hz 对应 `T = 30.58`，330 Hz 对应 `T = 48.485`）。
+ * 当真周期 `T` 恰好落在两个整数采样点正中间（`|T - round(T)| ≈ 0.5`）时：
+ * - 整数点 `diff[t] / energy` 可达 `π² / T² ≈ 0.01~0.04`，超过 `MISMATCH_FLOOR = 0.002`；
+ * - 而倍周期 `2T` 可能恰好贴近整数采样点（例如 `2 × 48.485 = 96.97 ≈ 97`），
+ *   其整数点 `cmnd` 比 `t` 小几十倍，若直接比整数采样点会把纯音误判成低八度。
+ * 因此能量守恒护栏和八度/次谐波比较统一使用**抛物线插值后的连续谷底值** [parabolicMin]。
+ *
  * 输出：基频 Hz（0 表示未检出）、清晰度 clarity（0..1，1 - cmnd 最小值）、
  * 窗口 RMS。
  */
@@ -38,7 +58,7 @@ class YinPitchDetector(
     private val windowSize: Int = 1024,
     private val hopSize: Int = 256,
     private val minFreq: Double = 65.0,
-    private val maxFreq: Double = 500.0,
+    private val maxFreq: Double = 1200.0,
     private val threshold: Double = 0.12,
     /**
      * 没找到低于 [threshold] 的 τ 时是否仍接受结果，以及接受门槛。
@@ -69,6 +89,9 @@ class YinPitchDetector(
          * 详见 [relaxedLimit]。
          */
         private const val DEEP_MIN_FACTOR = 2f
+
+        /** 向上八度修正的最大翻倍跳数（τ → 2τ → 4τ → 8τ，覆盖 1200 Hz 四次谐波拉回 150 Hz）。 */
+        private const val MAX_OCTAVE_HOPS = 3
     }
     private val maxTau = min((sampleRate / minFreq).toInt(), windowSize / 2)
     private val minTau = max((sampleRate / maxFreq).toInt(), 2)
@@ -159,9 +182,11 @@ class YinPitchDetector(
         var clarity = 0f
         if (tauEstimate > 0) {
             val fixed = fixOctave(tauEstimate)
-            val betterTau = parabolic(fixed)
-            hz = (sampleRate / betterTau).toFloat()
-            clarity = (1f - cmnd[fixed]).coerceIn(0f, 1f)
+            if (!isSubharmonicOfAboveMax(fixed)) {
+                val betterTau = parabolic(fixed)
+                hz = (sampleRate / betterTau).toFloat()
+                clarity = (1f - parabolicMin(cmnd, fixed)).coerceIn(0f, 1f)
+            }
         } else {
             // 没过严格阈值：退而求其次。
             //
@@ -205,9 +230,11 @@ class YinPitchDetector(
                 var t = relaxed
                 while (t + 1 <= maxTau && cmnd[t + 1] < cmnd[t]) t++
                 val fixed = fixOctave(t)
-                val betterTau = parabolic(fixed)
-                hz = (sampleRate / betterTau).toFloat()
-                clarity = (1f - cmnd[fixed]).coerceIn(0f, 1f)
+                if (!isSubharmonicOfAboveMax(fixed)) {
+                    val betterTau = parabolic(fixed)
+                    hz = (sampleRate / betterTau).toFloat()
+                    clarity = (1f - parabolicMin(cmnd, fixed)).coerceIn(0f, 1f)
+                }
             }
         }
         if (hz < minFreq || hz > maxFreq) {
@@ -270,16 +297,24 @@ class YinPitchDetector(
         }
         if (energy <= 0f) return t
 
-        // 失配占比：候选 τ 处有多少能量没能重复。
+        // 失配占比：候选 τ 处有多少能量没能重复（用抛物线谷底消除半采样点量化残差）。
         //   τ 真是基频  -> 只剩浮点噪声，比值 < 1e-3
         //   τ 只是半周期 -> 差的是基频那部分能量，比值可达 0.1 以上
-        if (diff[t] / energy <= MISMATCH_FLOOR) return t
+        if (parabolicMin(diff, t) / energy <= MISMATCH_FLOOR) return t
 
-        // ---- 向上修正：τ 其实是半个周期 ----
+        // ---- 向上修正：τ 其实是半个周期（在 [2t-1, 2t+1] 取局部极小，兼容非整数半周期）----
         var hops = 0
-        while (2 * t <= maxTau && hops < 2) {
-            val doubled = 2 * t
-            if (cmnd[doubled] < threshold && cmnd[doubled] < cmnd[t] * octaveRatio) {
+        while (2 * t - 1 <= maxTau && hops < MAX_OCTAVE_HOPS) {
+            val lo = max(t + 1, 2 * t - 1)
+            val hi = min(maxTau, 2 * t + 1)
+            if (lo > hi) break
+            var doubled = lo
+            for (cand in (lo + 1)..hi) {
+                if (cmnd[cand] < cmnd[doubled]) doubled = cand
+            }
+            val curVal = parabolicMin(cmnd, t)
+            val doubledVal = parabolicMin(cmnd, doubled)
+            if (doubledVal < threshold && doubledVal < curVal * octaveRatio) {
                 t = doubled
                 hops++
             } else {
@@ -342,6 +377,35 @@ class YinPitchDetector(
         return if (guard < fallbackThreshold.toFloat()) guard else fallbackThreshold.toFloat()
     }
 
+    /**
+     * 检查候选周期 [fixed] 是否只是超上限高频信号（真周期 < [minTau]）的倍周期（2T / 3T / 4T）。
+     *
+     * 比较原始差分函数 [diff] 的抛物线谷底（无 `tau / running` 斜率偏置）：
+     * 若 `fixed / k` 处同样存在深谷（`cmnd < threshold`），且 [fixed] 处的失配能量并未比
+     * `fixed / k` 深一倍以上（`fixedDiff >= subDiff * octaveRatio`），说明 `fixed / k`
+     * 才是真正的短周期基频，当前候选只是超界哨音的次谐波假象。
+     */
+    private fun isSubharmonicOfAboveMax(fixed: Int): Boolean {
+        val fixedDiff = parabolicMin(diff, fixed)
+        for (k in 2..4) {
+            val approxSub = (fixed.toDouble() / k).roundToInt()
+            if (approxSub >= minTau) continue
+            if (approxSub < 2) break
+            val lo = max(2, approxSub - 1)
+            val hi = min(minTau - 1, approxSub + 1)
+            var bestSub = lo
+            for (cand in (lo + 1)..hi) {
+                if (diff[cand] < diff[bestSub]) bestSub = cand
+            }
+            val subCmnd = parabolicMin(cmnd, bestSub)
+            val subDiff = parabolicMin(diff, bestSub)
+            if (subCmnd < threshold && fixedDiff >= subDiff * octaveRatio.toFloat()) {
+                return true
+            }
+        }
+        return false
+    }
+
     /** 在 cmnd 上做抛物线插值细化 tau。 */
     private fun parabolic(tau: Int): Double {
         if (tau <= 0 || tau >= cmnd.size - 1) return tau.toDouble()
@@ -351,5 +415,22 @@ class YinPitchDetector(
         val denom = 2.0 * (2.0 * x1 - x2 - x0)
         if (denom == 0.0) return tau.toDouble()
         return tau + (x2 - x0) / denom
+    }
+
+    /**
+     * 局部极小点 [tau] 在 `[tau - 0.5, tau + 0.5]` 内的抛物线插值谷底函数值。
+     *
+     * 用于消除非整数周期落在两采样点之间时的离散网格量化误差。
+     */
+    private fun parabolicMin(arr: FloatArray, tau: Int): Float {
+        if (tau <= 0 || tau >= arr.size - 1) return arr[tau]
+        val x0 = arr[tau - 1].toDouble()
+        val x1 = arr[tau].toDouble()
+        val x2 = arr[tau + 1].toDouble()
+        val a = x0 + x2 - 2.0 * x1
+        if (a <= 1e-12) return arr[tau]
+        val delta = ((x0 - x2) / (2.0 * a)).coerceIn(-0.5, 0.5)
+        val vertex = x1 + 0.5 * (x2 - x0) * delta + 0.5 * a * delta * delta
+        return vertex.coerceAtLeast(0.0).toFloat()
     }
 }

@@ -127,7 +127,7 @@ data class PitchSummary(
          * 取 [tMinNs, tMaxNs] 窗口内的音高摘要。
          *
          * 时间戳用 [PitchHistory] 自己的捕获时刻（不是墙钟）；
-         * 窗口由 AI 页在「开始听」和「停止听」时各取一次
+         * 窗口由 AI 会话在「开始听」和「停止听」时各取一次
          * `engine.history.latestTimeNs` 得到。
          */
         fun summarize(history: PitchHistory, tMinNs: Long, tMaxNs: Long): PitchSummary? {
@@ -147,7 +147,9 @@ data class PitchSummary(
             val scratch = FloatArray(CAPACITY)
             for (i in 0 until n) {
                 val h = hz[i]
-                if (PitchStats.isVoiced(h, clarity[i])) {
+                // 与实时窗口统计（PitchHistory.statsIn）共用带电平门限的判据，
+                // 避免 -68 dBFS 的环境工频嗡声被算进发给 AI 的音高摘要。
+                if (PitchStats.isAudible(h, clarity[i], rms[i])) {
                     voiced++
                     sum += h
                     if (voicedN < scratch.size) scratch[voicedN++] = h

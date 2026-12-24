@@ -123,7 +123,7 @@ fun PinkVoiceApp(
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
 
-    var tab by remember { mutableStateOf(AppTab.F0) }
+    var tab by rememberSaveable { mutableStateOf(AppTab.F0) }
 
     // ---------------- 设备 ----------------
     //
@@ -178,7 +178,7 @@ fun PinkVoiceApp(
     }
 
     // ---------------- 设置项 ----------------
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
 
     // AI 那一组在设置面板里是不是展开的。
     //
@@ -187,10 +187,12 @@ fun PinkVoiceApp(
     // 都要重新点开一次 AI 分组。
     var aiSettingsExpanded by rememberSaveable { mutableStateOf(false) }
 
-    // 返听音量 0..2（0%–200%），默认 100%
-    var gain by remember { mutableFloatStateOf(1.0f) }
-    // 返听降噪强度：只影响耳朵里听到的，不影响曲线
-    var noiseLevel by remember { mutableFloatStateOf(DEFAULT_NOISE_LEVEL) }
+    // 返听音量 0..2（0%–200%），默认 100%（持久化，对齐 iOS）
+    var gain by remember { mutableFloatStateOf(Prefs.monitorGain(context, 1.0f)) }
+    // 返听降噪强度：只影响耳朵里听到的，不影响曲线（持久化，对齐 iOS）
+    var noiseLevel by remember {
+        mutableFloatStateOf(Prefs.noiseReductionLevel(context, DEFAULT_NOISE_LEVEL))
+    }
     // 人声增强强度：自动把人声提到舒服的音量，并补一点清晰度。
     // 存进偏好里 —— 耳朵里的手感不该每次开 App 都重置。
     var voiceEnhance by remember {
@@ -218,7 +220,11 @@ fun PinkVoiceApp(
     // 频率轴的可见范围放在根上——
     // 设置面板里的「恢复默认」要复位**同一个对象**，
     // 而且放在根上之后，切页（F0 ↔ F1/F2）不会再把用户调好的范围丢掉。
-    val freqRange = rememberFrequencyRange()
+    val savedRange = remember { Prefs.frequencyRange(context) }
+    val freqRange = rememberFrequencyRange(
+        initialMin = savedRange.first,
+        initialMax = savedRange.second,
+    )
 
     // AI 版在这里拿到 AI 对话入口；主版返回 null，
     // 所以主版既没有「对话」标签，监测页上也没有 AI 按钮。
@@ -227,15 +233,28 @@ fun PinkVoiceApp(
     // 调用两次会造出两个 controller（两个连接 / 两个请求）。
     val aiEntry = rememberAiEntry(engine)
 
-    LaunchedEffect(gain) { engine.monitorGain = gain }
-    LaunchedEffect(noiseLevel) { engine.noiseReductionLevel = noiseLevel }
+    LaunchedEffect(gain) {
+        engine.monitorGain = gain
+        Prefs.setMonitorGain(context, gain)
+    }
+    LaunchedEffect(noiseLevel) {
+        engine.noiseReductionLevel = noiseLevel
+        Prefs.setNoiseReductionLevel(context, noiseLevel)
+    }
     LaunchedEffect(voiceEnhance) {
         engine.voiceEnhanceLevel = voiceEnhance
         Prefs.setVoiceEnhanceLevel(context, voiceEnhance)
     }
+    LaunchedEffect(captureMode) {
+        engine.captureMode = captureMode
+        Prefs.setCaptureMode(context, captureMode)
+    }
     LaunchedEffect(replayWindow) {
         engine.replayWindowSeconds = replayWindow
         Prefs.setReplayWindowSeconds(context, replayWindow)
+    }
+    LaunchedEffect(freqRange.min, freqRange.max) {
+        Prefs.setFrequencyRange(context, freqRange.min, freqRange.max)
     }
 
     Column(

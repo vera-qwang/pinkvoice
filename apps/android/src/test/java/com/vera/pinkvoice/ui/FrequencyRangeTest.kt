@@ -1,5 +1,6 @@
 package com.vera.pinkvoice.ui
 
+import com.vera.pinkvoice.Prefs
 import com.vera.pinkvoice.audio.VoiceBand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -238,6 +239,27 @@ class FrequencyRangeSetterTest {
         assertEquals(80f, r.min, 0.01f)
         assertEquals(270f, r.max, 0.01f)
     }
+
+    /** 全量程 40–1000 Hz 捏合缩放时，MAX_LOG_SPAN 不会把 40–1000 强行收窄。 */
+    @Test
+    fun fullRangeIsPreservedUnderIdentityZoom() {
+        val r = FrequencyRange(90f, 300f, initialMin = 40f, initialMax = 1000f)
+        assertEquals(40f, r.min, 0.01f)
+        assertEquals(1000f, r.max, 0.01f)
+        r.zoom(1.0f)
+        assertEquals(40f, r.min, 0.1f)
+        assertEquals(1000f, r.max, 0.5f)
+    }
+
+    /** 持久化频率范围读取时的脏数据兜底（NaN / 倒置 / 越界）。 */
+    @Test
+    fun sanitizeFrequencyRangeHandlesInvalidInputs() {
+        assertEquals(90f to 550f, Prefs.sanitizeFrequencyRange(90f, 550f))
+        assertEquals(40f to 1000f, Prefs.sanitizeFrequencyRange(10f, 2000f))
+        val inverted = Prefs.sanitizeFrequencyRange(500f, 200f)
+        assertTrue("倒置范围应保住最小间距：${inverted}", inverted.second - inverted.first >= FrequencyRange.MIN_GAP_HZ)
+        assertEquals(90f to 300f, Prefs.sanitizeFrequencyRange(Float.NaN, Float.POSITIVE_INFINITY))
+    }
 }
 
 /**
@@ -279,5 +301,16 @@ class BandLabelPositionTest {
         // 画布比标签还矮时不出现负坐标（drawText 会崩）。
         val tiny = bandLabelY(VoiceBand.Male, labelHeight = 30f, height = 20f, gap = 4f)!!
         assertTrue("小画布下标签也不能是负坐标：$tiny", tiny >= 0f)
+    }
+
+    /** 超出当前视野的音高用 yForUnclamped 映射到画布上下方（由 clipRect 裁剪），不会像 yFor 那样钉在 y=0 顶边。 */
+    @Test
+    fun yForUnclampedExtendsBeyondViewportWithoutPinningToTopBorder() {
+        val y300 = yForUnclamped(300f, height, 90f, 300f)
+        val y350 = yForUnclamped(350f, height, 90f, 300f)
+        val y80 = yForUnclamped(80f, height, 90f, 300f)
+        assertEquals(0f, y300, 0.01f)
+        assertTrue("350 Hz 在 90–300 视野外上方，y 应 < 0（实际 $y350）", y350 < 0f)
+        assertTrue("80 Hz 在 90–300 视野外下方，y 应 > height（实际 $y80）", y80 > height)
     }
 }

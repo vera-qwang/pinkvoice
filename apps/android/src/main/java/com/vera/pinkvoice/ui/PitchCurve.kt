@@ -30,8 +30,11 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -41,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
+import com.vera.pinkvoice.audio.PitchStats
 import com.vera.pinkvoice.audio.VoiceBand
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -403,13 +407,18 @@ fun PitchCurve(
                     val t = outT[i]
                     val hz = outHz[i]
                     val cl = outClarity[i]
+                    val rms = outRms[i]
                     val x = plotLeft + plotWidth *
                         ((t - startNs).toFloat() / (windowMs * 1_000_000f)).coerceIn(0f, 1f)
-                    if (hz <= 0f || cl < 0.3f) {
+                    // 与读数卡（VoiceScreen）和窗口统计（PitchHistory.statsIn）共用可听门限，
+                    // 避免静音时 -68 dBFS 的环境嗡声画成幽灵线（对齐 iOS PitchCurveView）。
+                    if (!PitchStats.isAudible(hz, cl, rms)) {
                         started = false
                         continue
                     }
-                    val y = yFor(hz, plotH, fMin, fMax)
+                    // 纵坐标不做钳制，改由绘图区 clipRect 裁剪（对齐 iOS）：
+                    // 避免超出当前视野的音高（如默认 90–300 Hz 视野外的 350 Hz）被压在顶边画成假横线。
+                    val y = yForUnclamped(hz, plotH, fMin, fMax)
                     // 时间上出现大跳变说明中间断了（清音/无声），断开曲线
                     if (started && t - lastT > 120_000_000L) started = false
                     if (!started) {
@@ -420,17 +429,27 @@ fun PitchCurve(
                     }
                     lastT = t
                 }
-                // 底下垫一层宽而淡的描边，做出发光感
-                drawPath(
-                    path = path,
-                    color = palette.trace.copy(alpha = 0.18f),
-                    style = Stroke(width = 9.dp.toPx()),
-                )
-                drawPath(
-                    path = path,
-                    color = palette.trace,
-                    style = Stroke(width = 2.6.dp.toPx()),
-                )
+                clipRect(left = plotLeft, top = 0f, right = plotRight, bottom = plotH) {
+                    // 底下垫一层宽而淡的描边，做出发光感
+                    drawPath(
+                        path = path,
+                        color = palette.trace.copy(alpha = 0.18f),
+                        style = Stroke(
+                            width = 9.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        ),
+                    )
+                    drawPath(
+                        path = path,
+                        color = palette.trace,
+                        style = Stroke(
+                            width = 2.6.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        ),
+                    )
+                }
             }
 
             // 时间轴标注画在卡片底部的信息条里（不在这里）——
@@ -441,8 +460,9 @@ fun PitchCurve(
             // 颜色跟着它所在的参考区走：女声区粉色、中性区粉色、男声区蓝色。
             // 这样虚线和背景色带、左侧音名、
             // 右上角的大音名是同一套语义，不用再解释"这个蓝是什么意思"。
-            if (avgHz != null && avgHz > 0f) {
-                val y = yFor(avgHz, plotH, fMin, fMax)
+            // 超出当前视野时不强行钳到上/下边缘（避免「读数 F4 350 Hz、虚线却贴在 D4 300 Hz」）。
+            if (avgHz != null && avgHz in fMin..fMax) {
+                val y = yForUnclamped(avgHz, plotH, fMin, fMax)
                 drawLine(
                     color = bandColorOf(avgHz, palette).copy(alpha = 0.55f),
                     start = Offset(plotLeft, y),
@@ -471,8 +491,11 @@ fun PitchCurve(
                 // 两条都是虚线的时候很容易看混，图例只解释了一条。
                 // 颜色跟着当前音高所在的音域走。
                 val heard = history.sampleAt(endNs)
-                if (heard != null && heard.hz > 0f && heard.clarity >= 0.3f) {
-                    val y = yFor(heard.hz, plotH, fMin, fMax)
+                if (heard != null &&
+                    PitchStats.isAudible(heard.hz, heard.clarity, heard.rms) &&
+                    heard.hz in fMin..fMax
+                ) {
+                    val y = yForUnclamped(heard.hz, plotH, fMin, fMax)
                     val ink = bandColorOf(heard.hz, palette)
                     drawLine(
                         color = ink,
@@ -710,9 +733,18 @@ internal fun bandColorOf(hz: Float, palette: VoicePalette): Color =
         VoiceBand.Female -> palette.trace
     }
 
-/** 对数频率轴：频率越高越靠上。 */
+/** 对数频率轴（带 [fMin]..[fMax] 钳制，用于色带分界与视野内刻度定位）：频率越高越靠上。 */
 internal fun yFor(hz: Float, height: Float, fMin: Float, fMax: Float): Float {
     val l = ln(hz.coerceIn(fMin, fMax).toDouble())
     val t = ((l - ln(fMin.toDouble())) / (ln(fMax.toDouble()) - ln(fMin.toDouble()))).toFloat()
+    return height - t * height
+}
+
+/** 对数频率轴（不钳制，配合画布 `clipRect` 绘制曲线本体，对齐 iOS `PitchCurveView`）。 */
+internal fun yForUnclamped(hz: Float, height: Float, fMin: Float, fMax: Float): Float {
+    val lo = ln(fMin.toDouble())
+    val hi = ln(fMax.toDouble())
+    if (hi <= lo || !(hz > 0f)) return 0f
+    val t = ((ln(hz.toDouble()) - lo) / (hi - lo)).toFloat()
     return height - t * height
 }

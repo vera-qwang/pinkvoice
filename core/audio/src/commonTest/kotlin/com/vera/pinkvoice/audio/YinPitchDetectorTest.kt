@@ -186,4 +186,101 @@ class YinPitchDetectorTest {
         val max = voiced.maxOf { it.first }
         assertTrue(max / min > 1.05f, "颤音幅度应可见（$min ~ $max）")
     }
+
+    /**
+     * 高音区（> 500 Hz，C5–C6）回归：
+     * 之前 `maxFreq = 500.0` 会把 500 Hz 以上的音整个漏过真周期 T，
+     * 锁到 2T 上伪报成低八度（C5 523 Hz → C4 261 Hz）。
+     */
+    @Test
+    fun detectsSopranoAndHeadVoiceRangeAbove500Hz() {
+        assertDetects(tone(523.25, 0.8, 16000), 523.25, toleranceCents = 20.0) // C5
+        assertDetects(tone(659.25, 0.8, 16000), 659.25, toleranceCents = 20.0) // E5
+        assertDetects(tone(783.99, 0.8, 16000), 783.99, toleranceCents = 20.0) // G5
+        assertDetects(tone(880.00, 0.8, 16000), 880.00, toleranceCents = 20.0) // A5
+        assertDetects(tone(1046.50, 0.8, 16000), 1046.50, toleranceCents = 25.0) // C6 (High C)
+    }
+
+    /**
+     * 用户真机反馈复现（「截成两段可还行」）：
+     * 从 C#4（277 Hz）连续上滑越过 500 Hz 到 A5（880 Hz），带人声谐波结构，
+     * 走完整条 48 kHz → FIR 抽取 → YIN → PitchHistory（含 PitchTracker）流水线，
+     * 曲线必须连续单调上升，绝不能在 500 Hz 处断开并掉回 ~260 Hz 低八度。
+     */
+    @Test
+    fun highRisingGlideAcross500HzIsNotSplitIntoTwoSegments() {
+        val captureRate = 48000
+        val seconds = 2.5
+        val totalSamples = (captureRate * seconds).toInt()
+        val fStart = 277.18 // C#4
+        val fEnd = 880.00   // A5
+        var phase = 0.0
+        val signal = FloatArray(totalSamples) { i ->
+            val progress = i.toDouble() / totalSamples
+            val f0 = fStart * (fEnd / fStart).pow(progress)
+            phase += 2.0 * PI * f0 / captureRate
+            val v = 0.45 * sin(phase) +
+                0.30 * sin(2.0 * phase) +
+                0.15 * sin(3.0 * phase)
+            v.toFloat()
+        }
+
+        val pipeline = PitchPipeline(captureRate = captureRate, analysisRate = 16000)
+        val block = 1024
+        var pos = 0
+        var timeNs = 1_000_000_000L
+        val chunk = FloatArray(block)
+        while (pos < totalSamples) {
+            val n = minOf(block, totalSamples - pos)
+            signal.copyInto(chunk, 0, pos, pos + n)
+            timeNs += n.toLong() * 1_000_000_000L / captureRate
+            pipeline.process(chunk, n, timeNs)
+            pos += n
+        }
+
+        val tracked = pipeline.history.dump().map { it.second }.filter { it > 0f }
+        assertTrue(tracked.size > 100, "滑音应全程连续检出，实际帧数=${tracked.size}")
+        assertTrue(
+            tracked.max() > 820f,
+            "滑音最高点应越过 500 Hz 到达 A5 附近，实际最高=${tracked.max()} Hz",
+        )
+        for (i in 1 until tracked.size) {
+            val stepCents = PitchMath.centsBetween(tracked[i].toDouble(), tracked[i - 1].toDouble())
+            assertTrue(
+                stepCents > -80.0,
+                "第 $i 帧出现异常向下跌落：${tracked[i - 1]} -> ${tracked[i]} Hz (${stepCents.toInt()} cent)",
+            )
+        }
+    }
+
+    /**
+     * 高音区（如 F5 ≈ 698.46 Hz）二次谐波更强时：
+     * 邻域极小匹配应准确拉回 698.46 Hz，既不报高八度也不被超上限护栏误杀。
+     */
+    @Test
+    fun highVoiceWithDominantSecondHarmonicReportsTrueFundamental() {
+        val sr = 16000
+        val f0 = 698.46 // F5
+        val input = FloatArray(sr) { i ->
+            val t = i.toDouble() / sr
+            val fundamental = 0.15 * sin(2.0 * PI * f0 * t)
+            val harmonic = 0.60 * sin(2.0 * PI * 2 * f0 * t)
+            (fundamental + harmonic).toFloat()
+        }
+        assertDetects(input, f0, toleranceCents = 35.0)
+    }
+
+    /**
+     * 高于检测器上限（1200 Hz）的纯高频哨音（如 1550 Hz）：
+     * 应被判为越界（0 Hz），绝不能锁到 2T 伪报成 775 Hz 的低八度人声。
+     */
+    @Test
+    fun aboveTheUpperBoundIsNotFakedAsSubharmonic() {
+        val detector = YinPitchDetector(sampleRate = 16000)
+        val voiced = detect(detector, tone(1550.0, 1.0, 16000)).filter { it.first > 0f }
+        assertTrue(
+            voiced.isEmpty(),
+            "高于上限的 1550 Hz 不应伪报成低八度人声，实际报出 $voiced",
+        )
+    }
 }

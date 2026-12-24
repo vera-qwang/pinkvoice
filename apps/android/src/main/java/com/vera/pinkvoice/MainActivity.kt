@@ -1,7 +1,9 @@
 package com.vera.pinkvoice
 
 import android.os.Bundle
+import android.content.BroadcastReceiver
 import androidx.activity.ComponentActivity
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
@@ -16,6 +18,7 @@ import com.vera.pinkvoice.ui.PinkVoiceApp
 class MainActivity : ComponentActivity() {
 
     private val engine = VoiceEngine()
+    private var dumpReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // debug 版默认打开共振峰诊断日志（release 不打）
@@ -53,6 +56,14 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         engine.stop()
+    }
+
+    override fun onDestroy() {
+        dumpReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+            dumpReceiver = null
+        }
+        super.onDestroy()
     }
 
     /**
@@ -93,25 +104,30 @@ class MainActivity : ComponentActivity() {
      * 文件本身别人读不到。
      */
     private fun registerDumpReceiver() {
-        registerReceiver(
-            object : android.content.BroadcastReceiver() {
-                override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
-                    // 诊断目录：放应用私有目录，不放外部存储。
-                    val dir = java.io.File(filesDir, "diagnostics")
-                    val f = java.io.File(dir, "live-${System.currentTimeMillis()}.wav")
-                    // 分析域（11 kHz）：共振峰分析跑在这一层，
-                    // 对照时必须给参照工具同一段样本。
-                    //
-                    // 秒数可以用 extra 改（默认 20）：
-                    // 环形缓冲是滚动的，取短一点才能只拿到「刚刚那几秒」。
-                    val sec = i?.getIntExtra("sec", 20) ?: 20
-                    val dumped = engine.dumpAnalysisAudio(f, sec)
-                    // 打印完整路径 —— 脚本靠这行拿到文件位置。
-                    android.util.Log.i("PinkVoiceDiag", "DUMP ${f.absolutePath} ${dumped}s")
-                }
-            },
+        if (dumpReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
+                // 诊断目录：放应用私有目录，不放外部存储。
+                val dir = java.io.File(filesDir, "diagnostics")
+                val f = java.io.File(dir, "live-${System.currentTimeMillis()}.wav")
+                // 分析域（11 kHz）：共振峰分析跑在这一层，
+                // 对照时必须给参照工具同一段样本。
+                //
+                // 秒数可以用 extra 改（默认 20）：
+                // 环形缓冲是滚动的，取短一点才能只拿到「刚刚那几秒」。
+                val sec = i?.getIntExtra("sec", 20) ?: 20
+                val dumped = engine.dumpAnalysisAudio(f, sec)
+                // 打印完整路径 —— 脚本靠这行拿到文件位置。
+                android.util.Log.i("PinkVoiceDiag", "DUMP ${f.absolutePath} ${dumped}s")
+            }
+        }
+        // 用 ContextCompat 兼容 API 26–32（三参 Context.registerReceiver 在 API < 33 会抛 NoSuchMethodError）
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
             android.content.IntentFilter(BuildConfig.APPLICATION_ID + ".DUMP_AUDIO"),
-            android.content.Context.RECEIVER_EXPORTED,
+            ContextCompat.RECEIVER_EXPORTED,
         )
+        dumpReceiver = receiver
     }
 }

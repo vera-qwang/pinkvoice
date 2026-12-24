@@ -8,6 +8,7 @@ import java.io.File
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -171,10 +172,12 @@ class YinOctaveBranchTest {
             "200 Hz + 更强的二次谐波" to harmonic(200.0, 0.2, 400.0, 1.0, rate, 16000),
             "150 Hz + 更强的二次谐波" to harmonic(150.0, 0.2, 300.0, 1.0, rate, 16000),
             "110 Hz + 更强的二次谐波" to harmonic(110.0, 0.2, 220.0, 1.0, rate, 16000),
+            "698 Hz (F5) + 更强的二次谐波" to harmonic(698.46, 0.2, 1396.92, 1.0, rate, 16000),
             "400 Hz 纯音" to harmonic(400.0, 1.0, 0.0, 0.0, rate, 16000),
+            "880 Hz 纯音" to harmonic(880.0, 1.0, 0.0, 0.0, rate, 16000),
             "白噪声" to noise(rate, 16000),
             "脉冲串 200 Hz" to impulses(200.0, rate, 16000),
-            "扫频 80→400 Hz" to chirp(80.0, 400.0, rate, 16000),
+            "扫频 80→900 Hz" to chirp(80.0, 900.0, rate, 16000),
             "AM 调制的 220 Hz" to am(220.0, rate, 16000),
         )
         for ((name, sig) in cases) {
@@ -345,11 +348,13 @@ class YinOctaveBranchTest {
         private val windowSize = 1024
         private val hopSize = 256
         private val minFreq = 65.0
-        private val maxFreq = 500.0
+        private val maxFreq = 1200.0
         private val threshold = 0.12
         private val fallbackThreshold = 0.5
         private val octaveRatio = 0.5
         private val mismatchFloor = 0.002f
+        private val deepMinFactor = 2f
+        private val maxOctaveHops = 3
         private val maxTau = min((sampleRate / minFreq).toInt(), windowSize / 2)
         private val minTau = max((sampleRate / maxFreq).toInt(), 2)
         private val buf = FloatArray(windowSize + maxTau)
@@ -410,13 +415,16 @@ class YinOctaveBranchTest {
             var clarity = 0f
             if (tauEstimate > 0) {
                 val fixed = fixOctave(tauEstimate)
-                val betterTau = parabolic(fixed)
-                hz = (sampleRate / betterTau).toFloat()
-                clarity = (1f - cmnd[fixed]).coerceIn(0f, 1f)
+                if (!isSubharmonicOfAboveMax(fixed)) {
+                    val betterTau = parabolic(fixed)
+                    hz = (sampleRate / betterTau).toFloat()
+                    clarity = (1f - parabolicMin(cmnd, fixed)).coerceIn(0f, 1f)
+                }
             } else {
+                val limit = relaxedLimit()
                 var relaxed = -1
                 for (t in minTau..maxTau) {
-                    if (cmnd[t] < fallbackThreshold.toFloat()) {
+                    if (cmnd[t] < limit) {
                         relaxed = t
                         break
                     }
@@ -425,9 +433,11 @@ class YinOctaveBranchTest {
                     var t = relaxed
                     while (t + 1 <= maxTau && cmnd[t + 1] < cmnd[t]) t++
                     val fixed = fixOctave(t)
-                    val betterTau = parabolic(fixed)
-                    hz = (sampleRate / betterTau).toFloat()
-                    clarity = (1f - cmnd[fixed]).coerceIn(0f, 1f)
+                    if (!isSubharmonicOfAboveMax(fixed)) {
+                        val betterTau = parabolic(fixed)
+                        hz = (sampleRate / betterTau).toFloat()
+                        clarity = (1f - parabolicMin(cmnd, fixed)).coerceIn(0f, 1f)
+                    }
                 }
             }
             if (hz < minFreq || hz > maxFreq) {
@@ -457,13 +467,21 @@ class YinOctaveBranchTest {
             }
             if (energy <= 0f) return t
 
-            if (diff[t] / energy <= mismatchFloor) return t
+            if (parabolicMin(diff, t) / energy <= mismatchFloor) return t
 
             // 向上修正：τ 其实是半个周期
             var hops = 0
-            while (2 * t <= maxTau && hops < 2) {
-                val doubled = 2 * t
-                if (cmnd[doubled] < threshold && cmnd[doubled] < cmnd[t] * octaveRatio) {
+            while (2 * t - 1 <= maxTau && hops < maxOctaveHops) {
+                val lo = max(t + 1, 2 * t - 1)
+                val hi = min(maxTau, 2 * t + 1)
+                if (lo > hi) break
+                var doubled = lo
+                for (cand in (lo + 1)..hi) {
+                    if (cmnd[cand] < cmnd[doubled]) doubled = cand
+                }
+                val curVal = parabolicMin(cmnd, t)
+                val doubledVal = parabolicMin(cmnd, doubled)
+                if (doubledVal < threshold && doubledVal < curVal * octaveRatio) {
                     t = doubled
                     hops++
                 } else {
@@ -473,14 +491,44 @@ class YinOctaveBranchTest {
             // 向下修正（**本测试要验证它不可达**）
             if (octaveDown) {
                 while (t / 2 >= minTau &&
-                    cmnd[t / 2] < threshold &&
-                    cmnd[t / 2] < cmnd[t]
+                    parabolicMin(cmnd, t / 2) < threshold &&
+                    parabolicMin(cmnd, t / 2) < parabolicMin(cmnd, t)
                 ) {
                     downHits++
                     t = t / 2
                 }
             }
             return t
+        }
+
+        private fun isSubharmonicOfAboveMax(fixed: Int): Boolean {
+            val fixedDiff = parabolicMin(diff, fixed)
+            for (k in 2..4) {
+                val approxSub = (fixed.toDouble() / k).roundToInt()
+                if (approxSub >= minTau) continue
+                if (approxSub < 2) break
+                val lo = max(2, approxSub - 1)
+                val hi = min(minTau - 1, approxSub + 1)
+                var bestSub = lo
+                for (cand in (lo + 1)..hi) {
+                    if (diff[cand] < diff[bestSub]) bestSub = cand
+                }
+                val subCmnd = parabolicMin(cmnd, bestSub)
+                val subDiff = parabolicMin(diff, bestSub)
+                if (subCmnd < threshold && fixedDiff >= subDiff * octaveRatio.toFloat()) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun relaxedLimit(): Float {
+            var best = Float.MAX_VALUE
+            for (t in minTau..maxTau) {
+                if (cmnd[t] < best) best = cmnd[t]
+            }
+            val guard = best * deepMinFactor
+            return if (guard < fallbackThreshold.toFloat()) guard else fallbackThreshold.toFloat()
         }
 
         private fun parabolic(tau: Int): Double {
@@ -491,6 +539,18 @@ class YinOctaveBranchTest {
             val denom = 2.0 * (2.0 * x1 - x2 - x0)
             if (denom == 0.0) return tau.toDouble()
             return tau + (x2 - x0) / denom
+        }
+
+        private fun parabolicMin(arr: FloatArray, tau: Int): Float {
+            if (tau <= 0 || tau >= arr.size - 1) return arr[tau]
+            val x0 = arr[tau - 1].toDouble()
+            val x1 = arr[tau].toDouble()
+            val x2 = arr[tau + 1].toDouble()
+            val a = x0 + x2 - 2.0 * x1
+            if (a <= 1e-12) return arr[tau]
+            val delta = ((x0 - x2) / (2.0 * a)).coerceIn(-0.5, 0.5)
+            val vertex = x1 + 0.5 * (x2 - x0) * delta + 0.5 * a * delta * delta
+            return vertex.coerceAtLeast(0.0).toFloat()
         }
     }
 }

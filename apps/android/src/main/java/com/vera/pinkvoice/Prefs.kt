@@ -2,6 +2,7 @@ package com.vera.pinkvoice
 
 import android.content.Context
 import com.vera.pinkvoice.audio.VoiceEngine
+import com.vera.pinkvoice.ui.FrequencyRange
 import com.vera.pinkvoice.ui.ThemeMode
 
 /**
@@ -16,6 +17,10 @@ object Prefs {
     private const val KEY_REPLAY_WINDOW = "replay_window_seconds"
     private const val KEY_VOICE_ENHANCE = "voice_enhance_level"
     private const val KEY_CAPTURE_MODE = "capture_mode"
+    private const val KEY_RANGE_MIN = "frequency_range_min_hz"
+    private const val KEY_RANGE_MAX = "frequency_range_max_hz"
+    private const val KEY_MONITOR_GAIN = "monitor_gain"
+    private const val KEY_NOISE_LEVEL = "noise_reduction_level"
 
     fun themeMode(context: Context): ThemeMode {
         val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -46,7 +51,90 @@ object Prefs {
     fun setReplayWindowSeconds(context: Context, seconds: Int) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit()
-            .putInt(KEY_REPLAY_WINDOW, seconds)
+            .putInt(KEY_REPLAY_WINDOW, seconds.coerceIn(1, 300))
+            .apply()
+    }
+
+    /**
+     * 频率轴可见范围（Hz），对齐 iOS `Prefs.frequencyRange`：
+     * 高音域用户调到 90–550 Hz 等范围后，重启 App 或旋转屏幕不会退回默认 90–300 Hz。
+     */
+    fun frequencyRange(
+        context: Context,
+        defaultMin: Float = FrequencyRange.DEFAULT_MIN_HZ,
+        defaultMax: Float = FrequencyRange.DEFAULT_MAX_HZ,
+    ): Pair<Float, Float> {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_RANGE_MIN) && !prefs.contains(KEY_RANGE_MAX)) {
+            return defaultMin to defaultMax
+        }
+        val lo = prefs.getFloat(KEY_RANGE_MIN, defaultMin)
+        val hi = prefs.getFloat(KEY_RANGE_MAX, defaultMax)
+        val fixed = sanitizeFrequencyRange(lo, hi, defaultMin, defaultMax)
+        if (fixed.first != lo || fixed.second != hi) {
+            setFrequencyRange(context, fixed.first, fixed.second)
+        }
+        return fixed
+    }
+
+    fun setFrequencyRange(context: Context, minHz: Float, maxHz: Float) {
+        val fixed = sanitizeFrequencyRange(
+            minHz,
+            maxHz,
+            FrequencyRange.DEFAULT_MIN_HZ,
+            FrequencyRange.DEFAULT_MAX_HZ,
+        )
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_RANGE_MIN, fixed.first)
+            .putFloat(KEY_RANGE_MAX, fixed.second)
+            .apply()
+    }
+
+    internal fun sanitizeFrequencyRange(
+        lower: Float,
+        upper: Float,
+        defaultMin: Float = FrequencyRange.DEFAULT_MIN_HZ,
+        defaultMax: Float = FrequencyRange.DEFAULT_MAX_HZ,
+    ): Pair<Float, Float> {
+        var lo = if (lower.isFinite()) lower else defaultMin
+        var hi = if (upper.isFinite()) upper else defaultMax
+        if (lo < FrequencyRange.MIN_HZ) lo = FrequencyRange.MIN_HZ
+        if (hi > FrequencyRange.MAX_HZ) hi = FrequencyRange.MAX_HZ
+        if (hi - lo < FrequencyRange.MIN_GAP_HZ) {
+            hi = minOf(FrequencyRange.MAX_HZ, lo + FrequencyRange.MIN_GAP_HZ)
+            lo = minOf(lo, hi - FrequencyRange.MIN_GAP_HZ)
+        }
+        return lo to hi
+    }
+
+    /** 返听音量（0..2，对应 0%–200%）。 */
+    fun monitorGain(context: Context, fallback: Float): Float {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val v = prefs.getFloat(KEY_MONITOR_GAIN, fallback)
+        return if (v.isFinite() && v in 0f..2f) v else fallback
+    }
+
+    fun setMonitorGain(context: Context, gain: Float) {
+        if (!gain.isFinite()) return
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_MONITOR_GAIN, gain.coerceIn(0f, 2f))
+            .apply()
+    }
+
+    /** 返听降噪强度（0..1）。 */
+    fun noiseReductionLevel(context: Context, fallback: Float): Float {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val v = prefs.getFloat(KEY_NOISE_LEVEL, fallback)
+        return if (v.isFinite() && v in 0f..1f) v else fallback
+    }
+
+    fun setNoiseReductionLevel(context: Context, level: Float) {
+        if (!level.isFinite()) return
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_NOISE_LEVEL, level.coerceIn(0f, 1f))
             .apply()
     }
 
@@ -66,6 +154,7 @@ object Prefs {
     }
 
     fun setVoiceEnhanceLevel(context: Context, level: Float) {
+        if (!level.isFinite()) return
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit()
             .putFloat(KEY_VOICE_ENHANCE, level.coerceIn(0f, 1f))
