@@ -20,7 +20,7 @@ settings:
     # build 号按**版本轨道**走：同一个 marketing version 里递增，
     # 换了 marketing version 就从 1 重新开始（Apple 的规则）。
     # 1.1.0 是新轨道 → 从 build 1 开始（1.0.1 那条轨道到 build 2 就结束了）。
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "2"
     # ---- 共享核心的 framework（两个 target 都要）----
     #
     # 放在**项目级**而不是 PinkVoice target 级 ——
