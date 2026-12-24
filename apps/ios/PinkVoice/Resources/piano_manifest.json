@@ -2,7 +2,7 @@
   "source": "/Users/vera/Downloads/meta-open-sound-meta-piano-ogg.zip",
   "velocity": 3,
   "sample_rate": 32000,
-  "max_seconds": 2.5,
+  "max_seconds": 0.6,
   "peak_dbfs": -1.0,
   "midi_range": [
     28,
@@ -15,11 +15,11 @@
       "key": "e1",
       "android": "apps/android/src/main/res/raw/piano_e1.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_e1.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 11.802,
       "gain_db": 5.01,
-      "ogg_bytes": 28363,
-      "m4a_bytes": 24522
+      "ogg_bytes": 10065,
+      "m4a_bytes": 9552
     },
     {
       "midi": 29,
@@ -27,11 +27,11 @@
       "key": "f1",
       "android": "apps/android/src/main/res/raw/piano_f1.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_f1.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 11.753,
       "gain_db": 2.87,
-      "ogg_bytes": 28551,
-      "m4a_bytes": 24589
+      "ogg_bytes": 10310,
+      "m4a_bytes": 9543
     },
     {
       "midi": 30,
@@ -39,11 +39,11 @@
       "key": "fs1",
       "android": "apps/android/src/main/res/raw/piano_fs1.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_fs1.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 10.67,
       "gain_db": 4.41,
-      "ogg_bytes": 28167,
-      "m4a_bytes": 24699
+      "ogg_bytes": 10026,
+      "m4a_bytes": 9626
     },
     {
       "midi": 31,
@@ -51,11 +51,11 @@
       "key": "g1",
       "android": "apps/android/src/main/res/raw/piano_g1.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_g1.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 11.205,
       "gain_db": 7.13,
-      "ogg_bytes": 28763,
-      "m4a_bytes": 24094
+      "ogg_bytes": 10268,
+      "m4a_bytes": 9053
     },
     {
       "midi": 32,
@@ -63,11 +63,11 @@
       "key": "gs1",
       "android": "apps/android/src/main/res/raw/piano_gs1.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_gs1.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 6.809,
       "gain_db": 7.97,
-      "ogg_bytes": 28683,
-      "m4a_bytes": 24240
+      "ogg_bytes": 10221,
+      "m4a_bytes": 9096
     },
     {
       "midi": 33,
@@ -75,11 +75,11 @@
       "key": "a1",
       "android": "apps/android/src/main/res/raw/piano_a1.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_a1.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 11.672,
       "gain_db": 8.64,
-      "ogg_bytes": 28864,
-      "m4a_bytes": 24283
+      "ogg_bytes": 10222,
+      "m4a_bytes": 9101
     },
     {
       "midi": 34,
@@ -87,11 +87,11 @@
       "key": "as1",
       "android": "apps/android/src/main/res/raw/piano_as1.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_as1.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 12.545,
       "gain_db": 3.52,
-      "ogg_bytes": 28745,
-      "m4a_bytes": 24762
+      "ogg_bytes": 10212,
+      "m4a_bytes": 9544
     },
     {
       "midi": 35,
@@ -99,11 +99,11 @@
       "key": "b1",
       "android": "apps/android/src/main/res/raw/piano_b1.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_b1.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 13.765,
       "gain_db": 2.64,
-      "ogg_bytes": 28786,
-      "m4a_bytes": 24143
+      "ogg_bytes": 10199,
+      "m4a_bytes": 8994
     },
     {
       "midi": 36,
@@ -111,11 +111,11 @@
       "key": "c2",
       "android": "apps/android/src/main/res/raw/piano_c2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_c2.m4a",
-      "seconds": 1.531,
+      "seconds": 0.6,
       "source_seconds": 15.288,
       "gain_db": 6.48,
-      "ogg_bytes": 19204,
-      "m4a_bytes": 17034
+      "ogg_bytes": 10109,
+      "m4a_bytes": 9677
     },
     {
       "midi": 37,
@@ -123,11 +123,11 @@
       "key": "cs2",
       "android": "apps/android/src/main/res/raw/piano_cs2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_cs2.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 11.949,
       "gain_db": 6.77,
-      "ogg_bytes": 28943,
-      "m4a_bytes": 24866
+      "ogg_bytes": 10148,
+      "m4a_bytes": 9624
     },
     {
       "midi": 38,
@@ -135,11 +135,11 @@
       "key": "d2",
       "android": "apps/android/src/main/res/raw/piano_d2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_d2.m4a",
-      "seconds": 1.81,
+      "seconds": 0.6,
       "source_seconds": 15.794,
       "gain_db": 2.4,
-      "ogg_bytes": 22214,
-      "m4a_bytes": 18546
+      "ogg_bytes": 10305,
+      "m4a_bytes": 8931
     },
     {
       "midi": 39,
@@ -147,11 +147,11 @@
       "key": "ds2",
       "android": "apps/android/src/main/res/raw/piano_ds2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_ds2.m4a",
-      "seconds": 1.841,
+      "seconds": 0.6,
       "source_seconds": 14.215,
       "gain_db": 6.14,
-      "ogg_bytes": 22668,
-      "m4a_bytes": 19515
+      "ogg_bytes": 10357,
+      "m4a_bytes": 9587
     },
     {
       "midi": 40,
@@ -159,11 +159,11 @@
       "key": "e2",
       "android": "apps/android/src/main/res/raw/piano_e2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_e2.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 15.776,
       "gain_db": 6.41,
-      "ogg_bytes": 29311,
-      "m4a_bytes": 24700
+      "ogg_bytes": 10339,
+      "m4a_bytes": 9589
     },
     {
       "midi": 41,
@@ -171,11 +171,11 @@
       "key": "f2",
       "android": "apps/android/src/main/res/raw/piano_f2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_f2.m4a",
-      "seconds": 1.981,
+      "seconds": 0.6,
       "source_seconds": 14.616,
       "gain_db": 4.67,
-      "ogg_bytes": 24216,
-      "m4a_bytes": 20339
+      "ogg_bytes": 10471,
+      "m4a_bytes": 9533
     },
     {
       "midi": 42,
@@ -183,11 +183,11 @@
       "key": "fs2",
       "android": "apps/android/src/main/res/raw/piano_fs2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_fs2.m4a",
-      "seconds": 2.19,
+      "seconds": 0.6,
       "source_seconds": 15.172,
       "gain_db": 5.08,
-      "ogg_bytes": 25877,
-      "m4a_bytes": 22468
+      "ogg_bytes": 10235,
+      "m4a_bytes": 9572
     },
     {
       "midi": 43,
@@ -195,11 +195,11 @@
       "key": "g2",
       "android": "apps/android/src/main/res/raw/piano_g2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_g2.m4a",
-      "seconds": 1.831,
+      "seconds": 0.6,
       "source_seconds": 13.414,
       "gain_db": 1.85,
-      "ogg_bytes": 22900,
-      "m4a_bytes": 18270
+      "ogg_bytes": 10482,
+      "m4a_bytes": 8787
     },
     {
       "midi": 44,
@@ -207,11 +207,11 @@
       "key": "gs2",
       "android": "apps/android/src/main/res/raw/piano_gs2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_gs2.m4a",
-      "seconds": 1.56,
+      "seconds": 0.6,
       "source_seconds": 13.25,
       "gain_db": 6.52,
-      "ogg_bytes": 20097,
-      "m4a_bytes": 17250
+      "ogg_bytes": 10376,
+      "m4a_bytes": 9483
     },
     {
       "midi": 45,
@@ -219,11 +219,11 @@
       "key": "a2",
       "android": "apps/android/src/main/res/raw/piano_a2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_a2.m4a",
-      "seconds": 1.46,
+      "seconds": 0.6,
       "source_seconds": 14.17,
       "gain_db": 4.47,
-      "ogg_bytes": 19091,
-      "m4a_bytes": 16289
+      "ogg_bytes": 10361,
+      "m4a_bytes": 9468
     },
     {
       "midi": 46,
@@ -231,11 +231,11 @@
       "key": "as2",
       "android": "apps/android/src/main/res/raw/piano_as2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_as2.m4a",
-      "seconds": 1.541,
+      "seconds": 0.6,
       "source_seconds": 11.429,
       "gain_db": 5.29,
-      "ogg_bytes": 19702,
-      "m4a_bytes": 16900
+      "ogg_bytes": 10232,
+      "m4a_bytes": 9468
     },
     {
       "midi": 47,
@@ -243,11 +243,11 @@
       "key": "b2",
       "android": "apps/android/src/main/res/raw/piano_b2.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_b2.m4a",
-      "seconds": 1.12,
+      "seconds": 0.6,
       "source_seconds": 12.914,
       "gain_db": 3.22,
-      "ogg_bytes": 15633,
-      "m4a_bytes": 13012
+      "ogg_bytes": 10461,
+      "m4a_bytes": 8861
     },
     {
       "midi": 48,
@@ -255,11 +255,11 @@
       "key": "c3",
       "android": "apps/android/src/main/res/raw/piano_c3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_c3.m4a",
-      "seconds": 0.921,
+      "seconds": 0.6,
       "source_seconds": 11.988,
       "gain_db": 3.94,
-      "ogg_bytes": 13598,
-      "m4a_bytes": 11307
+      "ogg_bytes": 10362,
+      "m4a_bytes": 8825
     },
     {
       "midi": 49,
@@ -267,11 +267,11 @@
       "key": "cs3",
       "android": "apps/android/src/main/res/raw/piano_cs3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_cs3.m4a",
-      "seconds": 2.351,
+      "seconds": 0.6,
       "source_seconds": 12.173,
       "gain_db": 7.97,
-      "ogg_bytes": 27973,
-      "m4a_bytes": 23563
+      "ogg_bytes": 10305,
+      "m4a_bytes": 9654
     },
     {
       "midi": 50,
@@ -279,11 +279,11 @@
       "key": "d3",
       "android": "apps/android/src/main/res/raw/piano_d3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_d3.m4a",
-      "seconds": 1.331,
+      "seconds": 0.6,
       "source_seconds": 11.595,
       "gain_db": 6.1,
-      "ogg_bytes": 17664,
-      "m4a_bytes": 15222
+      "ogg_bytes": 10292,
+      "m4a_bytes": 9488
     },
     {
       "midi": 51,
@@ -291,11 +291,11 @@
       "key": "ds3",
       "android": "apps/android/src/main/res/raw/piano_ds3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_ds3.m4a",
-      "seconds": 1.9,
+      "seconds": 0.6,
       "source_seconds": 10.91,
       "gain_db": 8.36,
-      "ogg_bytes": 23393,
-      "m4a_bytes": 20026
+      "ogg_bytes": 10289,
+      "m4a_bytes": 9553
     },
     {
       "midi": 52,
@@ -303,11 +303,11 @@
       "key": "e3",
       "android": "apps/android/src/main/res/raw/piano_e3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_e3.m4a",
-      "seconds": 2.151,
+      "seconds": 0.6,
       "source_seconds": 13.596,
       "gain_db": 8.43,
-      "ogg_bytes": 26245,
-      "m4a_bytes": 21808
+      "ogg_bytes": 10588,
+      "m4a_bytes": 9542
     },
     {
       "midi": 53,
@@ -315,11 +315,11 @@
       "key": "f3",
       "android": "apps/android/src/main/res/raw/piano_f3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_f3.m4a",
-      "seconds": 1.241,
+      "seconds": 0.6,
       "source_seconds": 14.949,
       "gain_db": 5.12,
-      "ogg_bytes": 16835,
-      "m4a_bytes": 13891
+      "ogg_bytes": 10382,
+      "m4a_bytes": 8864
     },
     {
       "midi": 54,
@@ -327,11 +327,11 @@
       "key": "fs3",
       "android": "apps/android/src/main/res/raw/piano_fs3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_fs3.m4a",
-      "seconds": 1.54,
+      "seconds": 0.6,
       "source_seconds": 13.321,
       "gain_db": 4.91,
-      "ogg_bytes": 19470,
-      "m4a_bytes": 16856
+      "ogg_bytes": 10261,
+      "m4a_bytes": 9445
     },
     {
       "midi": 55,
@@ -339,11 +339,11 @@
       "key": "g3",
       "android": "apps/android/src/main/res/raw/piano_g3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_g3.m4a",
-      "seconds": 1.961,
+      "seconds": 0.6,
       "source_seconds": 16.066,
       "gain_db": 3.17,
-      "ogg_bytes": 23818,
-      "m4a_bytes": 19583
+      "ogg_bytes": 10338,
+      "m4a_bytes": 8860
     },
     {
       "midi": 56,
@@ -351,11 +351,11 @@
       "key": "gs3",
       "android": "apps/android/src/main/res/raw/piano_gs3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_gs3.m4a",
-      "seconds": 1.78,
+      "seconds": 0.6,
       "source_seconds": 12.912,
       "gain_db": 7.74,
-      "ogg_bytes": 22196,
-      "m4a_bytes": 18122
+      "ogg_bytes": 10300,
+      "m4a_bytes": 8887
     },
     {
       "midi": 57,
@@ -363,11 +363,11 @@
       "key": "a3",
       "android": "apps/android/src/main/res/raw/piano_a3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_a3.m4a",
-      "seconds": 1.92,
+      "seconds": 0.6,
       "source_seconds": 9.862,
       "gain_db": 15.03,
-      "ogg_bytes": 23777,
-      "m4a_bytes": 19332
+      "ogg_bytes": 10510,
+      "m4a_bytes": 8926
     },
     {
       "midi": 58,
@@ -375,11 +375,11 @@
       "key": "as3",
       "android": "apps/android/src/main/res/raw/piano_as3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_as3.m4a",
-      "seconds": 1.731,
+      "seconds": 0.6,
       "source_seconds": 11.554,
       "gain_db": 10.87,
-      "ogg_bytes": 22015,
-      "m4a_bytes": 17879
+      "ogg_bytes": 10439,
+      "m4a_bytes": 8976
     },
     {
       "midi": 59,
@@ -387,11 +387,11 @@
       "key": "b3",
       "android": "apps/android/src/main/res/raw/piano_b3.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_b3.m4a",
-      "seconds": 1.36,
+      "seconds": 0.6,
       "source_seconds": 12.933,
       "gain_db": 8.87,
-      "ogg_bytes": 18000,
-      "m4a_bytes": 14901
+      "ogg_bytes": 10323,
+      "m4a_bytes": 8913
     },
     {
       "midi": 60,
@@ -399,11 +399,11 @@
       "key": "c4",
       "android": "apps/android/src/main/res/raw/piano_c4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_c4.m4a",
-      "seconds": 0.89,
+      "seconds": 0.6,
       "source_seconds": 10.013,
       "gain_db": 10.74,
-      "ogg_bytes": 13365,
-      "m4a_bytes": 11190
+      "ogg_bytes": 10437,
+      "m4a_bytes": 8949
     },
     {
       "midi": 61,
@@ -411,11 +411,11 @@
       "key": "cs4",
       "android": "apps/android/src/main/res/raw/piano_cs4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_cs4.m4a",
-      "seconds": 1.131,
+      "seconds": 0.6,
       "source_seconds": 12.016,
       "gain_db": 8.26,
-      "ogg_bytes": 15717,
-      "m4a_bytes": 13886
+      "ogg_bytes": 10325,
+      "m4a_bytes": 9662
     },
     {
       "midi": 62,
@@ -423,11 +423,11 @@
       "key": "d4",
       "android": "apps/android/src/main/res/raw/piano_d4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_d4.m4a",
-      "seconds": 2.5,
+      "seconds": 0.6,
       "source_seconds": 11.05,
       "gain_db": 6.58,
-      "ogg_bytes": 29464,
-      "m4a_bytes": 24326
+      "ogg_bytes": 10481,
+      "m4a_bytes": 8759
     },
     {
       "midi": 63,
@@ -435,11 +435,11 @@
       "key": "ds4",
       "android": "apps/android/src/main/res/raw/piano_ds4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_ds4.m4a",
-      "seconds": 2.342,
+      "seconds": 0.6,
       "source_seconds": 12.899,
       "gain_db": 6.38,
-      "ogg_bytes": 28054,
-      "m4a_bytes": 22670
+      "ogg_bytes": 10414,
+      "m4a_bytes": 8815
     },
     {
       "midi": 64,
@@ -447,11 +447,11 @@
       "key": "e4",
       "android": "apps/android/src/main/res/raw/piano_e4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_e4.m4a",
-      "seconds": 0.971,
+      "seconds": 0.6,
       "source_seconds": 12.568,
       "gain_db": 6.28,
-      "ogg_bytes": 14177,
-      "m4a_bytes": 11680
+      "ogg_bytes": 10378,
+      "m4a_bytes": 8829
     },
     {
       "midi": 65,
@@ -459,11 +459,11 @@
       "key": "f4",
       "android": "apps/android/src/main/res/raw/piano_f4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_f4.m4a",
-      "seconds": 0.92,
+      "seconds": 0.6,
       "source_seconds": 7.414,
       "gain_db": 4.79,
-      "ogg_bytes": 13527,
-      "m4a_bytes": 11190
+      "ogg_bytes": 10309,
+      "m4a_bytes": 8795
     },
     {
       "midi": 66,
@@ -471,11 +471,11 @@
       "key": "fs4",
       "android": "apps/android/src/main/res/raw/piano_fs4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_fs4.m4a",
-      "seconds": 0.53,
+      "seconds": 0.47,
       "source_seconds": 10.468,
       "gain_db": 6.8,
-      "ogg_bytes": 9742,
-      "m4a_bytes": 8373
+      "ogg_bytes": 9129,
+      "m4a_bytes": 7888
     },
     {
       "midi": 67,
@@ -483,11 +483,11 @@
       "key": "g4",
       "android": "apps/android/src/main/res/raw/piano_g4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_g4.m4a",
-      "seconds": 1.04,
+      "seconds": 0.6,
       "source_seconds": 10.201,
       "gain_db": 8.58,
-      "ogg_bytes": 14897,
-      "m4a_bytes": 12097
+      "ogg_bytes": 10400,
+      "m4a_bytes": 8797
     },
     {
       "midi": 68,
@@ -495,11 +495,11 @@
       "key": "gs4",
       "android": "apps/android/src/main/res/raw/piano_gs4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_gs4.m4a",
-      "seconds": 0.851,
+      "seconds": 0.6,
       "source_seconds": 10.156,
       "gain_db": 6.0,
-      "ogg_bytes": 12885,
-      "m4a_bytes": 11505
+      "ogg_bytes": 10435,
+      "m4a_bytes": 9517
     },
     {
       "midi": 69,
@@ -507,11 +507,11 @@
       "key": "a4",
       "android": "apps/android/src/main/res/raw/piano_a4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_a4.m4a",
-      "seconds": 0.741,
+      "seconds": 0.6,
       "source_seconds": 7.647,
       "gain_db": 4.28,
-      "ogg_bytes": 11796,
-      "m4a_bytes": 9676
+      "ogg_bytes": 10449,
+      "m4a_bytes": 8661
     },
     {
       "midi": 70,
@@ -519,11 +519,11 @@
       "key": "as4",
       "android": "apps/android/src/main/res/raw/piano_as4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_as4.m4a",
-      "seconds": 1.561,
+      "seconds": 0.6,
       "source_seconds": 10.797,
       "gain_db": 10.72,
-      "ogg_bytes": 20155,
-      "m4a_bytes": 16256
+      "ogg_bytes": 10381,
+      "m4a_bytes": 8764
     },
     {
       "midi": 71,
@@ -531,11 +531,11 @@
       "key": "b4",
       "android": "apps/android/src/main/res/raw/piano_b4.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_b4.m4a",
-      "seconds": 1.09,
+      "seconds": 0.6,
       "source_seconds": 7.851,
       "gain_db": 8.77,
-      "ogg_bytes": 15499,
-      "m4a_bytes": 12409
+      "ogg_bytes": 10526,
+      "m4a_bytes": 8785
     },
     {
       "midi": 72,
@@ -543,11 +543,11 @@
       "key": "c5",
       "android": "apps/android/src/main/res/raw/piano_c5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_c5.m4a",
-      "seconds": 0.2,
+      "seconds": 0.17,
       "source_seconds": 9.134,
       "gain_db": 4.18,
-      "ogg_bytes": 6360,
-      "m4a_bytes": 5837
+      "ogg_bytes": 6074,
+      "m4a_bytes": 5654
     },
     {
       "midi": 73,
@@ -555,11 +555,11 @@
       "key": "cs5",
       "android": "apps/android/src/main/res/raw/piano_cs5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_cs5.m4a",
-      "seconds": 0.86,
+      "seconds": 0.6,
       "source_seconds": 9.556,
       "gain_db": 6.09,
-      "ogg_bytes": 12733,
-      "m4a_bytes": 10653
+      "ogg_bytes": 10218,
+      "m4a_bytes": 8726
     },
     {
       "midi": 74,
@@ -567,11 +567,11 @@
       "key": "d5",
       "android": "apps/android/src/main/res/raw/piano_d5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_d5.m4a",
-      "seconds": 1.801,
+      "seconds": 0.46,
       "source_seconds": 8.125,
       "gain_db": 6.83,
-      "ogg_bytes": 22162,
-      "m4a_bytes": 18287
+      "ogg_bytes": 9059,
+      "m4a_bytes": 7708
     },
     {
       "midi": 75,
@@ -579,11 +579,11 @@
       "key": "ds5",
       "android": "apps/android/src/main/res/raw/piano_ds5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_ds5.m4a",
-      "seconds": 0.28,
+      "seconds": 0.25,
       "source_seconds": 11.398,
       "gain_db": 3.23,
-      "ogg_bytes": 6987,
-      "m4a_bytes": 7008
+      "ogg_bytes": 6705,
+      "m4a_bytes": 6782
     },
     {
       "midi": 76,
@@ -591,11 +591,11 @@
       "key": "e5",
       "android": "apps/android/src/main/res/raw/piano_e5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_e5.m4a",
-      "seconds": 0.28,
+      "seconds": 0.24,
       "source_seconds": 10.391,
       "gain_db": 9.63,
-      "ogg_bytes": 7146,
-      "m4a_bytes": 6434
+      "ogg_bytes": 6805,
+      "m4a_bytes": 6154
     },
     {
       "midi": 77,
@@ -603,11 +603,11 @@
       "key": "f5",
       "android": "apps/android/src/main/res/raw/piano_f5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_f5.m4a",
-      "seconds": 0.62,
+      "seconds": 0.48,
       "source_seconds": 10.633,
       "gain_db": 9.34,
-      "ogg_bytes": 10444,
-      "m4a_bytes": 8914
+      "ogg_bytes": 9091,
+      "m4a_bytes": 7771
     },
     {
       "midi": 78,
@@ -615,11 +615,11 @@
       "key": "fs5",
       "android": "apps/android/src/main/res/raw/piano_fs5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_fs5.m4a",
-      "seconds": 0.42,
+      "seconds": 0.37,
       "source_seconds": 8.964,
       "gain_db": 7.62,
-      "ogg_bytes": 8598,
-      "m4a_bytes": 7366
+      "ogg_bytes": 8096,
+      "m4a_bytes": 7063
     },
     {
       "midi": 79,
@@ -627,11 +627,11 @@
       "key": "g5",
       "android": "apps/android/src/main/res/raw/piano_g5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_g5.m4a",
-      "seconds": 0.5,
+      "seconds": 0.44,
       "source_seconds": 7.474,
       "gain_db": 14.65,
-      "ogg_bytes": 9510,
-      "m4a_bytes": 8148
+      "ogg_bytes": 8841,
+      "m4a_bytes": 7648
     },
     {
       "midi": 80,
@@ -639,11 +639,11 @@
       "key": "gs5",
       "android": "apps/android/src/main/res/raw/piano_gs5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_gs5.m4a",
-      "seconds": 0.741,
+      "seconds": 0.27,
       "source_seconds": 8.946,
       "gain_db": 10.89,
-      "ogg_bytes": 11654,
-      "m4a_bytes": 9915
+      "ogg_bytes": 7077,
+      "m4a_bytes": 6429
     },
     {
       "midi": 81,
@@ -651,11 +651,11 @@
       "key": "a5",
       "android": "apps/android/src/main/res/raw/piano_a5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_a5.m4a",
-      "seconds": 0.33,
+      "seconds": 0.24,
       "source_seconds": 9.413,
       "gain_db": 9.56,
-      "ogg_bytes": 7630,
-      "m4a_bytes": 6922
+      "ogg_bytes": 6820,
+      "m4a_bytes": 6198
     },
     {
       "midi": 82,
@@ -663,11 +663,11 @@
       "key": "as5",
       "android": "apps/android/src/main/res/raw/piano_as5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_as5.m4a",
-      "seconds": 0.35,
+      "seconds": 0.3,
       "source_seconds": 5.984,
       "gain_db": 5.22,
-      "ogg_bytes": 7516,
-      "m4a_bytes": 6751
+      "ogg_bytes": 7050,
+      "m4a_bytes": 6476
     },
     {
       "midi": 83,
@@ -675,11 +675,11 @@
       "key": "b5",
       "android": "apps/android/src/main/res/raw/piano_b5.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_b5.m4a",
-      "seconds": 0.53,
+      "seconds": 0.48,
       "source_seconds": 6.205,
       "gain_db": 9.82,
-      "ogg_bytes": 9605,
-      "m4a_bytes": 8371
+      "ogg_bytes": 9061,
+      "m4a_bytes": 7921
     },
     {
       "midi": 84,
@@ -687,11 +687,11 @@
       "key": "c6",
       "android": "apps/android/src/main/res/raw/piano_c6.ogg",
       "ios": "apps/ios/PinkVoice/Resources/Piano/piano_c6.m4a",
-      "seconds": 0.941,
+      "seconds": 0.6,
       "source_seconds": 6.82,
       "gain_db": 14.6,
-      "ogg_bytes": 13749,
-      "m4a_bytes": 10994
+      "ogg_bytes": 10352,
+      "m4a_bytes": 8353
     }
   ]
 }

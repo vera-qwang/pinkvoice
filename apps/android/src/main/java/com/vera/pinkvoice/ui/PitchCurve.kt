@@ -7,12 +7,16 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseIn
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -38,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import com.vera.pinkvoice.audio.PitchHistory
 import com.vera.pinkvoice.audio.PitchMath
 import com.vera.pinkvoice.audio.VoiceBand
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.vera.pinkvoice.audio.VoiceBands
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -152,6 +158,15 @@ fun PitchCurve(
     // 所以按下去只重画那一层，不带动动态层重画曲线。
     var pressedNote by remember { mutableIntStateOf(-1) }
 
+    // 正在响的那个音（MIDI 号；-1 = 没有）。
+    //
+    // 参考音一响，就把**它那一整条格子**点亮再淡出 ——
+    // 像钢琴键被按下去又弹起来。手指离开后高亮还在，
+    // 所以用户知道自己刚刚听到的是哪个音。
+    var litNote by remember { mutableIntStateOf(-1) }
+    val litAlpha = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+
     Box(
         modifier
             .transformable(transformState)
@@ -179,7 +194,28 @@ fun PitchCurve(
                         if (event.changes.count { it.pressed } > 1) multiTouch = true
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            if (!moved && !multiTouch && tapped != null) onNoteTap(tapped)
+                           if (!moved && !multiTouch && tapped != null) {
+                                // 点亮这一格：**先按住**（琴声还在响），
+                                // 再缓缓放开 —— 像钢琴键被按下再弹起。
+                                // 之前是一上来就淡出，0.7 s 就没了，
+                                // 用户反馈「一闪就没了」。
+                               litNote = tapped
+                               scope.launch {
+                                    litAlpha.snapTo(1f)
+                                    delay(LIT_HOLD_MS.toLong())
+                                    litAlpha.animateTo(
+                                        0f,
+                                        tween(
+                                            durationMillis = LIT_FADE_MS,
+                                            // 慢起快收：亮着的时候多亮一会儿，
+                                            // 别一开始就暗下去。
+                                            easing = EaseIn,
+                                        ),
+                                    )
+                                    litNote = -1
+                                }
+                                onNoteTap(tapped)
+                            }
                             break
                         }
                         if ((change.position - down.position).getDistance() >
@@ -211,6 +247,40 @@ fun PitchCurve(
             // 绘图区高度扣掉底部的音名标签位置
             val plotH = (size.height - BOTTOM_LABEL_DP.toPx()).coerceAtLeast(1f)
             drawBands(textMeasurer, plotLeft, plotWidth, plotH, fMin, fMax, palette)
+
+            // ---- 正在响的音：整条格子点亮（钢琴键被按下的样子） ----
+            //
+            // 画在色带之上、半音网格之下 —— 网格线还看得见，
+            // 高亮像从底下透出来，而不是盖住一切。
+            val lit = litNote
+            val litA = litAlpha.value
+            if (lit >= 0 && litA > 0.01f) {
+                val hz = PitchMath.midiToHz(lit).toFloat()
+                val y = yFor(hz, plotH, fMin, fMax)
+                val color = bandColorOf(hz, palette)
+                val half = 11.dp.toPx()
+                // 上下渐隐：中间亮、两边淡，像被点亮的一条横带。
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            color.copy(alpha = 0.42f * litA),
+                            Color.Transparent,
+                        ),
+                        startY = y - half,
+                        endY = y + half,
+                    ),
+                    topLeft = Offset(plotLeft, y - half),
+                    size = Size(plotWidth, half * 2f),
+                )
+                // 音所在的那条线最亮 —— 一眼看到是哪个半音。
+                drawLine(
+                    color = color.copy(alpha = 0.95f * litA),
+                    start = Offset(plotLeft, y),
+                    end = Offset(plotRight, y),
+                    strokeWidth = 2.5f,
+                )
+            }
 
             // 半音网格：每半音一条淡线，看得出当前唱在哪个音级。
             //
@@ -260,6 +330,16 @@ fun PitchCurve(
                 if (pressedNote == midi) {
                     drawRoundRect(
                         color = palette.trace.copy(alpha = 0.22f),
+                        topLeft = Offset(0f, y - 8f),
+                        size = Size(LEFT_AXIS_DP.toPx(), 15f),
+                        cornerRadius = CornerRadius(4f),
+                    )
+                }
+
+                // 正在响的那个音名也垫一块底色（随高亮淡出）。
+                if (lit == midi && litA > 0.01f) {
+                    drawRoundRect(
+                        color = palette.trace.copy(alpha = 0.22f * litA),
                         topLeft = Offset(0f, y - 8f),
                         size = Size(LEFT_AXIS_DP.toPx(), 15f),
                         cornerRadius = CornerRadius(4f),
@@ -589,6 +669,18 @@ private val LEFT_AXIS_DP = 22.dp
  */
 private val BOTTOM_LABEL_DP = 8.dp
 private val RIGHT_AXIS_DP = 26.dp
+
+/**
+ * 参考音高亮的两个时长（毫秒）。
+ *
+ * 按住 [LIT_HOLD_MS]：琴声还在响（采样 0.6 s），键就按着，亮着别动。
+ * 淡出 [LIT_FADE_MS]：缓缓松开。
+ *
+ * 之前只有一段 0.7 s 的淡出，一上来就在变暗，用户反馈「一闪就没了」。
+ * 现在的节奏和 iOS 版一致（那边用定时器推进，见 `PitchCurveView`）。
+ */
+private const val LIT_HOLD_MS = 800
+private const val LIT_FADE_MS = 1200
 
 /** 自然音的半音偏移（C D E F G A B）；升号在空间够时也显示。 */
 private val NATURAL_PITCH_CLASSES = intArrayOf(0, 2, 4, 5, 7, 9, 11)

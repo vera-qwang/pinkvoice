@@ -158,8 +158,18 @@ struct PitchCurveView: View {
     /// 点它那一格照样有声音。
     var onNoteTap: ((Int32) -> Void)? = nil
 
-    /// 刚刚点过的音（MIDI 号）—— 给它的标签垫一块底色。
+    /// 刚刚点过的音（MIDI 号）—— 高亮它。
     @State private var highlightedMidi: Int32?
+
+    /// 高亮的不透明度（1 = 刚点亮，0 = 已淡出）。
+    ///
+    /// 参考音一响，就把**它那一整条格子**点亮再淡出 ——
+    /// 像钢琴键被按下去又弹起来。手指离开后高亮还在，
+    /// 所以用户知道自己刚刚听到的是哪个音。
+    @State private var highlightOpacity: Double = 0
+
+    /// 推进淡出的定时任务（点新的音就取消重开）。
+    @State private var fadeTask: Task<Void, Never>?
 
     /// 绘图区（整个曲线视图）的高度 —— 点左轴时按 y 换算音名要用。
     @State private var axisHeight: CGFloat = 0
@@ -233,7 +243,8 @@ struct PitchCurveView: View {
                 transitionGradientStartHz: transitionGradientStartHz,
                 transitionGradientEndHz: transitionGradientEndHz,
                 palette: palette,
-                highlightedMidi: highlightedMidi
+                highlightedMidi: highlightedMidi,
+                highlightOpacity: highlightOpacity
             )
             .equatable()
 
@@ -268,13 +279,8 @@ struct PitchCurveView: View {
                         viewHeight: axisHeight,
                         range: range
                     ) else { return }
-                    highlightedMidi = midi
+                    flashHighlight(midi)
                     onNoteTap(midi)
-                    // 亮一小会儿，让用户看清刚才是哪个音。
-                    Task {
-                        try? await Task.sleep(nanoseconds: 700_000_000)
-                        if highlightedMidi == midi { highlightedMidi = nil }
-                    }
                 }
         )
         // 量一下绘图区高度：点左轴时要按 y 换算成音名。
@@ -287,7 +293,55 @@ struct PitchCurveView: View {
                     .onChange(of: geo.size.height) { _, h in axisHeight = h }
             }
         )
+        // 页面走了就把淡出定时器停掉，别让它继续改状态。
+        .onDisappear { fadeTask?.cancel() }
     }
+
+    /// 让某个音亮一下（像钢琴键被按下再弹起）。
+    ///
+    /// ## 节奏：先按住，再松开
+    ///
+    /// 按住 0.8 s（比琴声 0.6 s 还长一点）亮着不动，然后 1.2 s 缓缓淡出，
+    /// 总共约 2 s。之前是一上来就淡出、总共 0.7 s —— 用户反馈「一闪就没了」。
+    ///
+    /// ## 为什么不用 SwiftUI 的动画
+    ///
+    /// 曲线的 `TimelineView` 每 33 ms 重建一次整层内容
+    /// （静态层 + 曲线层都在它的闭包里）。重建时读到的是动画的**目标值**，
+    /// 不是动画的中间值 —— 动画会被冲到终点，高亮瞬间消失。
+    /// 所以这里用一个定时器按时间推进一个**普通的状态值**：
+    /// 每次重建读到的都是真实的当前值。
+    private func flashHighlight(_ midi: Int32) {
+        highlightedMidi = midi
+        highlightOpacity = 1
+        fadeTask?.cancel()
+        fadeTask = Task { @MainActor in
+            let step = 1.0 / 30.0
+            var elapsed = 0.0
+            while elapsed < Self.litHold + Self.litFade {
+                do {
+                    try await Task.sleep(nanoseconds: 33_000_000)
+                } catch {
+                    // 被取消了（点了新的音）—— 直接退出，别再往下写状态。
+                    return
+                }
+                elapsed += step
+                // 慢起快收（easeIn）：亮着的时候多亮一会儿，
+                // 别一上来就暗下去。
+                let t = max(0, (elapsed - Self.litHold) / Self.litFade)
+                highlightOpacity = max(0, 1 - t * t)
+            }
+            highlightOpacity = 0
+            if highlightedMidi == midi { highlightedMidi = nil }
+        }
+    }
+
+    /// 按住的时长（秒）：琴声还在响，键就按着。
+    private static let litHold: Double = 0.8
+
+    /// 淡出的时长（秒）：缓缓松开。
+    private static let litFade: Double = 1.2
+
 
     // MARK: - 曲线本体
 
@@ -546,16 +600,65 @@ struct PitchAxisLayer: View, Equatable {
     /// nil = 没有高亮。
     var highlightedMidi: Int32?
 
+    /// 高亮的不透明度（1 = 刚点亮，0 = 已淡出）。
+    let highlightOpacity: Double
+
     var body: some View {
         Canvas { context, size in
             let plot = plotRect(in: size)
             drawBands(context: context, plot: plot)
+            drawHighlight(context: context, plot: plot)
             drawSemitoneGrid(context: context, plot: plot)
             drawAxisLabels(context: context, size: size, plot: plot)
         }
     }
 
     // MARK: - 各层
+
+    /// 正在响的那个音：整条格子点亮（钢琴键被按下的样子）。
+    ///
+    /// 画在色带之上、半音网格之下 —— 网格线还看得见，
+    /// 高亮像从底下透出来，而不是盖住一切。
+    private func drawHighlight(context: GraphicsContext, plot: Plot) {
+        guard let midi = highlightedMidi, highlightOpacity > 0.01 else { return }
+        let hz = PitchMath.shared.midiToHz(midi: midi)
+        guard hz >= range.lowerBound, hz <= range.upperBound else { return }
+        let lineY = y(for: hz, height: plot.height, range: range)
+        let color = bandColor(for: hz)
+        let half: CGFloat = 11
+
+        var context = context
+        context.clip(to: Path(CGRect(
+            x: plot.left, y: plot.top, width: plot.width, height: plot.height
+        )))
+
+        // 上下渐隐：中间亮、两边淡，像被点亮的一条横带。
+        let rect = CGRect(
+            x: plot.left, y: lineY - half, width: plot.width, height: half * 2
+        )
+        context.fill(
+            Path(rect),
+            with: .linearGradient(
+                Gradient(colors: [
+                    Color.clear,
+                    color.opacity(0.42 * highlightOpacity),
+                    Color.clear,
+                ]),
+                startPoint: CGPoint(x: 0, y: rect.minY),
+                endPoint: CGPoint(x: 0, y: rect.maxY)
+            )
+        )
+
+        // 音所在的那条线最亮 —— 一眼看到是哪个半音。
+        var line = Path()
+        line.move(to: CGPoint(x: plot.left, y: lineY))
+        line.addLine(to: CGPoint(x: plot.right, y: lineY))
+        context.stroke(
+            line,
+            with: .color(color.opacity(0.95 * highlightOpacity)),
+            lineWidth: 2.5
+        )
+    }
 
     /// 男声 / 中性 / 女声参考区 + 音域标签。
     private func drawBands(context: GraphicsContext, plot: Plot) {
@@ -686,11 +789,12 @@ struct PitchAxisLayer: View, Equatable {
 
             // 刚刚点过的那个音名垫一块底色 ——
             // 让「点了有反应」看得见（Android 版是同一套做法）。
-            if highlightedMidi == Int32(midi) {
+            // 不透明度跟着高亮一起淡出，所以是「亮一下再退下去」。
+            if highlightedMidi == Int32(midi), highlightOpacity > 0.01 {
                 context.fill(
                     Path(roundedRect: CGRect(x: 0, y: lineY - 8, width: axisLeftWidth, height: 15),
                          cornerRadius: 4),
-                    with: .color(palette.trace.opacity(0.22))
+                    with: .color(palette.trace.opacity(0.22 * highlightOpacity))
                 )
             }
 
