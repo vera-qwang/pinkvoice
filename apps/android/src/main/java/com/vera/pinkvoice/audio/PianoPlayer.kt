@@ -34,6 +34,20 @@ import android.util.Log
  *
  * Meta Piano 采样包（CC0 1.0 公共领域），由
  * `tools/build_piano_assets.py` 转码生成。
+ *
+ * ## 为什么播放时要压电平（[PLAY_GAIN]）
+ *
+ * 采样是**线性归一化到 −1 dBFS** 的 —— 一点余量都没有。
+ * 而参考音走 `USAGE_MEDIA`（STREAM_MUSIC），这条流到耳机之前
+ * 还要经过系统的一串处理：按设备分档的音量曲线，
+ * 以及厂商自带的媒体音效（均衡器、响度增强 …）。
+ *
+ * 耳机这条路厂商音效常年开着（不少机型专门做成「插上耳机自动开 EQ」），
+ * 曲线在耳机上又几乎不做衰减，
+ * 一个 −1 dBFS 的采样就会被顶过 0 dBFS ——
+ * **混音器一削波，听着就是「爆破音」**。
+ *
+ * 所以这里主动留余量（见 [PLAY_GAIN] 的注释）。
  */
 class PianoPlayer private constructor(context: Context) {
 
@@ -184,7 +198,7 @@ class PianoPlayer private constructor(context: Context) {
             generation = playGeneration
             previous = activeStreamId
             if (previous == 0) {
-                activeStreamId = pool.play(sampleId, 1f, 1f, 1, 0, 1f)
+                activeStreamId = startStream(sampleId, generation)
                 return
             }
         }
@@ -209,10 +223,46 @@ class PianoPlayer private constructor(context: Context) {
             synchronized(lock) {
                 if (playGeneration == generation) {
                     pool.stop(previous)
-                    activeStreamId = pool.play(sampleId, 1f, 1f, 1, 0, 1f)
+                    activeStreamId = startStream(sampleId, generation)
                 }
             }
         }, steps * stepMs + 2)
+    }
+
+    /**
+     * 起播一路，并在 [FADE_IN_MS] 内把音量从 0 爬到 [PLAY_GAIN]。
+     *
+     * ## 为什么从 0 起
+     *
+     * 采样文件里虽然有 5 ms 的淡入，但那是**离线**做的 ——
+     * 解码器（Vorbis 有预跳过）吐出来的第一个样点未必正好是 0，
+     * 满电平起播就是一声「咔」。
+     *
+     * 播放侧再淡一次，等于不管解码器怎么歪，起音都是斜坡上去的。
+     *
+     * ## 淡入和淡出治的是两个不同的咔
+     *
+     * 淡出治「切音时上一个音被腰斩」，
+     * 淡入治「新音起播的那一下」—— 两个都要治。
+     *
+     * @param generation 本次播放的代号；中途来了新的点击就作废。
+     * @return 新一路的 streamId（0 = 没起来）。
+     */
+    private fun startStream(sampleId: Int, generation: Int): Int {
+        // 起播就是 0 音量 —— 下面再爬上去。
+        val streamId = pool.play(sampleId, 0f, 0f, 1, 0, 1f)
+        if (streamId == 0) return 0
+        for (step in 1..FADE_IN_STEPS) {
+            handler.postDelayed({
+                synchronized(lock) {
+                    if (playGeneration == generation && activeStreamId == streamId) {
+                        val v = PLAY_GAIN * step / FADE_IN_STEPS.toFloat()
+                        pool.setVolume(streamId, v, v)
+                    }
+                }
+            }, step * FADE_IN_STEP_MS)
+        }
+        return streamId
     }
 
     /** 释放（进程结束时；正常情况下不用调）。 */
@@ -226,10 +276,53 @@ class PianoPlayer private constructor(context: Context) {
         /**
          * 同时能播几个音。
          *
-         * 参考音是单音的：后一个把前一个停掉，所以 1 路就够。
+         * 参考音是单音的：后一个把前一个停掉，正常用 1 路就够。
          * （之前是 4 路，连点会叠在一起削波成爆破音。）
+         *
+         * 这里留 **2 路**当保险：`SoundPool.play()` 在池子满了的时候
+         * 会**直接抢掉最老的一路**（硬切，没有淡出）。
+         * 淡出上一个音的那 30 ms 里如果又来了一次点击，
+         * 1 路就可能被抢 —— 腰斩的淡出又是一声「咔」。
+         * 多一路放着，就永远抢不到正在淡出的那一路。
          */
-        private const val MAX_STREAMS = 1
+        internal const val MAX_STREAMS = 2
+
+        /**
+         * 参考音的播放电平。
+         *
+         * ## 为什么不直接用 1.0
+         *
+         * 采样峰值是 −1 dBFS（`tools/build_piano_assets.py` 归一化的），
+         * 也就是**一点余量都没有**。而这条流（STREAM_MUSIC）到耳机
+         * 还要过系统音量曲线 + 厂商媒体音效（均衡器 / 响度增强）。
+         * 耳机上厂商音效常年开着，曲线在耳机上也几乎不衰减，
+         * 满电平的采样一进这条链就被顶过 0 dBFS —— 削波，听着就是爆破音。
+         *
+         * 这里压 **6 dB**：采样峰值变成 −7 dBFS，
+         * 系统再给 +6 dB（均衡器常见的提升量）也还在线性范围内。
+         *
+         * ## 代价
+         *
+         * 参考音比用户的嗓音小一点。它是「参照」不是「伴奏」——
+         * 唱的时候主角是自己的声音，参照音小一点反而合适。
+         *
+         * ## 想调
+         *
+         * 觉得太小声就往 1.0 调（每 +1 dB 少一点余量），
+         * 还是爆就往下调。真要根治得换一套留了余量的采样
+         * （`tools/build_piano_assets.py` 里的 `PEAK_DBFS`），
+         * 但那会同时把 iOS 的参考音也变小。
+         */
+        internal const val PLAY_GAIN = 0.5f
+
+        /** 起音淡入：几级台阶。 */
+        internal const val FADE_IN_STEPS = 4
+
+        /** 起音淡入：每级多少毫秒（总时长 = 台阶数 × 这个）。 */
+        private const val FADE_IN_STEP_MS = 5L
+
+        /** 起音淡入的总时长（毫秒）。 */
+        internal const val FADE_IN_MS = FADE_IN_STEPS * FADE_IN_STEP_MS
 
         @Volatile
         private var instance: PianoPlayer? = null

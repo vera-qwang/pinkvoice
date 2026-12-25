@@ -549,14 +549,23 @@ adb logcat -s VoiceEngine
   并硬上限 0.6 s（−45 / −30 / −25 / 1 s 时用户都仍嫌长）。平均 0.55 s；
   F3 0.6 s、F#3 0.6 s、C4 0.6 s（上一版 1.24 / 1.54 / 0.89 s）。
   UI 用返回的 `durationMs` 到时恢复分析，所以素材变短 = 更早恢复。
-- **单音 + 淡出**：连点格子时不能叠放（两个 −1 dBFS 采样同时响会削波），
+- **单音 + 淡出 + 淡入**：连点格子时不能叠放（两个 −1 dBFS 采样同时响会削波），
   也不能直接 `stop()` 正响的音（波形突然截成 0 会产生 pop，用户叫
   「爆破音」）。所以 iOS 记一个 `activePlayer`：新音先
   `setVolume(0, fadeDuration: 0.02)`，等 26 ms 后再停掉旧音、开新音；
   并且用递增 token 让连点时只有最后一次点击的定时器生效
   （`DispatchWorkItem.cancel()` 不会阻止已提交的 block 跑）。
   Android 用 6 步 × 5 ms 的 `SoundPool.setVolume` 淡出，32 ms 后
-  `stop(activeStreamId)` 再 `play` 新 stream（`MAX_STREAMS = 1`）。
+  `stop(activeStreamId)` 再 `play` 新 stream。
+  - **`MAX_STREAMS = 2`（不是 1）**：`SoundPool.play()` 在池子满了的时候
+    会**硬切最老的一路**（没有淡出）。淡出上一个音的那 30 ms 里如果又来了
+    一次点击，1 路就会被抢 —— 腰斩的淡出又是一声「咔」。
+    多留一路，就永远抢不到正在淡出的那一路。
+  - **起音淡入 4 级 × 5 ms**：新 stream 从 **0 音量**起，20 ms 内爬到
+    目标电平。采样文件里那 5 ms 淡入是**离线**做的 —— 解码器
+    （Vorbis 有预跳过）吐出来的第一个样点未必正好是 0，
+    满电平起播就是一声「咔」。播放侧再淡一次，
+    等于不管解码器怎么歪，起音都是斜坡上去的。
 - **音量**：只在峰值归一化时从 −3 线性提到 −1 dBFS（+2 dB），**不压波形**。
   上一版对整段样本做 `tanh(2×)` 软限幅，虽然 RMS 大了 4–5 dB，但每个采样
   都过了非线性传递函数，泛音变脏（用户反馈「音质变差」）—— 已撤销。
@@ -566,6 +575,18 @@ adb logcat -s VoiceEngine
   播完 `restartCapture(reconfigureSession: true, preserveHistory: true)` 切回来；
   蓝牙保留 `.playAndRecord`（两套音量曲线不能乱切）。
   `PianoPlayer.play(sessionHeldByCaller: true)` 时它不再自己改会话/停会话。
+- **Android 的播放电平要压 6 dB（`PianoPlayer.PLAY_GAIN = 0.5`）**：
+  采样峰值是 −1 dBFS，**一点余量都没有**；而参考音走 `USAGE_MEDIA`
+  （STREAM_MUSIC），这条流到耳机之前还要过系统音量曲线
+  和厂商媒体音效（均衡器 / 响度增强 —— 不少机型做成「插上耳机自动开 EQ」）。
+  曲线在耳机上几乎不衰减，音效常年开着，
+  满电平的采样一进这条链就可能被顶过 0 dBFS ——
+  **混音器一削波，听着就是「爆破音」**（用户实测：安卓连耳机听琴声有爆破音）。
+  压 6 dB 之后峰值是 −7 dBFS，系统再给 +6 dB 也还在线性范围内。
+  iOS 那边不用压：`AVAudioPlayer` 不走这套系统音效链，
+  而且 iOS 的会话在监听时已经切到 `.playback`（通话音量曲线比媒体低 6–10 dB）。
+  代价是参考音比用户的嗓音小一点 —— 它是「参照」不是「伴奏」，
+  唱的时候主角是自己的声音，参照音小一点反而合适。
 
 ### 钢琴当信号源（测音高检测用）
 
