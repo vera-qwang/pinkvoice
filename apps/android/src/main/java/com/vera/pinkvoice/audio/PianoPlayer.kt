@@ -249,11 +249,16 @@ class PianoPlayer private constructor(context: Context) {
         // 上一路可能已经被压到一半了，按 1.0 算的第一级就是 0.83：
         // 音量「跳」一下 = 一声咔。
         val from = synchronized(lock) { activeGain }
+        Log.i(
+            TAG,
+            "cut gen=$generation prev=$previous from=%.3f dur=${FADE_OUT_MS}ms".format(from),
+        )
         rampVolume(previous, generation, from, 0f, FADE_OUT_MS, FADE_OUT_STEPS)
         handler.postDelayed({
             synchronized(lock) {
                 if (playGeneration == generation) {
                     pool.stop(previous)
+                    Log.i(TAG, "stop prev=$previous gen=$generation")
                     activeStreamId = startStream(sampleId, generation, durationMs)
                 }
             }
@@ -300,8 +305,16 @@ class PianoPlayer private constructor(context: Context) {
     private fun startStream(sampleId: Int, generation: Int, durationMs: Int): Int {
         // **满电平起播** —— 起音的平滑由采样自带的 5 ms 淡入负责。
         val streamId = pool.play(sampleId, PLAY_GAIN, PLAY_GAIN, 1, 0, 1f)
-        if (streamId == 0) return 0
+        if (streamId == 0) {
+            Log.w(TAG, "play 失败：sampleId=$sampleId gen=$generation")
+            return 0
+        }
         activeGain = PLAY_GAIN
+        Log.i(
+            TAG,
+            "play gen=$generation stream=$streamId gain=$PLAY_GAIN " +
+                "dur=${durationMs}ms",
+        )
 
         // 结尾淡出：在采样结束前把音量平滑地压到 0。
         //
@@ -370,6 +383,13 @@ class PianoPlayer private constructor(context: Context) {
                     val v = from + (to - from) * t
                     activeGain = v
                     pool.setVolume(streamId, v, v)
+                    if (step == steps) {
+                        Log.i(
+                            TAG,
+                            "ramp end stream=$streamId gen=$generation " +
+                                "gain=%.3f elapsed=${SystemClock.uptimeMillis() - startAt}ms".format(v),
+                        )
+                    }
                 }
             }, targetAt)
         }

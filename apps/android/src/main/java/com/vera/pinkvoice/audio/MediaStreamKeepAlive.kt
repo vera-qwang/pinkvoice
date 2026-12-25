@@ -70,6 +70,7 @@ class MediaStreamKeepAlive {
                 return
             }
             if (t.state != AudioTrack.STATE_INITIALIZED) {
+                Log.w(TAG, "保活通道没初始化成功（state=${t.state}）")
                 runCatching { t.release() }
                 return
             }
@@ -79,6 +80,7 @@ class MediaStreamKeepAlive {
             thread = Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                 val silence = ByteArray(BLOCK_BYTES)
+                var blocks = 0L
                 while (!Thread.currentThread().isInterrupted) {
                     val w = try {
                         t.write(silence, 0, silence.size, AudioTrack.WRITE_BLOCKING)
@@ -87,8 +89,21 @@ class MediaStreamKeepAlive {
                         break
                     }
                     if (w <= 0) break
+                    blocks++
+                    // 每 50 块（约 1 秒）报一次状态 —— 诊断用：
+                    // state 不是 PLAYING 说明通道没在播（媒体流会断）；
+                    // underrunCount > 0 说明喂得不够快。
+                    if (blocks % 50 == 0L) {
+                        Log.i(
+                            TAG,
+                            "alive state=${t.state} underruns=${t.underrunCount} " +
+                                "blocks=$blocks",
+                        )
+                    }
                 }
+                Log.i(TAG, "alive 线程退出，blocks=$blocks")
             }, "media-keep-alive").also { it.start() }
+            Log.i(TAG, "保活通道已开：state=${t.state}")
         }
     }
 
@@ -119,6 +134,7 @@ class MediaStreamKeepAlive {
             Log.w(TAG, "保活线程还没退出，通道先留着（宁可泄漏也别崩）")
             return
         }
+        Log.i(TAG, "收掉保活通道")
         runCatching { t?.stop() }
         runCatching { t?.release() }
     }

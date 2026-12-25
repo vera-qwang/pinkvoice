@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vera.pinkvoice.BuildConfig
 import com.vera.pinkvoice.audio.AnalysisTiming
 import com.vera.pinkvoice.audio.VoiceEngine
 import kotlin.math.roundToInt
@@ -379,6 +380,20 @@ internal fun SettingsSheet(
                             }
                         }
                     }
+
+                    // ---------------- 版本 ----------------
+                    //
+                    // 显示**构建号**（versionCode），不只显示版本名。
+                    //
+                    // 同一条版本号下可能重发过好几次 ——
+                    // 光看「1.1.0」分不清装的是哪一版（构建号每次构建都不一样）。
+                    // 报 bug 时这一行就是「你装的是哪一版」的唯一凭据。
+                    GroupLabel("版本")
+                    Text(
+                        text = "PinkVoice ${BuildConfig.VERSION_NAME} · ${BuildConfig.VERSION_CODE}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
 
                     // ---------------- AI 对话（AI 版才有） ----------------
                     //
