@@ -487,6 +487,10 @@ fun MonitorContent(
                             if (durationMs > 0) {
                                 referenceNoteUntil =
                                     SystemClock.elapsedRealtime() + durationMs
+                                // 没在监听的时候，参考音是媒体流里唯一在播的东西 ——
+                                // 它一停，蓝牙耳机就把 codec 断电，「啪」一声。
+                                // 让流一直保持活跃（监听时返听本来就在保活）。
+                                if (!running) engine.ensureMediaStreamAlive()
                             }
                         },
                     )

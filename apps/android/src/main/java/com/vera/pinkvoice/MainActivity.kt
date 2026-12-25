@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         engine.stop()
+        // 媒体流保活也收掉 —— 后台还占着蓝牙连接就没意义了。
+        engine.releaseMediaStreamAlive()
     }
 
     override fun onDestroy() {

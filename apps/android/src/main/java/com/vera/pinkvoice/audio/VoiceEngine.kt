@@ -667,6 +667,13 @@ class VoiceEngine(
     private var player: AudioTrack? = null
 
     /**
+     * 媒体流保活（蓝牙耳机的「啪」靠它）。
+     *
+     * 见 [ensureMediaStreamAlive]。
+     */
+    private val mediaKeepAlive = MediaStreamKeepAlive()
+
+    /**
      * 播放通道当前是不是在做**实时返听**。
      *
      * false = 这个 AudioTrack 只是为"回放"临时建的（扬声器模式：
@@ -1428,6 +1435,24 @@ class VoiceEngine(
         runCatching { track.stop() }
         runCatching { track.release() }
         player = null
+    }
+
+    /**
+     * 让媒体流保持活跃（蓝牙耳机的「啪」要靠它）。
+     *
+     * 用户实测：**没在监听**时弹参考音，琴声一停就「啪」——
+     * 因为参考音是当时唯一在播的东西，它一停媒体流就断了，
+     * 耳机的 codec 随之断电。监听时返听一直在播，流不断，所以不爆。
+     *
+     * 详见 [MediaStreamKeepAlive]。
+     */
+    fun ensureMediaStreamAlive() {
+        mediaKeepAlive.start()
+    }
+
+    /** 收掉媒体流保活（App 离开前台时调）。 */
+    fun releaseMediaStreamAlive() {
+        mediaKeepAlive.stop()
     }
 
     /**
