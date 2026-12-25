@@ -330,12 +330,23 @@ fun PitchCurve(
                 val color = bandColorOf(hz.toFloat(), palette)
                 val isOctave = midi % 12 == 0
 
+                // 底色块的高度/位置用 **dp**，不能用原始像素。
+                //
+                // 原来写死 `y - 8f` 和 15 px —— 而 10 sp 的字在 2.8 倍密度下
+                // 有 28 px 高，15 px 的底色只剩字顶上的一条边，
+                // 看着像「画坏了」（用户反馈「音阶这里展示有问题」）。
+                //
+                // iOS 那边是 `lineY - 8` / `height: 15` **点**，点跟字号同量纲，
+                // 底色正好盖住整个音名 —— 这才是本来的意图。
+                val nameBoxTop = y - 8.dp.toPx()
+                val nameBoxHeight = 15.dp.toPx()
+
                 // 按下的那个音名垫一块底色 —— 让「这里能点」看得见。
                 if (pressedNote == midi) {
                     drawRoundRect(
                         color = palette.trace.copy(alpha = 0.22f),
-                        topLeft = Offset(0f, y - 8f),
-                        size = Size(LEFT_AXIS_DP.toPx(), 15f),
+                        topLeft = Offset(0f, nameBoxTop),
+                        size = Size(LEFT_AXIS_DP.toPx(), nameBoxHeight),
                         cornerRadius = CornerRadius(4f),
                     )
                 }
@@ -344,35 +355,49 @@ fun PitchCurve(
                 if (lit == midi && litA > 0.01f) {
                     drawRoundRect(
                         color = palette.trace.copy(alpha = 0.22f * litA),
-                        topLeft = Offset(0f, y - 8f),
-                        size = Size(LEFT_AXIS_DP.toPx(), 15f),
+                        topLeft = Offset(0f, nameBoxTop),
+                        size = Size(LEFT_AXIS_DP.toPx(), nameBoxHeight),
                         cornerRadius = CornerRadius(4f),
                     )
                 }
 
+                // 音名要**垂直居中**在它那条线上。
+                //
+                // `drawText(topLeft = …)` 把文字的**顶边**放在那个坐标上 ——
+                // 原来写死 `y - 7f`，于是每个音名都吊在自己那条线的下面，
+                // 线从字的顶上穿过去，看着像「音名和线对不齐」。
+                //
+                // iOS 那边是 `anchor: .leading`（本来就居中），所以这是
+                // 两端对齐的问题，不是设计意图。
+                val nameStyle = TextStyle(
+                    fontSize = 10.sp,
+                    color = color,
+                    fontWeight = if (isOctave) FontWeight.Bold else FontWeight.Normal,
+                )
+                val nameSize = textMeasurer.measure(
+                    PitchMath.midiToName(midi),
+                    nameStyle,
+                ).size
                 drawLabel(
-                     textMeasurer = textMeasurer,
-                     text = PitchMath.midiToName(midi),
-                     x = 0f,
-                     y = y - 7f,
-                     style = TextStyle(
-                         fontSize = 10.sp,
-                         color = color,
-                         fontWeight = if (isOctave) FontWeight.Bold else FontWeight.Normal,
-                    ),
+                    textMeasurer = textMeasurer,
+                    text = PitchMath.midiToName(midi),
+                    x = 0f,
+                    y = y - nameSize.height / 2f,
+                    style = nameStyle,
                 )
                 // 频率右对齐到画布右边缘
                 val hzText = hz.roundToInt().toString()
+                val hzStyle = TextStyle(fontSize = 9.sp, color = palette.axisLabel)
                 val hzSize = textMeasurer.measure(
                     hzText,
-                    TextStyle(fontSize = 9.sp, color = palette.axisLabel),
+                    hzStyle,
                 ).size
                 drawLabel(
                     textMeasurer = textMeasurer,
                     text = hzText,
                     x = size.width - hzSize.width,
-                    y = y - 6.5f,
-                    style = TextStyle(fontSize = 9.sp, color = palette.axisLabel),
+                    y = y - hzSize.height / 2f,
+                    style = hzStyle,
                 )
             }
         }
@@ -469,7 +494,9 @@ fun PitchCurve(
                     end = Offset(plotRight, y),
                     strokeWidth = 1.2.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(
-                        floatArrayOf(10f, 6f),
+                        // 虚线段也跟着 dp 走 —— 线宽是 dp，虚线却是像素，
+                        // 高密度屏上虚线会短得看不出是虚线。
+                        floatArrayOf(10f.dp.toPx(), 6f.dp.toPx()),
                         phase = 0f,
                     ),
                 )
