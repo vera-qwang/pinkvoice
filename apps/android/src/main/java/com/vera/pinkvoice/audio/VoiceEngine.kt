@@ -2359,11 +2359,23 @@ class VoiceEngine(
                 ring.read(buf, 0, buf.size)
             }
             if (n <= 0) {
-                try {
-                    Thread.sleep(2)
-                } catch (_: InterruptedException) {
-                    return
-                }
+                // 环形缓冲空了 —— **喂一段静音**，别让通道的缓冲见底。
+                //
+                // 见底 = 欠载（underrun）：混音器把这一段补成静音，
+                // 在蓝牙上就是一个「码流空档」，耳机里听着一声咔。
+                // 喂静音至少是连续的采样，输出是平滑的。
+                //
+                // 什么时候会空：采集线程慢了一拍（它要跑 YIN + LPC），
+                // 而这时**界面上正在发生别的事** —— 比如用户点了一下格子，
+                // SoundPool 起播、界面重组。采集线程被挤一下，
+                // 返听通道就空一格。
+                //
+                // （顺便：`framesWritten` 也补上了 —— 通道照样在消耗缓冲，
+                //   时间轴是在往前走的，不记它就越欠越多。）
+                java.util.Arrays.fill(buf, 0, buf.size, 0.toByte())
+                val sw = writeAll(track, buf, buf.size)
+                if (sw < 0) return
+                framesWritten.addAndGet((sw / 2).toLong())
                 continue
             }
             // 通道可能已经被释放了（stop() 和本线程有竞争）：
@@ -2377,14 +2389,45 @@ class VoiceEngine(
             val g = monitorGain
             if (g > 1.001f) applyPcm16Gain(buf, n, g)
 
-            val w = try {
-                track.write(buf, 0, n, AudioTrack.WRITE_BLOCKING)
-            } catch (e: IllegalStateException) {
-                Log.w(TAG, "播放通道已释放，返听线程退出：${e.message}")
-                return
-            }
-            if (w > 0) framesWritten.addAndGet((w / 2).toLong())
+            val w = writeAll(track, buf, n)
+            if (w < 0) return
+            framesWritten.addAndGet((w / 2).toLong())
         }
+    }
+
+    /**
+     * 把 [n] 字节**全部**写进通道，返回写进去的字节数。
+     *
+     * ## 为什么要循环
+     *
+     * `AudioTrack.write()` **可能只写进去一部分** —— 通道被 stop/flush、
+     * 或者底层缓冲临时放不下，都会让它提前返回。
+     *
+     * 原来只写一次就完事，剩下的尾巴**直接丢了** ——
+     * 输出流里凭空少一截采样，接上的地方就是一个台阶，
+     * 在耳机里就是一声「咔」。
+     *
+     * `WRITE_BLOCKING` 大多数时候会一次写完，但「大多数时候」不够。
+     *
+     * @return 写进去的字节数；**-1 表示通道已经被释放**（调用方要退出线程）。
+     */
+    private fun writeAll(track: AudioTrack, buf: ByteArray, n: Int): Int {
+        var written = 0
+        while (written < n) {
+            val w = try {
+                track.write(buf, written, n - written, AudioTrack.WRITE_BLOCKING)
+            } catch (e: IllegalStateException) {
+                // 通道可能已经被释放了（stop() 和本线程有竞争）：
+                // WRITE_BLOCKING 卡在满缓冲上时，stop() 的 join 会超时，
+                // 然后通道被 release，这时 write 会抛 IllegalStateException。
+                // 捕获它、干净地退出线程，别让异常冒到线程外面。
+                Log.w(TAG, "播放通道已释放，返听线程退出：${e.message}")
+                return -1
+            }
+            if (w <= 0) break
+            written += w
+        }
+        return written
     }
 }
 
