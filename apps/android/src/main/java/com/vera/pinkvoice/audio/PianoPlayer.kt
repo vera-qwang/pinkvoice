@@ -4,7 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.util.Log
 
 /**
@@ -92,8 +92,24 @@ class PianoPlayer private constructor(context: Context) {
      */
     private var activeGain = 0f
 
+    /**
+     * 跑包络（淡入 / 淡出）的线程。
+     *
+     * ## 为什么不挂主线程
+     *
+     * 以前用 `Handler(Looper.getMainLooper())`。但**包络是音频的事**，
+     * 它的时序不能看界面忙不忙：主线程一卡（重组、滑动曲线、AI 在算），
+     * 那些 5 ms 一级的音量台阶就往后拖 ——
+     * 拖过采样真正结束的那一刻，音量还没归零，轨道就停了，
+     * **输出留了个台阶 = 一声「啪」**。
+     *
+     * 换成一条自己的线程：包络的时序只取决于采样还剩多少，
+     * 和界面忙不忙无关。
+     */
+    private val fadeThread = HandlerThread("piano-envelope").apply { start() }
+
     /** 连续点时用来串行化「先淡出旧音、再开新音」。 */
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler = Handler(fadeThread.looper)
     private var playGeneration = 0
 
     /** 正在解码：句柄 → MIDI。 */
@@ -323,6 +339,8 @@ class PianoPlayer private constructor(context: Context) {
     /** 释放（进程结束时；正常情况下不用调）。 */
     fun release() {
         pool.release()
+        // 包络线程也得收掉 —— 它只是等延时，跑完最后一个台阶就没事了。
+        fadeThread.quitSafely()
     }
 
     companion object {
