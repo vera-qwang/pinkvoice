@@ -129,8 +129,16 @@ jobs:
         id: apk
         run: |
           mkdir -p dist
-          OFFLINE="pinkvoice-${{ steps.ver.outputs.version }}.apk"
-          AI="pinkvoice-ai-${{ steps.ver.outputs.version }}.apk"
+          # 文件名里带上构建号（versionCode）。
+          #
+          # GitHub 的 release 附件是 `Cache-Control: immutable`（缓存一年）——
+          # **同一个 tag 下文件名不变 = 同一个 URL = 浏览器一直给你缓存的旧包**。
+          # 重发过好几次之后，用户下载到的可能还是第一次那个包，
+          # 于是「改了代码怎么没效果」。
+          # 带上构建号之后每次重发都是新 URL，缓存立刻失效，
+          # 用户也能一眼看出装的是哪一版。
+          OFFLINE="pinkvoice-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.code }}.apk"
+          AI="pinkvoice-ai-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.code }}.apk"
           cp apps/android/build/outputs/apk/offline/release/android-offline-release.apk "dist/$OFFLINE"
           cp apps/android/build/outputs/apk/ai/release/android-ai-release.apk "dist/$AI"
           echo "offline=$OFFLINE" >> "$GITHUB_OUTPUT"

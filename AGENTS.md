@@ -32,7 +32,7 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 
 | 标签 | workflow | 产出 |
 |---|---|---|
-| `v*` | `.github/workflows/release.yml` | GitHub Release + 两个 APK（`pinkvoice-X.apk` / `pinkvoice-ai-X.apk`） |
+| `v*` | `.github/workflows/release.yml` | GitHub Release + 两个 APK（`pinkvoice-X-<构建号>.apk` / `pinkvoice-ai-X-<构建号>.apk`） |
 | `v*` | `.github/workflows/ios.yml` 的 `testflight` job | TestFlight 构建（**只在配了 iOS 签名材料时**才真的上传，见下） |
 
 发布说明放 `docs/releases/<标签>.md`（文件名要**和标签完全一致**，`release.yml` 按这个路径找）。
@@ -105,6 +105,27 @@ build 号现在是**按版本轨道**走的：
 ---
 
 ## 其它容易白跑的坑
+
+### 重发同一个标签：APK 文件名必须带构建号
+
+> **这个坑让人白跑了好几轮** —— 用户说「改了代码怎么没效果」，
+> 实际上浏览器给他的一直是**第一次那个包**。
+
+GitHub 的 release 附件是 `Cache-Control: immutable`（缓存一年）。
+**同一个 tag 下文件名不变 = 同一个 URL = 浏览器直接拿缓存**。
+
+所以 `release.yml` 里附件名带上 versionCode：
+
+```
+pinkvoice-1.1.0-26122507.apk
+pinkvoice-ai-1.1.0-26122507.apk
+```
+
+每次重发都是新 URL，缓存立刻失效，用户也能一眼看出装的是哪一版。
+
+> 顺带：Android 的 versionCode 是**构建时间到小时**（`date +%y%m%d%H`），
+> 同一小时内重发会撞号。撞号不影响安装（Android 允许同 versionCode 覆盖），
+> 但靠文件名区分更靠谱。
 
 ### `project.yml` 是 iOS 工程的唯一真相
 
