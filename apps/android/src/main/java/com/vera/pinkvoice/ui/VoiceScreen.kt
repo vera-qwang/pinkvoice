@@ -51,7 +51,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
@@ -211,27 +210,6 @@ fun MonitorContent(
     // 否则引擎会一直以为「还在弹」，分析就永远停着。
     DisposableEffect(engine) {
         onDispose { engine.referenceNotePlaying = false }
-    }
-
-    // 「点格子听琴声」的提示。
-    //
-    // ## 为什么要有这个提示
-    //
-    // 左边的音名从外形上看就是坐标轴刻度 ——
-    // 不提示的话，用户根本不知道它能点。
-    //
-    // ## 为什么每次启动都闪一次（不记在 Prefs 里）
-    //
-    // 只在第一次提示的话，错过提示的人就永远不知道这个功能了。
-    // 每次启动闪 4 秒：第一次看到的人靠它知道，
-    // 已经知道的人扫一眼就过去了。
-    //
-    // 用 [rememberSaveable] 而不是 [remember]：切到 F1/F2 页再切回来
-    // 不该再闪一次（那一页是**离开**再**回来**，不是重新启动）。
-    var showPianoHint by rememberSaveable { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        delay(PIANO_HINT_MILLIS)
-        showPianoHint = false
     }
 
     // 读数：采样"此刻听到"的那个采样点。
@@ -512,29 +490,6 @@ fun MonitorContent(
                             }
                         },
                     )
-
-                    // 「点格子听琴声」的提示：浮在绘图区左上角。
-                    //
-                    // 为什么不放在底部信息条里：那一行已经装了
-                    // 「90–300 Hz (B2–D4)」和「10 秒」，
-                    // 再塞一句提示会把频率范围挤掉（窄屏上会折行）。
-                    if (showPianoHint) {
-                        Text(
-                            text = "点格子听琴声",
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                // 让开左边的音名列（22 dp）和顶部固定的「女声」标签。
-                                .padding(start = 30.dp, top = 28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
-                                )
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
                 }
 
                 // 底部信息条：频率范围（带音名）/ 时间跨度，一行。
@@ -587,9 +542,6 @@ fun MonitorContent(
 
 /** UI 刷新限速：30 fps。屏幕是 120 Hz，但曲线与读数都是慢变量。 */
 private const val UI_FRAME_INTERVAL_MS = 33L
-
-/** 「点格子听琴声」提示停留的时长（毫秒）。 */
-private const val PIANO_HINT_MILLIS = 4000L
 
 /**
  * 设备变化后等多久再读。

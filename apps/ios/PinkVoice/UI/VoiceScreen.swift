@@ -47,20 +47,6 @@ struct VoiceScreen: View {
     /// 曲线绘图区高度（平移时把像素换算成对数距离）。
     @State private var curveHeight: CGFloat = 300
 
-    /// 「点格子听琴声」的提示。
-    ///
-    /// ## 为什么要有这个提示
-    ///
-    /// 左边的音名从外形上看就是坐标轴刻度 ——
-    /// 不提示的话，用户根本不知道它能点。
-    ///
-    /// ## 为什么每次启动都闪一次（不记在 UserDefaults 里）
-    ///
-    /// 只在第一次提示的话，错过提示的人就永远不知道这个功能了。
-    /// 每次启动闪 4 秒：第一次看到的人靠它知道，
-    /// 已经知道的人扫一眼就过去了。
-    @State private var showPianoHint = true
-
     var body: some View {
         let palette = VoicePalette.of(colorScheme)
 
@@ -102,11 +88,6 @@ struct VoiceScreen: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(model: model)
-        }
-        .task {
-            // 4 秒后收起「点格子听琴声」的提示。
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            showPianoHint = false
         }
     }
 
@@ -432,27 +413,6 @@ struct VoiceScreen: View {
                         .onEnded { _ in lastMagnification = nil }
                 )
 
-                // 「点格子听琴声」的提示：浮在绘图区左上角。
-                //
-                // 为什么不放在底部信息条里：那一行已经装了
-                // 「90–300 Hz (B2–D4)」和「10 秒」，
-                // 再塞一句提示会把频率范围挤掉（窄屏上会折行）。
-                if showPianoHint {
-                    Text("点格子听琴声")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.axisLabel)
-                        // 别挡住格子上的点击 —— 提示只是一块文字。
-                        .allowsHitTesting(false)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(palette.surface.opacity(0.88))
-                        )
-                        // 让开左边的音名列（22 pt）和顶部固定的「女声」标签。
-                        .padding(.leading, 30)
-                        .padding(.top, 28)
-                }
             }
 
             // 底部信息条：频率范围 / 窗口秒数。
