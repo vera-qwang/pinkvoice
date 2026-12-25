@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 
 /**
@@ -231,28 +232,24 @@ class PianoPlayer private constructor(context: Context) {
             }
         }
 
+        // 切音：把上一路**平滑地**淡到 0，停掉，再起新的。
+        //
         // SoundPool 没有内置淡出。直接 stop 一个正响的音会把波形截成
-        // 一个台阶 —— 那就是连点时听到的「爆破音」。用 6 步 × 5 ms
-        // 把上一路音量压到 0，再停掉、开新音；这 32 ms 的间隔已经
-        // 比人耳能分辨的点击延迟短得多。
+        // 一个台阶 —— 那就是连点时听到的「爆破音」。
+        //
+        // **淡出必须是平滑的斜坡，不能是几个大台阶。**
+        // 原来这里是 6 步 × 5 ms，每一级是「当前音量的 1/6」——
+        // 音量每 5 ms 跳一次 16.7%。快速连点时每个音都要走一遍这个淡出，
+        // 于是一串爆裂声。
+        //
+        // 现在是 1 ms 一级，而且增益按**实际经过的时间**算（见 [rampVolume]）。
+        // 每一级只降 3%，听不出来。
         //
         // **从当前音量往下压**，不能按 1.0 算 ——
-        // 淡入还没走完就被打断时（连点），当前音量可能只有 0.2，
-        // 直接按 1.0 算的第一级就是 0.83：音量「跳」一下 = 一声咔。
+        // 上一路可能已经被压到一半了，按 1.0 算的第一级就是 0.83：
+        // 音量「跳」一下 = 一声咔。
         val from = synchronized(lock) { activeGain }
-        val steps = 6
-        val stepMs = 5L
-        for (step in 1..steps) {
-            handler.postDelayed({
-                synchronized(lock) {
-                    if (playGeneration == generation) {
-                        val v = from * (steps - step) / steps.toFloat()
-                        activeGain = v
-                        pool.setVolume(previous, v, v)
-                    }
-                }
-            }, step * stepMs)
-        }
+        rampVolume(previous, generation, from, 0f, FADE_OUT_MS, FADE_OUT_STEPS)
         handler.postDelayed({
             synchronized(lock) {
                 if (playGeneration == generation) {
@@ -260,21 +257,27 @@ class PianoPlayer private constructor(context: Context) {
                     activeStreamId = startStream(sampleId, generation, durationMs)
                 }
             }
-        }, steps * stepMs + 2)
+        }, FADE_OUT_MS + 2)
     }
 
     /**
-     * 起播一路：开头淡入，**结尾淡出**。
+     * 起播一路，**满电平**，并在结尾淡出。
      *
-     * ## 为什么从 0 起（淡入）
+     * ## 为什么不加播放侧的淡入
      *
-     * 采样文件里虽然有 5 ms 的淡入，但那是**离线**做的 ——
-     * 解码器（Vorbis 有预跳过）吐出来的第一个样点未必正好是 0，
-     * 满电平起播就是一声「咔」。
+     * 采样文件里**已经有** 5 ms 的淡入，而且是**离线**做的 ——
+     * 真正作用在 PCM 上的斜坡（实测解码后开头 12 个样点才 10~140，
+     * 峰值是 29257）。
      *
-     * 播放侧再淡一次，等于不管解码器怎么歪，起音都是斜坡上去的。
+     * 之前又在播放侧加了一次淡入（4 级 × 5 ms）——
+     * 那是个**台阶**，每级跳 25% 的音量，而且正好落在钢琴的
+     * 起音瞬态上（那是整段波形最陡的地方）：每个音 4 声咔哒。
+     * **快速连点时每个音都要走一遍**，听起来就是一串爆裂声。
      *
-     * ## 为什么要在结尾淡出（关键）
+     * iOS 那边是直接满电平起播的（`player.volume = 1`），
+     * 两端现在一致。
+     *
+     * ## 为什么要在结尾淡出
      *
      * 用户反馈的是「**音结束那一下「啪」**」，而且**只有蓝牙耳机会**。
      *
@@ -290,50 +293,86 @@ class PianoPlayer private constructor(context: Context) {
      * 所以在采样**结束之前**就把音量压到 0 ——
      * 输出是平滑地落到零的，轨道再怎么停都不会有台阶。
      *
-     * ## 淡入和淡出治的是两个不同的咔
-     *
-     * 淡出治「切音时上一个音被腰斩」，
-     * 淡入治「新音起播的那一下」—— 两个都要治。
-     *
      * @param generation 本次播放的代号；中途来了新的点击就作废。
      * @param durationMs 这个音的总时长（含容器余量），用来算淡出的起点。
      * @return 新一路的 streamId（0 = 没起来）。
      */
     private fun startStream(sampleId: Int, generation: Int, durationMs: Int): Int {
-        // 起播就是 0 音量 —— 下面再爬上去。
-        val streamId = pool.play(sampleId, 0f, 0f, 1, 0, 1f)
+        // **满电平起播** —— 起音的平滑由采样自带的 5 ms 淡入负责。
+        val streamId = pool.play(sampleId, PLAY_GAIN, PLAY_GAIN, 1, 0, 1f)
         if (streamId == 0) return 0
-        for (step in 1..FADE_IN_STEPS) {
-            handler.postDelayed({
-                synchronized(lock) {
-                    if (playGeneration == generation && activeStreamId == streamId) {
-                        val v = PLAY_GAIN * step / FADE_IN_STEPS.toFloat()
-                        activeGain = v
-                        pool.setVolume(streamId, v, v)
-                    }
-                }
-            }, step * FADE_IN_STEP_MS)
-        }
+        activeGain = PLAY_GAIN
 
-        // 结尾淡出：在采样结束前把音量压到 0。
+        // 结尾淡出：在采样结束前把音量平滑地压到 0。
         //
         // `durationMs` 里含 100 ms 的容器余量（Ogg 的预跳过 / 解码延迟），
         // 采样本身比它短那么多 —— 淡出要卡在**采样真正结束**之前。
         val fadeOutStart = (durationMs - CONTAINER_MARGIN_MS - TAIL_FADE_MS)
-            .coerceAtLeast(FADE_IN_MS.toLong())
-        for (step in 1..TAIL_FADE_STEPS) {
-            handler.postDelayed({
-                synchronized(lock) {
-                    if (playGeneration == generation && activeStreamId == streamId) {
-                        val v =
-                            PLAY_GAIN * (TAIL_FADE_STEPS - step) / TAIL_FADE_STEPS.toFloat()
-                        activeGain = v
-                        pool.setVolume(streamId, v, v)
-                    }
-                }
-            }, fadeOutStart + step * TAIL_FADE_STEP_MS)
-        }
+            .coerceAtLeast(0L)
+        handler.postDelayed({
+            val from = synchronized(lock) { activeGain }
+            rampVolume(streamId, generation, from, 0f, TAIL_FADE_MS, TAIL_FADE_STEPS)
+        }, fadeOutStart)
         return streamId
+    }
+
+    /**
+     * 安排一次**平滑**的音量斜坡。
+     *
+     * ## 为什么不用几个大台阶
+     *
+     * 音量是**乘在波形上的**。增益一改，波形上就多一个不连续 ——
+     * 那就是咔哒。台阶越大越响。
+     *
+     * 原来切音的淡出是 6 步 × 5 ms，每级是「当前音量的 1/6」——
+     * 音量每 5 ms 跳 16.7%。快速连点时每个音都走一遍这个淡出，
+     * 于是一串爆裂声。
+     *
+     * 现在是 1 ms 一级，每级只降 3% —— 听不出来。
+     *
+     * ## 为什么按**实际经过的时间**算增益
+     *
+     * 如果增益是「第几步」预先算好的值，那么线程晚跑 3 ms，
+     * 这一级还是那个旧值 → 音量就跳了一整级的幅度。
+     * 改成按**实际经过的时间**在斜坡上取值，线程晚跑就落在
+     * 斜坡的对应位置 —— 跳变始终等于斜坡本身的变化，
+     * 不会因为「台阶值是陈的」而多跳一次。
+     *
+     * ## 为什么按绝对时间调度
+     *
+     * `postDelayed` 是相对延时：这一级晚 3 ms，下一级再晚 3 ms，
+     * 误差会累积。用绝对时间（`postAtTime`）就不会。
+     *
+     * @param streamId 要调的流。
+     * @param generation 本次播放的代号；中途来了新的点击就作废。
+     * @param from 起始增益。
+     * @param to 结束增益。
+     * @param durationMs 斜坡的总时长（毫秒）。
+     * @param steps 台阶数。
+     */
+    private fun rampVolume(
+        streamId: Int,
+        generation: Int,
+        from: Float,
+        to: Float,
+        durationMs: Long,
+        steps: Int,
+    ) {
+        val startAt = SystemClock.uptimeMillis()
+        for (step in 1..steps) {
+            val targetAt = startAt + durationMs * step / steps
+            handler.postAtTime({
+                synchronized(lock) {
+                    if (playGeneration != generation) return@synchronized
+                    if (activeStreamId != streamId) return@synchronized
+                    val elapsed = (SystemClock.uptimeMillis() - startAt).toFloat()
+                    val t = (elapsed / durationMs.toFloat()).coerceIn(0f, 1f)
+                    val v = from + (to - from) * t
+                    activeGain = v
+                    pool.setVolume(streamId, v, v)
+                }
+            }, targetAt)
+        }
     }
 
     /** 释放（进程结束时；正常情况下不用调）。 */
@@ -388,14 +427,22 @@ class PianoPlayer private constructor(context: Context) {
          */
         internal const val PLAY_GAIN = 0.5f
 
-        /** 起音淡入：几级台阶。 */
-        internal const val FADE_IN_STEPS = 4
+        /**
+         * 切音淡出：总时长（毫秒）。
+         *
+         * 旧音淡到 0 的这段时间。够短才不会「跟手延迟」，
+         * 够长才能是一条平滑的斜坡。
+         */
+        internal const val FADE_OUT_MS = 30L
 
-        /** 起音淡入：每级多少毫秒（总时长 = 台阶数 × 这个）。 */
-        private const val FADE_IN_STEP_MS = 5L
-
-        /** 起音淡入的总时长（毫秒）。 */
-        internal const val FADE_IN_MS = FADE_IN_STEPS * FADE_IN_STEP_MS
+        /**
+         * 切音淡出：台阶数。
+         *
+         * 1 ms 一级 —— 每级只降 3.3%，听不出来。
+         *
+         * 以前是 6 级 × 5 ms（每级 16.7%），那是一串咔哒。
+         */
+        internal const val FADE_OUT_STEPS = 30
 
         /**
          * 容器余量（毫秒）。
@@ -410,11 +457,13 @@ class PianoPlayer private constructor(context: Context) {
         /** 结尾淡出：总时长（毫秒）。 */
         internal const val TAIL_FADE_MS = 150L
 
-        /** 结尾淡出：几级台阶。 */
-        internal const val TAIL_FADE_STEPS = 10
-
-        /** 结尾淡出：每级多少毫秒（总时长 = 台阶数 × 这个）。 */
-        private const val TAIL_FADE_STEP_MS = 15L
+        /**
+         * 结尾淡出：台阶数。
+         *
+         * 2.5 ms 一级 —— 跟切音淡出同一个量级。
+         * 以前是 10 级 × 15 ms（每级 10%），也是一串台阶。
+         */
+        internal const val TAIL_FADE_STEPS = 60
 
         @Volatile
         private var instance: PianoPlayer? = null

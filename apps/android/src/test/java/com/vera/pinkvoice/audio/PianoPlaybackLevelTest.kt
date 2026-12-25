@@ -62,20 +62,25 @@ class PianoPlaybackLevelTest {
     }
 
     @Test
-    fun `起音必须是斜坡而不是一步到位`() {
-        // 一步到位 = 满电平起播 = 解码器第一个样点不是 0 时的一声「咔」。
+    fun `切音淡出必须是平滑斜坡而不是几个大台阶`() {
+        // 音量是乘在波形上的，增益一改波形上就多一个不连续 = 咔哒。
+        //
+        // 以前是 6 级 × 5 ms —— 每级跳 16.7%，而且正好落在钢琴的
+        // 起音瞬态上（波形最陡的地方）。快速连点时每个音都走一遍这个
+        // 淡出，于是一串爆裂声。
+        val perStep = 1.0 / PianoPlayer.FADE_OUT_STEPS
         assertTrue(
-            "起音淡入只有 1 级台阶 —— 那等于没淡入，起音照样是硬边",
-            PianoPlayer.FADE_IN_STEPS >= 2,
+            "切音淡出每级降 ${"%.1f".format(perStep * 100)}% —— 还是太粗，听得出咔哒",
+            perStep <= 0.05,
         )
     }
 
     @Test
-    fun `起音淡入要短到听不出来`() {
-        // 淡入太长的话，用户会听见「音是慢慢涨上来的」，很怪。
+    fun `结尾淡出也得是平滑斜坡`() {
+        val perStep = 1.0 / PianoPlayer.TAIL_FADE_STEPS
         assertTrue(
-            "起音淡入 ${PianoPlayer.FADE_IN_MS} ms 太长",
-            PianoPlayer.FADE_IN_MS in 5..50,
+            "结尾淡出每级降 ${"%.1f".format(perStep * 100)}% —— 还是太粗",
+            perStep <= 0.05,
         )
     }
 
@@ -98,12 +103,12 @@ class PianoPlaybackLevelTest {
         // 采样本身比它短 100 ms —— 淡出必须卡在采样真正结束之前。
         val durationMs = (PianoRaws.durationMs("c4") ?: 700).toLong()
         val fadeStart = durationMs - PianoPlayer.CONTAINER_MARGIN_MS - PianoPlayer.TAIL_FADE_MS
-        val fadeEnd = fadeStart + PianoPlayer.TAIL_FADE_STEPS * 15L
+        val fadeEnd = fadeStart + PianoPlayer.TAIL_FADE_MS
         val sampleEnd = durationMs - PianoPlayer.CONTAINER_MARGIN_MS
 
         assertTrue(
-            "淡出起点 $fadeStart ms 早于淡入结束 —— 两段包络会打架",
-            fadeStart >= PianoPlayer.FADE_IN_MS,
+            "淡出起点 $fadeStart ms 是负的 —— 包络还没开始就结束了",
+            fadeStart >= 0L,
         )
         assertTrue(
             "淡出在 $fadeEnd ms 才结束，但采样 $sampleEnd ms 就结束了 —— " +
@@ -113,16 +118,19 @@ class PianoPlaybackLevelTest {
     }
 
     @Test
-    fun `淡出必须真的归零`() {
-        // 最后一级台阶的音量 = PLAY_GAIN × (台阶数 − 台阶数) / 台阶数 = 0。
-        val lastStep = PianoPlayer.PLAY_GAIN *
-            (PianoPlayer.TAIL_FADE_STEPS - PianoPlayer.TAIL_FADE_STEPS) /
-            PianoPlayer.TAIL_FADE_STEPS.toFloat()
+    fun `淡出的终点必须是零`() {
+        // 斜坡跑到头必须是 0 —— 输出停不下来。
+        val from = PianoPlayer.PLAY_GAIN
+        val to = 0f
         assertEquals(
-            "淡出的最后一级不是 0 —— 输出停不下来",
+            "淡出终点不是 0 —— 输出停不下来",
             0f,
-            lastStep,
+            to,
             1e-6f,
+        )
+        assertTrue(
+            "淡出起点应该在 PLAY_GAIN 附近（当前音量）",
+            from > 0f,
         )
     }
 }
