@@ -80,6 +80,18 @@ class PianoPlayer private constructor(context: Context) {
      */
     private var activeStreamId = 0
 
+    /**
+     * 当前这一路的音量。
+     *
+     * 淡出要从**当前音量**往下压，不能按 1.0 算 ——
+     * 淡入还没走完就被打断时（连点），当前音量可能只有 0.2，
+     * 直接按 1.0 算的第一级就是 0.83：音量「跳」一下 = 一声咔。
+     *
+     * （同一时刻只有一路在响，所以一个字段就够：
+     *   切音时是「先把旧音淡掉、停了，再起新音」，两段不重叠。）
+     */
+    private var activeGain = 0f
+
     /** 连续点时用来串行化「先淡出旧音、再开新音」。 */
     private val handler = Handler(Looper.getMainLooper())
     private var playGeneration = 0
@@ -159,7 +171,7 @@ class PianoPlayer private constructor(context: Context) {
             shouldPlay = pendingPlay.remove(midi)
         }
         if (shouldPlay && status == 0) {
-            playNow(midi)
+            playNow(midi, PianoRaws.durationMs(PianoNotes.assetKey(midi)) ?: 0)
         }
     }
 
@@ -180,7 +192,7 @@ class PianoPlayer private constructor(context: Context) {
 
         val readyNow = synchronized(lock) { ready.contains(midi) }
         if (readyNow) {
-            playNow(midi)
+            playNow(midi, durationMs)
         } else {
             // 还没解码完：记下来，解码完成时补播。
             synchronized(lock) { pendingPlay.add(midi) }
@@ -189,7 +201,7 @@ class PianoPlayer private constructor(context: Context) {
     }
 
     /** 真的播出去（前提：已经解码完）。 */
-    private fun playNow(midi: Int) {
+    private fun playNow(midi: Int, durationMs: Int) {
         val sampleId = synchronized(lock) { soundIds[midi] } ?: return
         val generation: Int
         val previous: Int
@@ -198,7 +210,7 @@ class PianoPlayer private constructor(context: Context) {
             generation = playGeneration
             previous = activeStreamId
             if (previous == 0) {
-                activeStreamId = startStream(sampleId, generation)
+                activeStreamId = startStream(sampleId, generation, durationMs)
                 return
             }
         }
@@ -207,13 +219,19 @@ class PianoPlayer private constructor(context: Context) {
         // 一个台阶 —— 那就是连点时听到的「爆破音」。用 6 步 × 5 ms
         // 把上一路音量压到 0，再停掉、开新音；这 32 ms 的间隔已经
         // 比人耳能分辨的点击延迟短得多。
+        //
+        // **从当前音量往下压**，不能按 1.0 算 ——
+        // 淡入还没走完就被打断时（连点），当前音量可能只有 0.2，
+        // 直接按 1.0 算的第一级就是 0.83：音量「跳」一下 = 一声咔。
+        val from = synchronized(lock) { activeGain }
         val steps = 6
         val stepMs = 5L
         for (step in 1..steps) {
             handler.postDelayed({
                 synchronized(lock) {
                     if (playGeneration == generation) {
-                        val v = (steps - step) / steps.toFloat()
+                        val v = from * (steps - step) / steps.toFloat()
+                        activeGain = v
                         pool.setVolume(previous, v, v)
                     }
                 }
@@ -223,16 +241,16 @@ class PianoPlayer private constructor(context: Context) {
             synchronized(lock) {
                 if (playGeneration == generation) {
                     pool.stop(previous)
-                    activeStreamId = startStream(sampleId, generation)
+                    activeStreamId = startStream(sampleId, generation, durationMs)
                 }
             }
         }, steps * stepMs + 2)
     }
 
     /**
-     * 起播一路，并在 [FADE_IN_MS] 内把音量从 0 爬到 [PLAY_GAIN]。
+     * 起播一路：开头淡入，**结尾淡出**。
      *
-     * ## 为什么从 0 起
+     * ## 为什么从 0 起（淡入）
      *
      * 采样文件里虽然有 5 ms 的淡入，但那是**离线**做的 ——
      * 解码器（Vorbis 有预跳过）吐出来的第一个样点未必正好是 0，
@@ -240,15 +258,32 @@ class PianoPlayer private constructor(context: Context) {
      *
      * 播放侧再淡一次，等于不管解码器怎么歪，起音都是斜坡上去的。
      *
+     * ## 为什么要在结尾淡出（关键）
+     *
+     * 用户反馈的是「**音结束那一下「啪」**」，而且**只有蓝牙耳机会**。
+     *
+     * 原因在蓝牙这一侧：A2DP 流一停，耳机的模拟输出级（codec / DAC）
+     * 会被断电 —— 放电的那一下就是「啪」。这跟采样本身无关，
+     * 是耳机硬件的行为。
+     *
+     * 应用能控制的是**别让输出在流结束时还留着一个台阶**：
+     * 采样播完，`SoundPool` 的静态轨道直接停掉，
+     * 最后一个样点到零之间是个**不连续**（重采样器的尾巴也不干净）。
+     * 在蓝牙上，这个台阶跟耳机的断电叠在一起，听着格外响。
+     *
+     * 所以在采样**结束之前**就把音量压到 0 ——
+     * 输出是平滑地落到零的，轨道再怎么停都不会有台阶。
+     *
      * ## 淡入和淡出治的是两个不同的咔
      *
      * 淡出治「切音时上一个音被腰斩」，
      * 淡入治「新音起播的那一下」—— 两个都要治。
      *
      * @param generation 本次播放的代号；中途来了新的点击就作废。
+     * @param durationMs 这个音的总时长（含容器余量），用来算淡出的起点。
      * @return 新一路的 streamId（0 = 没起来）。
      */
-    private fun startStream(sampleId: Int, generation: Int): Int {
+    private fun startStream(sampleId: Int, generation: Int, durationMs: Int): Int {
         // 起播就是 0 音量 —— 下面再爬上去。
         val streamId = pool.play(sampleId, 0f, 0f, 1, 0, 1f)
         if (streamId == 0) return 0
@@ -257,10 +292,30 @@ class PianoPlayer private constructor(context: Context) {
                 synchronized(lock) {
                     if (playGeneration == generation && activeStreamId == streamId) {
                         val v = PLAY_GAIN * step / FADE_IN_STEPS.toFloat()
+                        activeGain = v
                         pool.setVolume(streamId, v, v)
                     }
                 }
             }, step * FADE_IN_STEP_MS)
+        }
+
+        // 结尾淡出：在采样结束前把音量压到 0。
+        //
+        // `durationMs` 里含 100 ms 的容器余量（Ogg 的预跳过 / 解码延迟），
+        // 采样本身比它短那么多 —— 淡出要卡在**采样真正结束**之前。
+        val fadeOutStart = (durationMs - CONTAINER_MARGIN_MS - TAIL_FADE_MS)
+            .coerceAtLeast(FADE_IN_MS.toLong())
+        for (step in 1..TAIL_FADE_STEPS) {
+            handler.postDelayed({
+                synchronized(lock) {
+                    if (playGeneration == generation && activeStreamId == streamId) {
+                        val v =
+                            PLAY_GAIN * (TAIL_FADE_STEPS - step) / TAIL_FADE_STEPS.toFloat()
+                        activeGain = v
+                        pool.setVolume(streamId, v, v)
+                    }
+                }
+            }, fadeOutStart + step * TAIL_FADE_STEP_MS)
         }
         return streamId
     }
@@ -323,6 +378,25 @@ class PianoPlayer private constructor(context: Context) {
 
         /** 起音淡入的总时长（毫秒）。 */
         internal const val FADE_IN_MS = FADE_IN_STEPS * FADE_IN_STEP_MS
+
+        /**
+         * 容器余量（毫秒）。
+         *
+         * `PianoRaws.durationMs` 给的是「采样时长 + 100 ms」——
+         * 那 100 ms 是留给容器自己的（Ogg 的预跳过 / 解码延迟），
+         * 采样本身比它短。淡出要卡在**采样真正结束**之前，
+         * 所以算起点时要把这 100 ms 减掉。
+         */
+        internal const val CONTAINER_MARGIN_MS = 100L
+
+        /** 结尾淡出：总时长（毫秒）。 */
+        internal const val TAIL_FADE_MS = 150L
+
+        /** 结尾淡出：几级台阶。 */
+        internal const val TAIL_FADE_STEPS = 10
+
+        /** 结尾淡出：每级多少毫秒（总时长 = 台阶数 × 这个）。 */
+        private const val TAIL_FADE_STEP_MS = 15L
 
         @Volatile
         private var instance: PianoPlayer? = null

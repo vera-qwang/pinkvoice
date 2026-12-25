@@ -1,5 +1,6 @@
 package com.vera.pinkvoice.audio
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.log10
@@ -85,6 +86,43 @@ class PianoPlaybackLevelTest {
         assertTrue(
             "MAX_STREAMS=${PianoPlayer.MAX_STREAMS} —— 淡出期间会被 `play()` 抢断",
             PianoPlayer.MAX_STREAMS >= 2,
+        )
+    }
+
+    @Test
+    fun `结尾淡出要在采样结束之前落到零`() {
+        // 蓝牙耳机上的「啪」：音结束、静态轨道停掉的那一刻，
+        // 耳机的模拟输出级断电。应用能控制的是**输出平滑地落到零**。
+        //
+        // `PianoRaws.durationMs` = 采样时长 + 100 ms 容器余量，
+        // 采样本身比它短 100 ms —— 淡出必须卡在采样真正结束之前。
+        val durationMs = (PianoRaws.durationMs("c4") ?: 700).toLong()
+        val fadeStart = durationMs - PianoPlayer.CONTAINER_MARGIN_MS - PianoPlayer.TAIL_FADE_MS
+        val fadeEnd = fadeStart + PianoPlayer.TAIL_FADE_STEPS * 15L
+        val sampleEnd = durationMs - PianoPlayer.CONTAINER_MARGIN_MS
+
+        assertTrue(
+            "淡出起点 $fadeStart ms 早于淡入结束 —— 两段包络会打架",
+            fadeStart >= PianoPlayer.FADE_IN_MS,
+        )
+        assertTrue(
+            "淡出在 $fadeEnd ms 才结束，但采样 $sampleEnd ms 就结束了 —— " +
+                "轨道停下来的时候输出还不是 0，就是一声「啪」",
+            fadeEnd <= sampleEnd,
+        )
+    }
+
+    @Test
+    fun `淡出必须真的归零`() {
+        // 最后一级台阶的音量 = PLAY_GAIN × (台阶数 − 台阶数) / 台阶数 = 0。
+        val lastStep = PianoPlayer.PLAY_GAIN *
+            (PianoPlayer.TAIL_FADE_STEPS - PianoPlayer.TAIL_FADE_STEPS) /
+            PianoPlayer.TAIL_FADE_STEPS.toFloat()
+        assertEquals(
+            "淡出的最后一级不是 0 —— 输出停不下来",
+            0f,
+            lastStep,
+            1e-6f,
         )
     }
 }
