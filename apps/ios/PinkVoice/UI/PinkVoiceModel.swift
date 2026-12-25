@@ -596,6 +596,23 @@ final class PinkVoiceModel: ObservableObject {
             if self.referenceNoteUntil == until {
                 self.analyzer.suspended = false
                 self.referenceNoteUntil = nil
+                // 恢复后把显示时间轴接回冻结点：曲线从停住的地方接着滚，
+                // 而不是跳到右边、中间留一段空白。
+                //
+                // 挂起期间不写历史 → `analyzer.latestTimeNs()` 停在冻结那一刻；
+                // 但墙钟还在走，不扣掉这段时间的话，恢复后的新帧会比冻结点
+                // 晚整整一段（弹参考音是 0.7 s），曲线就跳走了。
+                //
+                // 回放结束那里是同一招（见 `stopReplay`）。
+                let frozenAt = self.analyzer.latestTimeNs()
+                if frozenAt > 0 {
+                    let newShift = CurveTimeline.shared.resumeShiftNs(
+                        wallClockNs: AudioEngine.nowNs(),
+                        frozenDisplayNs: frozenAt
+                    )
+                    self.curveTimeShift.set(newShift)
+                    self.curveTimeShiftNs = newShift
+                }
                 if self.referenceNoteUsesMediaPath {
                     self.referenceNoteUsesMediaPath = false
                     // 和回放结束一样：先把会话配置回录音通道，再重建采集。

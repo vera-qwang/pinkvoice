@@ -342,9 +342,14 @@ fun PitchCurve(
                 val nameBoxHeight = 15.dp.toPx()
 
                 // 按下的那个音名垫一块底色 —— 让「这里能点」看得见。
+                //
+                // 底色用**这个音所在参考区的颜色**（[color]），不用固定的粉 ——
+                // 左轴的语义是「男声蓝 / 中性 / 女声粉」，底色块写死粉的话，
+                // 在男声区按一个音，底色却是粉的，看着像那个音被标错了区
+                // （用户反馈「E3 及以下音阶也是粉色的，应该是蓝色」）。
                 if (pressedNote == midi) {
                     drawRoundRect(
-                        color = palette.trace.copy(alpha = 0.22f),
+                        color = color.copy(alpha = 0.22f),
                         topLeft = Offset(0f, nameBoxTop),
                         size = Size(LEFT_AXIS_DP.toPx(), nameBoxHeight),
                         cornerRadius = CornerRadius(4f),
@@ -354,7 +359,7 @@ fun PitchCurve(
                 // 正在响的那个音名也垫一块底色（随高亮淡出）。
                 if (lit == midi && litA > 0.01f) {
                     drawRoundRect(
-                        color = palette.trace.copy(alpha = 0.22f * litA),
+                        color = color.copy(alpha = 0.22f * litA),
                         topLeft = Offset(0f, nameBoxTop),
                         size = Size(LEFT_AXIS_DP.toPx(), nameBoxHeight),
                         cornerRadius = CornerRadius(4f),

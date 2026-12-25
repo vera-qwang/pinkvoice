@@ -1694,6 +1694,11 @@ class VoiceEngine(
         var frameCount = 0
         var replayBlocks = 0
 
+        // 上一块是不是「挂起」（冻结曲线）状态。
+        //
+        // 用来发现「刚恢复」的那一刻 —— 见下面的时间轴接续。
+        var lastAnalysisSuspended = false
+
         while (running) {
             val n = rec.read(pcm, 0, BLOCK_FRAMES)
             if (n <= 0) {
@@ -1840,6 +1845,28 @@ class VoiceEngine(
                 }
                 val analysedFrame = totalRead - analysisDelayInputSamples
                 var captureNs = tsNs + (analysedFrame - tsFrame) * 1_000_000_000L / rate
+
+                // ---- 挂起 → 恢复：把显示时间轴接回冻结点 ----
+                //
+                // 挂起期间不写历史 → `history.latestTimeNs` 停在冻结那一刻，
+                // 画面冻住 ✓。但**墙钟还在走**：恢复后的新帧如果直接拿真实
+                // 采集时刻打戳，就比冻结点晚了整整一段（弹参考音是 0.7 s），
+                // 曲线会「跳」到右边再接着画 —— 中间留一段空白，
+                // 看着像「没从停住的地方继续」。
+                //
+                // 回放结束那里已经有同一招（[armCurveTimelineResume]）：
+                // 把挂起这段时间从显示时间轴里扣掉，曲线从冻结处接着滚。
+                // 「弹参考音 / AI 说话」也用同一招。
+                val suspended = analysisSuspended || referenceNotePlaying
+                if (suspended != lastAnalysisSuspended) {
+                    lastAnalysisSuspended = suspended
+                    if (!suspended) {
+                        // 冻结点的显示时刻 = 最后一条写进历史的帧的时刻。
+                        val frozenAt = history.latestTimeNs
+                        if (frozenAt > 0L) pendingCurveShiftSourceNs = frozenAt
+                    }
+                }
+
                 // 回放结束后的第一帧实时分析：把回放期间墙钟流逝的那段
                 // 从显示时间轴里扣掉，曲线从冻结处接着滚，而不是整段左跳。
                 val shiftSource = pendingCurveShiftSourceNs
@@ -1847,7 +1874,8 @@ class VoiceEngine(
                     if (captureNs > shiftSource) {
                         // shiftSource 已经是显示时间坐标，不能用“累加”：
                         // 直接按绝对墙钟重新求这次要减掉的总平移量。
-                        curveLiveShiftNs = captureNs - shiftSource
+                        curveLiveShiftNs =
+                            CurveTimeline.resumeShiftNs(captureNs, shiftSource)
                     }
                     pendingCurveShiftSourceNs = -1L
                 }
@@ -1890,7 +1918,7 @@ class VoiceEngine(
                         )
                     }
                 }
-                pipe.detect(m, captureNs, analysisSuspended || referenceNotePlaying)
+                pipe.detect(m, captureNs, suspended)
                 pipe.onFrame = null
 
                 // 放在 detector 之后：门控用的是**本块**的判定，不是上一块的。

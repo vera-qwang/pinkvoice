@@ -790,11 +790,15 @@ struct PitchAxisLayer: View, Equatable {
             // 刚刚点过的那个音名垫一块底色 ——
             // 让「点了有反应」看得见（Android 版是同一套做法）。
             // 不透明度跟着高亮一起淡出，所以是「亮一下再退下去」。
+            //
+            // 底色用**这个音所在参考区的颜色**，不用固定的粉 ——
+            // 左轴的语义是「男声蓝 / 中性 / 女声粉」，底色写死粉的话，
+            // 在男声区点一个音，底色却是粉的，看着像那个音被标错了区。
             if highlightedMidi == Int32(midi), highlightOpacity > 0.01 {
                 context.fill(
                     Path(roundedRect: CGRect(x: 0, y: lineY - 8, width: axisLeftWidth, height: 15),
                          cornerRadius: 4),
-                    with: .color(palette.trace.opacity(0.22 * highlightOpacity))
+                    with: .color(bandColor(for: hz).opacity(0.22 * highlightOpacity))
                 )
             }
 
