@@ -152,16 +152,26 @@ final class PinkVoiceModel: ObservableObject {
     /// 读也是主线程 → 不需要加锁。
     private(set) var curvePoints: [CurvePoint] = []
 
-    /// 曲线的**右边界**时刻（纳秒）—— **数据时间**。
+    /// 冻结期间曲线横轴的右边界（纳秒）；nil = 没冻结。
     ///
-    /// = 历史里最后一条记录的显示时刻。
-    /// 画曲线时用它当横轴的右边界（Android 那边也是这么画的）——
-    /// 用墙钟的话，数据冻结时曲线会一直往左滑，看着像「没停住」。
+    /// ## 为什么需要
     ///
-    /// **现取**（不是 @Published）：曲线是 30 fps 重绘的，
-    /// 值跟着数据走（每 21 ms 一格）—— 7 px 的台阶会肉眼可见，
-    /// 现取的话台阶只有一帧（2.3 px），看不出来。
-    var curveAnchorNs: Int64 { analyzer.latestTimeNs() }
+    /// 墙钟一直在走，而数据在弹参考音时是**冻结**的（不写历史）。
+    /// 只用墙钟的话，冻结的曲线会**一直往左滑** ——
+    /// 看着像「曲线没停住」，其实数据一动没动。
+    ///
+    /// 冻结时把这个右边界**钉住**，曲线就真的停住；
+    /// 解冻之后由采集线程算出新的平移量，横轴再接着走。
+    ///
+    /// ## 为什么不用「数据时间」当右边界
+    ///
+    /// iOS 的采集是**成批**送进来的（一次 4800 帧 = 100 ms，
+    /// 历史是**一次写完 100 ms** 的）——
+    /// 用数据时间当右边界，曲线会每 100 ms 整条跳 7 px，那就是「卡顿」。
+    @Published private(set) var curveFreezeAnchorNs: Int64? = nil
+
+    /// 上一次看到的平移量 —— 用来察觉「采集线程换了新的平移量」。
+    private var lastSeenTimeShiftNs: Int64 = 0
 
     /// 当前频率（Hz）。0 = 没检出。
     @Published private(set) var currentHz: Double = 0
@@ -227,6 +237,12 @@ final class PinkVoiceModel: ObservableObject {
 
     /// 抓取曲线快照时，实时分析历史走到了哪里。
     private var replayCurveSourceLatestNs: Int64 = 0
+
+    /// 这份**快照**本身的数据时刻（快照里最后一个点的时刻）。
+    ///
+    /// 跟 [replayCurveSourceLatestNs]（上一次回放时的实时时刻）不是一回事 ——
+    /// 复用快照时要把快照挪到当前位置，挪多远得按它自己的源时刻算。
+    private var replayCurveSnapshotLatestNs: Int64 = 0
 
     /// 抓取快照时的窗口长度；窗口设置变了就不能复用旧快照。
     private var replayCurveWindowSeconds: Int = 0
@@ -609,6 +625,13 @@ final class PinkVoiceModel: ObservableObject {
         }
 
         analyzer.suspended = true
+        // 横轴的右边界钉在**此刻**（墙钟坐标）——
+        // 冻结期间曲线就停在这里，不跟着墙钟往左滑。
+        // 跟冻结前是连续的（同一个口径），不会有跳变。
+        curveFreezeAnchorNs = AudioEngine.nowNs() - curveTimeShift.get()
+        #if DEBUG
+        print("[PVDiag] freeze pinned at \(curveFreezeAnchorNs ?? -1) shift=\(curveTimeShift.get())")
+        #endif
         let until = Date().addingTimeInterval(Double(durationMs) / 1000.0)
         referenceNoteUntil = until
 
@@ -665,6 +688,10 @@ final class PinkVoiceModel: ObservableObject {
                 }
                 self.analyzer.suspended = false
                 self.referenceNoteUntil = nil
+                // 锚点**先不放开** —— 采集线程还要算新的平移量
+                // （那一步在采集线程里，解冻和改平移量必须原子）。
+                // 等平移量真的换了（`refreshReadouts` 里察觉到）再放开，
+                // 否则中间会有一帧用旧的平移量画 → 曲线跳一下。
                 #if DEBUG
                 print("[PVDiag] note end mediaPath=\(usesMediaPath) shift=\(self.curveTimeShift.get()) now=\(AudioEngine.nowNs())")
                 #endif
@@ -722,6 +749,20 @@ final class PinkVoiceModel: ObservableObject {
         // 之前只能靠手点 —— 改一版就要重新装一次，
         // 而且「点在哪」「点的时机」每次都不一样，没法复现。
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("-PVDebugAutoReplay") {
+            // 自动连播**两次**回放 —— 第二次游标位置不对就是这里查出来的。
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                self?.start()
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                print("[PVDiag] replay #1 -> \(self?.startReplay() ?? false)")
+                try? await Task.sleep(nanoseconds: 9_000_000_000)
+                print("[PVDiag] replay #2 -> \(self?.startReplay() ?? false)")
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                print("[PVDiag] cursorStart=\(self?.replayCursorStart ?? -1) " +
+                      "anchor=\(self?.replayFreezeNs ?? -1)")
+            }
+        }
         if let i = args.firstIndex(of: "-PVDebugAutoNote"), i + 1 < args.count,
            let midi = Int32(args[i + 1]) {
             Task { @MainActor [weak self] in
@@ -929,6 +970,8 @@ final class PinkVoiceModel: ObservableObject {
             // 同 `stop()`：历史清了，待接续的冻结点也得清。
             pendingCurveShiftSourceNs = -1
             lastAnalysisSuspended = false
+            curveFreezeAnchorNs = nil
+            lastSeenTimeShiftNs = 0
             replayCurvePoints = []
             replayCurveAnchorNs = 0
             replayCurveSourceLatestNs = 0
@@ -974,6 +1017,7 @@ final class PinkVoiceModel: ObservableObject {
         replayCurvePoints = []
         replayCurveAnchorNs = 0
         replayCurveSourceLatestNs = 0
+        replayCurveSnapshotLatestNs = 0
         replayCurveWindowSeconds = 0
         curveTimeShift.set(0)
         curveTimeShiftNs = 0
@@ -1016,6 +1060,7 @@ final class PinkVoiceModel: ObservableObject {
         // 再拿它算平移量会把曲线整体推歪。
         pendingCurveShiftSourceNs = -1
         lastAnalysisSuspended = false
+        curveFreezeAnchorNs = nil
     }
 
     /// 要不要返听。
@@ -1122,14 +1167,21 @@ final class PinkVoiceModel: ObservableObject {
         let freshCurve = replayCurveSourceLatestNs == 0 || hasNewCurve || windowChanged
         if freshCurve {
             replayCurvePoints = curvePoints
-            replayCurveAnchorNs = AudioEngine.nowNs() - curveTimeShift.get()
+            // 锚点用**数据时间**（= 快照里最后一个点的时刻）——
+            // 回放画的是这批点，横轴的右边界必须跟它们**同一个口径**，
+            // 否则曲线整体偏一个「采集管线延迟」（几十毫秒），
+            // 游标（按窗口比例画的）就跟曲线对不上。
+            replayCurveAnchorNs = latestNs
+            replayCurveSnapshotLatestNs = latestNs
             replayCurveSourceLatestNs = latestNs
             replayCurveWindowSeconds = windowSeconds
         } else {
-            // 复用曲线快照时把它挪到当前的显示时刻；否则实时时间轴已经
+            // 复用曲线快照时把它挪到当前的位置；否则实时时间轴已经
             // 往前走了，旧锚点会让下一次恢复实时时叠出一段错位。
-            let displayNow = AudioEngine.nowNs() - curveTimeShift.get()
-            let delta = displayNow - replayCurveAnchorNs
+            //
+            // 位移量也用**数据时间**算（`latestNs` 和快照的源时刻都是数据时间）。
+            let displayNow = latestNs
+            let delta = displayNow - replayCurveSnapshotLatestNs
             if delta != 0 {
                 if !replayCurvePoints.isEmpty {
                     replayCurvePoints = replayCurvePoints.map {
@@ -1142,6 +1194,7 @@ final class PinkVoiceModel: ObservableObject {
                     }
                 }
                 replayCurveAnchorNs = displayNow
+                replayCurveSnapshotLatestNs = displayNow
             }
             replayCurveSourceLatestNs = latestNs
         }
@@ -1235,10 +1288,18 @@ final class PinkVoiceModel: ObservableObject {
     /// 停止回放（并把采集切回录音通道）。
     func stopReplay() {
         // 回放结束：把这段墙钟时间从显示时间轴里扣掉，曲线从冻结处续上。
+        //
+        // 锚点 `replayCurveAnchorNs` 是**数据时间**（快照里最后一个点的时刻），
+        // 所以这里的墙钟也要**扣掉分析延迟**，两边才同一个口径 ——
+        // 否则恢复后的第一帧会比冻结点早一个延迟（48.7 ms），
+        // 曲线会往回跳一截。
         if isReplaying, replayCurveAnchorNs > 0 {
-            let newShift = AudioEngine.nowNs() - replayCurveAnchorNs
+            let delayNs = Int64(analyzer.analysisDelayInputSamples)
+                * 1_000_000_000 / Int64(AudioSession.sampleRate)
+            let newShift = AudioEngine.nowNs() - delayNs - replayCurveAnchorNs
             curveTimeShift.set(newShift)
             curveTimeShiftNs = newShift
+            lastSeenTimeShiftNs = newShift
         }
         replayFreezeNs = nil
         replayProgress = 0
@@ -1647,6 +1708,21 @@ final class PinkVoiceModel: ObservableObject {
 
     /// 刷新界面读数。
     private func refreshReadouts() {
+        // 采集线程在解冻后算出新的平移量 —— 那一步跟「解冻」必须原子，
+        // 所以是在**采集线程**里做的（见 `handleSamples`）。
+        // 一旦平移量真的换了，说明冻结真的结束了，
+        // 这时候才把横轴的右边界放开（继续跟着墙钟走）。
+        let currentShift = curveTimeShift.get()
+        if currentShift != lastSeenTimeShiftNs {
+            lastSeenTimeShiftNs = currentShift
+            if curveFreezeAnchorNs != nil {
+                curveFreezeAnchorNs = nil
+                curveTimeShiftNs = currentShift
+                #if DEBUG
+                print("[PVDiag] freeze released, newShift=\(currentShift)")
+                #endif
+            }
+        }
         // 设置面板在前台：读数没人看得见，但回放状态的收尾对账还得继续，
         // 所以只跳过读数发布（见 `isSettingsSheetPresented` 的说明）。
         if isSettingsSheetPresented {

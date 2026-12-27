@@ -361,10 +361,9 @@ struct VoiceScreen: View {
                     frozenNowNs: model.replayFreezeNs,
                     replayProgress: model.isReplaying ? model.replayProgress : nil,
                     replayCursorStart: model.replayCursorStart,
-                    // 横轴右边界用**数据时间**（不是墙钟）——
-                    // 弹参考音时数据冻结，曲线要真的停住。
-                    // 绘制那一刻现取：30 fps，台阶只有一帧，看不出来。
-                    latestTimeNsProvider: { model.curveAnchorNs },
+                    nowShiftNs: model.curveTimeShiftNs,
+                    // 冻结期间把横轴右边界钉住 —— 弹参考音时曲线要真的停住。
+                    freezeAnchorNs: model.curveFreezeAnchorNs,
                     // 点左边的音名 → 播那个音（钢琴参考音）。
                     onNoteTap: { midi in model.playPianoNote(midi: midi) }
                 )
