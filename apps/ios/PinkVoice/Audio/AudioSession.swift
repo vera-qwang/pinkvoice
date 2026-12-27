@@ -64,6 +64,35 @@ enum AudioSession {
     /// 单独一个标志 —— `.playback` 是**类别**不是模式，塞不进 `currentMode`。
     private(set) static var isPlaybackMode = false
 
+    /// 我们强制过扬声器（听筒 → 扬声器）—— 粘性，直到耳机出现。
+    private static var forcedSpeakerOutput = false
+
+    /// 上次设置的输出覆盖；nil = 还没设过。
+    private static var appliedOutputOverride: AVAudioSession.PortOverride?
+
+    /// 设置输出端口覆盖 —— **只在需要变的时候才调用**。
+    ///
+    /// ## 为什么不能每次都调
+    ///
+    /// `overrideOutputAudioPort` 每调用一次都会触发一次**路由变化通知** →
+    /// 路由变化的处理里要**重启采集** → 重启会重新 `configure()` →
+    /// 又调一次 → **死循环**。
+    ///
+    /// 真机实测（iPhone 15 Pro Max + AirPods Pro）：路由在
+    /// `Speaker` 和 `BluetoothHFP` 之间**每 25 秒横跳一次**，
+    /// 每次横跳都要重启采集 —— 曲线也会跟着跳。
+    private static func applyOutputOverride(_ want: AVAudioSession.PortOverride) {
+        if let applied = appliedOutputOverride, applied == want { return }
+        do {
+            try AVAudioSession.sharedInstance().overrideOutputAudioPort(want)
+            appliedOutputOverride = want
+        } catch {
+            #if DEBUG
+            NSLog("[AudioSession] overrideOutputAudioPort failed: %@", "\(error)")
+            #endif
+        }
+    }
+
     static func configure(allowBluetooth: Bool) throws {
         let session = AVAudioSession.sharedInstance()
 
@@ -187,26 +216,31 @@ enum AudioSession {
             wiredOrWirelessHeadphone.contains($0.portType)
         }
         let usingReceiver = outputPorts.contains { $0.portType == .builtInReceiver }
-        // 先清掉上一次留下的覆盖（**这一步是解死锁的关键**）。
-        do {
-            try session.overrideOutputAudioPort(.none)
-        } catch {
-            #if DEBUG
-            NSLog("[AudioSession] clearOutputAudioPort failed: %@", "\(error)")
-            #endif
-        }
-        if !usingHeadphones && usingReceiver {
-            do {
-                try session.overrideOutputAudioPort(.speaker)
-            } catch {
-                #if DEBUG
-                NSLog("[AudioSession] overrideOutputAudioPort failed: %@", "\(error)")
-                #endif
-            }
+        // ## 决定要不要强制扬声器
+        //
+        // - 路由里有耳机 → `.none`（用耳机，别管系统选谁）；
+        // - 输出落在**听筒**上 → `.speaker`（外放）。
+        //   `.voiceChat` 按「打电话」理解，默认送听筒；
+        //   category 的 `.defaultToSpeaker` 一般能兜住，
+        //   但实测偶尔不生效（外放的声音从听筒出来，又小又闷）。
+        // - 已经是扬声器 → `.none`（交给 `.defaultToSpeaker`）。
+        //
+        // `forcedSpeaker` 是**粘性**的：强制过一次就保持，
+        // 直到耳机出现 —— 否则会在「听筒 ↔ 扬声器」之间来回翻。
+        if usingHeadphones {
+            forcedSpeakerOutput = false
+            applyOutputOverride(.none)
+        } else if forcedSpeakerOutput {
+            applyOutputOverride(.speaker)
+        } else if usingReceiver {
+            forcedSpeakerOutput = true
+            applyOutputOverride(.speaker)
+        } else {
+            applyOutputOverride(.none)
         }
         #if DEBUG
         NSLog("[AudioSession] output override: %@ (route=%@)",
-              (!usingHeadphones && usingReceiver) ? "speaker" : "none",
+              appliedOutputOverride.map { "\($0 == .speaker ? "speaker" : "none")" } ?? "none",
               outputPorts.map { "\($0.portName)" }.joined(separator: ","))
         #endif
         // 重新配置回录音会话，就离开了刚才可能处于的媒体播放通道。
@@ -290,6 +324,16 @@ enum AudioSession {
             case speaker
             /// 认不出来的设备。
             case other
+
+            /// 名字（诊断用：端到端测试要确认「确实跑在蓝牙路由上」）。
+            var name: String {
+                switch self {
+                case .bluetooth: return "bluetooth"
+                case .wired: return "wired"
+                case .speaker: return "speaker"
+                case .other: return "other"
+                }
+            }
         }
 
         /// 类型。

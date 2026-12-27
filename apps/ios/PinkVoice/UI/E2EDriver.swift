@@ -40,7 +40,11 @@ enum E2E {
         var tag: String          // 标记（"before-freeze" / "after-freeze" / …）
         var latestTimeNs: Int64  // 历史里最后一个点的时刻
         var shift: Int64         // 显示时间轴的平移量
-        var freezeAnchor: Int64? // 冻结锚点（nil = 没冻结）
+        /// 冻结锚点；**−1 = 没冻结**。
+        ///
+        /// 用 −1 而不是 `nil`：`JSONEncoder` 默认**省略** nil 字段，
+        /// 下标按名字取会 KeyError。
+        var freezeAnchor: Int64
         var axisEndNs: Int64     // 横轴右边界（= 现在用的那个锚点）
         var newestPointX: Double?// 最新数据点在画布上的 x（0~1）
         var cursorX: Double?     // 回放游标的 x（0~1）
@@ -50,6 +54,7 @@ enum E2E {
         var outputOffsetNs: Int64 // 输出延迟补偿（纳秒）
         var replaying: Bool
         var running: Bool        // 采集是不是开着（停止后历史会被重置）
+        var routeKind: String    // 当前输出设备的种类（speaker / bluetooth / …）
         /// **实时**轴的右边界（忽略回放冻结）——
         /// 用来验「回放冻结的轴 == 实时轴」（点回放不跳）。
         var liveAxisEndNs: Int64
@@ -187,8 +192,12 @@ enum E2E {
             model.playPianoNote(midi: 60)
             await sleep(0.2)
             recorder.mark("frozen", model)
-            for i in 0..<8 {
-                await sleep(0.08)
+            // 采样要**比参考音短**（C4 是 0.6 秒）——
+            // 否则最后几个采样已经落在「音放完、冻结结束」之后，
+            // 判据会误报「冻结期间数据在动」。
+            // 真正的判据是「冻结锚点还在不在」，见 tools/e2e_verify.py。
+            for i in 0..<10 {
+                await sleep(0.05)
                 recorder.mark("frozen\(i)", model)
             }
             await capture(model, dir: dir, name: "frozen")
@@ -366,7 +375,7 @@ enum E2E {
                 tag: tag,
                 latestTimeNs: model.analyzerLatestTimeNs,
                 shift: model.curveTimeline.shift,
-                freezeAnchor: model.curveTimeline.freezeAnchor,
+                freezeAnchor: model.curveTimeline.freezeAnchor ?? -1,
                 axisEndNs: model.curveAxisEndNs,
                 newestPointX: model.curveNewestPointXRatio,
                 cursorX: model.curveCursorXRatio,
@@ -376,6 +385,7 @@ enum E2E {
                 outputOffsetNs: model.curveOutputOffsetNs,
                 replaying: model.isReplaying,
                 running: model.state.isRunning,
+                routeKind: model.output.kind.name,
                 liveAxisEndNs: model.curveLiveAxisEndNs,
                 replayAnchorLiveAxisNs: model.replayAnchorLiveAxisNs
             )

@@ -138,16 +138,29 @@ def check_a3(c: Check, d: Path, ev):
 
 
 def check_b_freeze(c: Check, d: Path, ev, prefix):
-    """B 组：冻结期间曲线必须完全不动。"""
+    """B 组：冻结期间曲线必须完全不动。
+
+    ## 「冻结期间」怎么界定
+    用**冻结锚点还在不在**（`freezeAnchor != -1`）——
+    那是权威信号：锚点被放开 = 冻结结束（参考音放完了）。
+
+    不能只看「采样标签是 frozen*」——
+    参考音只有 0.6 秒，采样窗口比它长的话，
+    最后几个采样已经落在冻结结束之后，会误报「数据在动」。
+    （扬声器路径上冻结看起来更长，是因为那条路要重建引擎，
+    恢复被推迟了几百毫秒 —— 不是冻结更久。）
+    """
     frozen = [e for e in ev if e["tag"].startswith("frozen")]
-    if len(frozen) < 3:
-        c.add(f"{prefix} 冻结期间数据不动", False, "样本太少")
+    active = [e for e in frozen if e.get("freezeAnchor", -1) >= 0]
+    if len(active) < 3:
+        c.add(f"{prefix} 冻结期间数据不动", False,
+              f"冻结期的样本太少（{len(active)}/{len(frozen)}）")
         return
-    latest = {e["latestTimeNs"] for e in frozen}
-    axis = {e["axisEndNs"] for e in frozen}
-    x = {round(e["newestPointX"], 9) for e in frozen if e.get("newestPointX") is not None}
+    latest = {e["latestTimeNs"] for e in active}
+    axis = {e["axisEndNs"] for e in active}
+    x = {round(e["newestPointX"], 9) for e in active if e.get("newestPointX") is not None}
     c.add(f"{prefix} 冻结期间 latestTimeNs 不变", len(latest) == 1,
-          f"取值 {len(latest)} 个")
+          f"取值 {len(latest)} 个（{len(active)} 个样本）")
     c.add(f"{prefix} 冻结期间横轴右边界不变", len(axis) == 1, f"取值 {len(axis)} 个")
     c.add(f"{prefix} 冻结期间数据点位置不变", len(x) == 1, f"取值 {len(x)} 个")
 
@@ -169,8 +182,10 @@ def check_b_resume(c: Check, d: Path, ev, prefix):
     # 平移量必须 >= 0（不能倒退）
     c.add(f"{prefix} 平移量非负", after["shift"] >= 0, f"shift={after['shift']}")
     # 冻结点必须已经放开
-    c.add(f"{prefix} 冻结点已放开", after.get("freezeAnchor") is None,
-          f"freezeAnchor={after.get('freezeAnchor')}")
+    # （`freezeAnchor` 用 −1 表示「没冻结」—— JSONEncoder 会省略 nil 字段，
+    #  所以事件里统一用 −1，见 E2EDriver 的 Event 定义。）
+    anchor = after.get("freezeAnchor", -1)
+    c.add(f"{prefix} 冻结点已放开", anchor < 0, f"freezeAnchor={anchor}")
 
 
 def check_b5_no_permanent_freeze(c: Check, d: Path, ev):
@@ -389,7 +404,20 @@ SCENARIOS = {
     "C2": [check_c_replay, check_monotonic],
     "C5": [check_c_replay, check_c5_twice, check_monotonic],
     "C6": [check_c6_resume, check_monotonic],
+    # 蓝牙路径：除了时间轴的不变量，还要确认**确实跑在蓝牙路由上**
+    # —— 不然测了半天测的是扬声器，白测。
+    "BT": [lambda c, d, e: check_route_is_bluetooth(c, d, e),
+           lambda c, d, e: check_b_freeze(c, d, e, "BT"),
+           lambda c, d, e: check_b_resume(c, d, e, "BT"),
+           check_c_replay, check_monotonic],
 }
+
+
+def check_route_is_bluetooth(c: Check, d: Path, ev):
+    """BT 场景必须真的跑在蓝牙路由上。"""
+    kinds = {e.get("routeKind") for e in ev if e.get("routeKind")}
+    c.add("BT 场景跑在蓝牙路由上", kinds == {"bluetooth"},
+          f"路由种类 = {sorted(kinds)}")
 
 
 def main():
