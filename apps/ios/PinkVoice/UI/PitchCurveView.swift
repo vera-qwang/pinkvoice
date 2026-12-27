@@ -144,8 +144,32 @@ struct PitchCurveView: View {
     /// 游标在绘图区里的起点（0...1）。实际录音短于设置窗口时，曲线只占右侧。
     var replayCursorStart: Double = 0
 
-    /// 回放结束时累计的显示时间轴平移量（纳秒）；实时画面用 `now - shift`。
-    var nowShiftNs: Int64 = 0
+    /// 曲线的**右边界**时刻（纳秒）—— **数据时间**，不是墙钟。
+    ///
+    /// ## 为什么不用墙钟
+    ///
+    /// 墙钟一直在走，而数据是**冻结**的（弹参考音时不写历史、
+    /// AI 说话时不采集）。用墙钟当右边界，冻结的曲线就会**一直往左滑** ——
+    /// 看着像「曲线没停住」，其实数据一动没动。
+    ///
+    /// Android 那边也是拿**数据时间**当右边界
+    /// （`PitchCurve.kt`：`endNs = history.latestTimeNs - offsetMs`）。
+    ///
+    /// 换成数据时间还有两个附带的好处：
+    ///
+    /// - 右端不再有「数据比墙钟慢一截」的台阶 ——
+    ///   原来要靠「把右边缘填满」那套中位数填充来补，现在天然就在边缘；
+    /// - 曲线和读数卡（`currentHz`，取的就是 `sampleAt(latestTimeNs)`）
+    ///   说的是同一个时刻，不会各说各话。
+    ///
+    /// ## 为什么是**闭包**而不是一个值
+    ///
+    /// 曲线是 30 fps 重绘的，而锚点要是跟着数据走（每 21 ms 一格），
+    /// 7 px 的台阶会肉眼可见。取值放在**绘制那一刻**现取，
+    /// 台阶就只有一帧（33 ms）→ 2.3 px，看不出来。
+    ///
+    /// （`pointsProvider` 也是同样的做法 —— 绘制时才取点。）
+    var latestTimeNsProvider: () -> Int64 = { 0 }
 
     /// 点左边的音名时的回调（参数是 MIDI 号）。
     ///
@@ -186,14 +210,23 @@ struct PitchCurveView: View {
             // 不限速就是每秒 120 次重画 —— 曲线用不着那么快，
             // 而且每次都要重排 600 多个点的路径。
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                layers(nowNs: AudioEngine.nowNs() - nowShiftNs, frameDate: context.date)
+                layers(nowNs: anchorNowNs(), frameDate: context.date)
             }
         } else {
             // 停止监听：不重绘，留最后一帧。
             //
             // 空转的心跳在真机上很贵（Android 那边实测过：能吃掉 90% CPU）。
-            layers(nowNs: AudioEngine.nowNs() - nowShiftNs, frameDate: nil)
+            layers(nowNs: anchorNowNs(), frameDate: nil)
         }
+    }
+
+    /// 横轴的右边界（数据时间）。
+    ///
+    /// 还没有任何数据时（刚启动、还没开始监听）退回墙钟 ——
+    /// 那时候画出来的本来就是空画面，别把坐标轴弄坏。
+    private func anchorNowNs() -> Int64 {
+        let latest = latestTimeNsProvider()
+        return latest > 0 ? latest : AudioEngine.nowNs()
     }
 
     /// 两层叠加：静态的坐标轴 + 动态的曲线。

@@ -152,6 +152,17 @@ final class PinkVoiceModel: ObservableObject {
     /// 读也是主线程 → 不需要加锁。
     private(set) var curvePoints: [CurvePoint] = []
 
+    /// 曲线的**右边界**时刻（纳秒）—— **数据时间**。
+    ///
+    /// = 历史里最后一条记录的显示时刻。
+    /// 画曲线时用它当横轴的右边界（Android 那边也是这么画的）——
+    /// 用墙钟的话，数据冻结时曲线会一直往左滑，看着像「没停住」。
+    ///
+    /// **现取**（不是 @Published）：曲线是 30 fps 重绘的，
+    /// 值跟着数据走（每 21 ms 一格）—— 7 px 的台阶会肉眼可见，
+    /// 现取的话台阶只有一帧（2.3 px），看不出来。
+    var curveAnchorNs: Int64 { analyzer.latestTimeNs() }
+
     /// 当前频率（Hz）。0 = 没检出。
     @Published private(set) var currentHz: Double = 0
 
