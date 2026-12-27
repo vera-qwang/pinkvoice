@@ -143,29 +143,6 @@ enum AudioSession {
             mode: mode,
             options: options
         )
-        // **`.voiceChat` 会把输出默认送到听筒**（它按"打电话"理解）。
-        //
-        // `.defaultToSpeaker` 在这个模式下不保证生效 —— 真机上表现为
-        // 外放时声音从听筒出来（又小又闷），插上耳机反而正常。
-        // 所以显式覆盖一次：没耳机 → 强制扬声器；有耳机 → 还原。
-        let wiredOrWirelessHeadphone: Set<AVAudioSession.Port> = [
-            .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio,
-        ]
-        let usingHeadphones = session.currentRoute.outputs.contains {
-            wiredOrWirelessHeadphone.contains($0.portType)
-        }
-        do {
-            try session.overrideOutputAudioPort(usingHeadphones ? .none : .speaker)
-            #if DEBUG
-            NSLog("[AudioSession] overrideOutputAudioPort: %@",
-                  usingHeadphones ? "none" : "speaker")
-            #endif
-        } catch {
-            #if DEBUG
-            NSLog("[AudioSession] overrideOutputAudioPort failed: %@", "\(error)")
-            #endif
-        }
-
         try session.setPreferredSampleRate(sampleRate)
         // 缓冲越小延迟越低，但太小会频繁丢样。
         // 20 ms 是个折中：够小，返听跟手；够大，蓝牙也能稳定跑。
@@ -181,6 +158,57 @@ enum AudioSession {
         // 兜底在 `AudioEngine` 里：把大块切成 1024 帧的小块喂分析。
         try session.setPreferredIOBufferDuration(0.005)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
+
+        // ## 输出端口：只在**真的是听筒**时才强制扬声器
+        //
+        // `.voiceChat` 按「打电话」理解，默认把输出送到**听筒**。
+        // category 的 `.defaultToSpeaker` 已经能兜住「没有耳机时用扬声器」，
+        // 但这个模式下它不总是生效 —— 真机上出现过外放的声音从听筒出来
+        //（又小又闷）。所以这里再兜一层。
+        //
+        // ### ⚠️ 判断依据必须是「当前输出是不是听筒」，**不能**是「有没有耳机」
+        //
+        // `overrideOutputAudioPort(.speaker)` 是**粘性**的：
+        // 一旦设上，路由就被钉死在扬声器上 —— 即使蓝牙耳机已经连上，
+        // `currentRoute.outputs` 里也只有扬声器，
+        // 于是「有没有耳机」的判断永远为假 → 永远不清这个覆盖 →
+        // **耳机连上了也还是外放**（死锁）。
+        //
+        // 真机实测：连着 Galaxy Buds Pro，连续启动两次 App，
+        // 一次路由是 `BluetoothHFP`、一次是 `Speaker` —— 就是这个死锁。
+        //
+        // 所以：**先无条件清掉覆盖**，让系统按「有耳机用耳机」自己选；
+        // 只有当输出**落在听筒上**（说明确实没有耳机可用）时才强制扬声器。
+        let wiredOrWirelessHeadphone: Set<AVAudioSession.Port> = [
+            .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio,
+        ]
+        let outputPorts = session.currentRoute.outputs
+        let usingHeadphones = outputPorts.contains {
+            wiredOrWirelessHeadphone.contains($0.portType)
+        }
+        let usingReceiver = outputPorts.contains { $0.portType == .builtInReceiver }
+        // 先清掉上一次留下的覆盖（**这一步是解死锁的关键**）。
+        do {
+            try session.overrideOutputAudioPort(.none)
+        } catch {
+            #if DEBUG
+            NSLog("[AudioSession] clearOutputAudioPort failed: %@", "\(error)")
+            #endif
+        }
+        if !usingHeadphones && usingReceiver {
+            do {
+                try session.overrideOutputAudioPort(.speaker)
+            } catch {
+                #if DEBUG
+                NSLog("[AudioSession] overrideOutputAudioPort failed: %@", "\(error)")
+                #endif
+            }
+        }
+        #if DEBUG
+        NSLog("[AudioSession] output override: %@ (route=%@)",
+              (!usingHeadphones && usingReceiver) ? "speaker" : "none",
+              outputPorts.map { "\($0.portName)" }.joined(separator: ","))
+        #endif
         // 重新配置回录音会话，就离开了刚才可能处于的媒体播放通道。
         // （之前 recover 完一直忘了清，导致下一次 stopReplay 走错分支。）
         isPlaybackMode = false

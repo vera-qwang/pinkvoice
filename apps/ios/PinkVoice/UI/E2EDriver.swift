@@ -168,6 +168,47 @@ enum E2E {
                 recorder.mark("after-replay2", model)
             }
 
+        // —— 组 B/C：蓝牙路径 ——
+        //
+        // 蓝牙下的时间轴和扬声器**不一样**：
+        // - 采样率变成 16 kHz（HFP）；
+        // - 链路上多出几十到几百毫秒的延迟，
+        //   而 iOS 报的 `outputLatency` **不含**这部分（实测还是 10 ms）；
+        // - 采集块大小也可能变。
+        //
+        // 所以要单独跑一遍，确认「蓝牙下曲线照样是匀速的、
+        // 冻结照样停得住、回放游标照样对得上」。
+        case "BT":
+            model.start()
+            await sleep(2.5)
+            recorder.mark("before", model)
+            await capture(model, dir: dir, name: "before")
+            // 冻结（弹参考音）
+            model.playPianoNote(midi: 60)
+            await sleep(0.2)
+            recorder.mark("frozen", model)
+            for i in 0..<8 {
+                await sleep(0.08)
+                recorder.mark("frozen\(i)", model)
+            }
+            await capture(model, dir: dir, name: "frozen")
+            await sleep(1.5)
+            recorder.mark("after", model)
+            // 回放
+            await sleep(1.5)
+            _ = model.startReplay()
+            recorder.mark("replay-start", model)
+            for i in 0..<44 {
+                await sleep(0.25)
+                recorder.mark("replay1-\(i)", model)
+            }
+            await capture(model, dir: dir, name: "replay")
+            model.stopReplay()
+            recorder.mark("replay-stopped", model)
+            await sleep(1.5)
+            recorder.mark("after-replay", model)
+            await capture(model, dir: dir, name: "after-replay")
+
         // —— 组 D：交叉场景 ——
         case "D1":
             model.start()
