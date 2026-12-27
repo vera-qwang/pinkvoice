@@ -284,6 +284,18 @@ enum AudioSession {
         }
     }
 
+    /// **输出延迟**（毫秒）—— 写进去到耳朵听见，中间那段。
+    ///
+    /// 曲线的横轴右边界要减掉它，右边界才对得上「**你现在听到**」的声音
+    /// （Android 的 `autoOffsetMs` 是同一个意思）。
+    ///
+    /// ⚠️ iOS 没有 Android 那种实测值（`AudioTimestamp`），
+    /// 系统报的数字在蓝牙链路上**可能偏小** ——
+    /// 它至少不会让曲线「抢跑」，也不会引入跳动。
+    static var outputLatencyMs: Double {
+        AVAudioSession.sharedInstance().outputLatency * 1000
+    }
+
     /// 采集 + 播放的固有延迟（毫秒）—— **估计值**。
     ///
     /// ## 为什么只是估计

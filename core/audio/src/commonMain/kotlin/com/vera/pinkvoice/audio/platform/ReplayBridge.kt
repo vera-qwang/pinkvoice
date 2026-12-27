@@ -103,12 +103,27 @@ class ReplayBridge(
      */
     fun beginReplay(seconds: Int): Int {
         val want = seconds.coerceIn(1, 30) * sampleRate * 2
-        val available = recorder.availableBytes()
-        val size = minOf(want, available)
-        if (size <= 0) return 0
+        // ⚠️ **必须夹到窗口大小**（Android 那边也是 `coerceAtMost(windowBytes)`）——
+        // 录音环能存 30 秒，比窗口长得多；
+        // 不夹的话 `size - available` 会是负数 → 拷贝越界 → 崩。
+        val available = recorder.availableBytes().coerceAtMost(want)
+        if (available <= 0) return 0
 
+        // **补满整个窗口**（录音不够长时，前面补静音）——
+        // 跟 Android 的 `snapshotRecent(data, windowBytes - available, available)`
+        // 同一套做法。
+        //
+        // ## 为什么
+        //
+        // 回放的**游标是从窗口最左端扫到最右端**的（Android 那样，
+        // iOS 现在也是）。如果音频只占窗口的后半段，
+        // 游标扫过前半段时**还没有声音** —— 游标和声音对不上。
+        //
+        // 补静音之后：游标 0% 对应窗口最左端（此刻是静音），
+        // 音频开始的地方正好对上录音实际开始的地方。
+        val size = want
         val snapshot = ByteArray(size)
-        val got = recorder.snapshotRecent(snapshot, 0, size)
+        val got = recorder.snapshotRecent(snapshot, size - available, available)
         if (got <= 0) return 0
 
         // 顺便量一下这段录音的**峰值** —— 回放要做响度归一化时要用。
@@ -116,7 +131,10 @@ class ReplayBridge(
         // 为什么要量：麦克风的原始电平差别很大（安静地唱可能只有 -45 dBFS，
         // 对着手机唱能到 -12 dBFS）。固定增益要么不够响、要么爆音；
         // 按峰值归一到固定电平，任何音量唱出来回放都一样响。
-        val stats = peakAndRmsOfPcm16(snapshot, got)
+        //
+        // ⚠️ **只量有声音的那一段**（末尾 `available` 字节）——
+        // 前面补的静音会让峰值算成 0，回放增益就没了。
+        val stats = peakAndRmsOfPcm16(snapshot, available, size - available)
         snapshotPeak = stats.first
         snapshotRms = stats.second
 
@@ -124,7 +142,12 @@ class ReplayBridge(
         if (start < 0) return 0
         lastSnapshot = snapshot
         isPlaying = true
-        return got
+        // 返回**整个窗口**的字节数（不是 `got`）——
+        // 游标的进度是「已播帧数 / 快照总帧数」，
+        // 分母必须是**真正在播的那一段**（含前面补的静音），
+        // 否则游标会比声音快一大截（实测：10 秒窗口只录了 2.5 秒，
+        // 游标 2.7 秒就走到头，而声音还在放前面的静音）。
+        return size
     }
 
     /**
@@ -159,13 +182,19 @@ class ReplayBridge(
     var snapshotRms: Float = 0f
         private set
 
-    /** PCM16 小端缓冲的（绝对值峰值, RMS），都归一到 0..1。 */
-    private fun peakAndRmsOfPcm16(buf: ByteArray, n: Int): Pair<Float, Float> {
+    /**
+     * PCM16 小端缓冲的（绝对值峰值, RMS），都归一到 0..1。
+     *
+     * @param buf 缓冲。
+     * @param n 扫描多少个字节。
+     * @param off 起始字节下标（补静音时要从真正有声音的那一段算）。
+     */
+    private fun peakAndRmsOfPcm16(buf: ByteArray, n: Int, off: Int = 0): Pair<Float, Float> {
         var peak = 0
         var sumSquares = 0.0
         var count = 0
-        var i = 0
-        while (i + 1 < n) {
+        var i = off
+        while (i + 1 < off + n) {
             val u = (buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)
             val v = u.toShort().toInt()
             val a = if (v < 0) -v else v

@@ -514,11 +514,74 @@ final class AudioEngine: @unchecked Sendable {
         return AVAudioFrameCount(max(64, frames))
     }
 
+    #if DEBUG
+    /// 端到端测试：把送进来的样本换成**合成的颤音**。
+    ///
+    /// 见 `handle(buffer:)` 里的说明。
+    var e2eSyntheticTone = false
+
+    /// 合成音源的载波相位（跨块连续，不然会有咔哒声）。
+    private var e2eSyntheticPhase: Double = 0
+
+    /// 合成音源的**颤音**相位（和载波分开走）。
+    private var e2eSyntheticModPhase: Double = 0
+
+    /// 合成一段 220 Hz 的颤音。
+    ///
+    /// ## 颤音要用**相位调制**
+    ///
+    /// `sin(2π·f(t)·t)` 的瞬时频率是 `f(t) + t·f'(t)` ——
+    /// 第二项随时间**线性增长**，那是 chirp 不是颤音
+    /// （实测：那样写出来的曲线是上蹿下跳的尖刺）。
+    ///
+    /// 正确写法：`θ = 2πf₀·t + A·sin(2πf_v·t)`，瞬时频率有界。
+    private func syntheticBlock(frameCount: Int) -> [Float] {
+        let step = 1.0 / Double(AudioSession.sampleRate)
+        let twoPi = 2.0 * Double.pi
+        var carrier = e2eSyntheticPhase
+        var mod = e2eSyntheticModPhase
+        var out = [Float](repeating: 0, count: frameCount)
+        for i in 0..<frameCount {
+            // 220 Hz 基频，±10 Hz 的颤音（0.7 Hz）——
+            // 曲线应该是一条**慢慢摆动的横线**，一眼能看出对不对。
+            let value = 0.30 * (0.82 + 0.18 * sin(twoPi * 0.5 * carrier))
+                * sin(twoPi * 220.0 * carrier + 14.0 * sin(twoPi * 0.7 * mod))
+            out[i] = Float(value)
+            carrier += step
+            mod += step
+        }
+        e2eSyntheticPhase = carrier
+        e2eSyntheticModPhase = mod
+        return out
+    }
+    #endif
+
     /// 处理一块采集到的音频。
     private func handle(buffer: AVAudioPCMBuffer) {
         guard let converter = currentConverter(for: buffer.format) else { return }
-        guard let (samples, frameCount) = converter.convert(buffer) else { return }
+        guard let (rawSamples, frameCount) = converter.convert(buffer) else { return }
         guard frameCount > 0 else { return }
+
+        #if DEBUG
+        // —— 端到端测试用的**合成音源** ——
+        //
+        // 真机上麦克风可能什么都收不到（实测环境响度 -132 dB），
+        // 那样曲线是空的、截图验不了任何东西。
+        //
+        // 这里在**最上游**把样本换成合成的颤音 —— 录音环和分析**拿到的是同一份**，
+        // 所以回放时放出来的也是这段音（游标对不对声音，才验得了）。
+        //
+        // 时间戳、块大小、整条管线一步都不改。
+        #endif
+        // `samples` 必须在 `#if DEBUG` **外面**声明 ——
+        // 声明放里面的话，Release 构建里这个变量根本不存在 → 编译不过。
+        // （`tools/typecheck_ios_swift.py` 抓到的就是这个。）
+        var samples = rawSamples
+        #if DEBUG
+        if e2eSyntheticTone {
+            samples = syntheticBlock(frameCount: frameCount)
+        }
+        #endif
 
         #if DEBUG
         diagRawFrames = Int(buffer.frameLength)

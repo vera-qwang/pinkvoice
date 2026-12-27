@@ -91,6 +91,9 @@ final class CurveTimelineBox: @unchecked Sendable {
     /// 待接续的冻结点（显示时刻）；−1 = 没有待接续的。
     private var pendingShiftSourceValue: Int64 = -1
 
+    /// **输出延迟**补偿（纳秒）—— 锁住的值，见模型的 `latchOutputLatency()`。
+    private var outputOffsetValue: Int64 = 0
+
     var shift: Int64 {
         lock.lock(); defer { lock.unlock() }
         return shiftValue
@@ -105,6 +108,24 @@ final class CurveTimelineBox: @unchecked Sendable {
     var pendingShiftSource: Int64 {
         lock.lock(); defer { lock.unlock() }
         return pendingShiftSourceValue
+    }
+
+    /// 输出延迟补偿（纳秒）。
+    ///
+    /// ## 为什么放在盒子里
+    ///
+    /// 它是**显示时间轴的一部分**（横轴右边界要减掉它），
+    /// 而且**采集线程**（钉冻结点时）也要读 ——
+    /// 放主线程的属性上就是数据竞争。
+    var outputOffset: Int64 {
+        lock.lock(); defer { lock.unlock() }
+        return outputOffsetValue
+    }
+
+    /// 锁住一个新的输出延迟值。
+    func setOutputOffset(_ value: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        outputOffsetValue = value
     }
 
     /// 记下待接续的冻结点。

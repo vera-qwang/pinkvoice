@@ -150,6 +150,8 @@ struct PitchCurveView: View {
     /// 采集线程换平移量之后要派回主线程才更新 @Published，
     /// 中间会**落后一帧**：那一帧用旧平移量算右边界 → 曲线跳一下。
     var shiftProvider: () -> Int64 = { 0 }
+    /// 输出延迟补偿（纳秒）—— 让横轴右边界对应「你现在听到」的那一刻。
+    var outputOffsetProvider: () -> Int64 = { 0 }
 
     /// 冻结时的横轴右边界（纳秒）；nil = 没冻结。
     ///
@@ -222,10 +224,15 @@ struct PitchCurveView: View {
 
     /// 横轴的右边界。
     ///
-    /// 冻结时钉在 `freezeAnchorNs`（不动）；否则按墙钟走（匀速、顺滑）。
+    /// 冻结时钉在 `freezeAnchorNs`（不动）；否则按墙钟走（匀速、顺滑），
+    /// 再减掉**输出延迟**（让右边界对应「你现在听到」的那一刻）。
+    ///
+    /// ⚠️ 这三个公式（实时 / 冻结 / 回放）**必须完全一致**，
+    /// 否则从一种状态切到另一种时曲线会跳一截。
+    /// 模型的 `curveAxisEndNs` 是同一套公式的诊断版本。
     private func anchorNowNs() -> Int64 {
         if let frozen = freezeAnchorProvider() { return frozen }
-        return AudioEngine.nowNs() - shiftProvider()
+        return AudioEngine.nowNs() - shiftProvider() - outputOffsetProvider()
     }
 
     /// 两层叠加：静态的坐标轴 + 动态的曲线。
