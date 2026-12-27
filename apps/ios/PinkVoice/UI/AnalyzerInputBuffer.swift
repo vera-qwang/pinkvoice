@@ -58,20 +58,85 @@ final class AudioThreadDiag: @unchecked Sendable {
 ///
 /// 采集回调在音频线程、回放结束在主线程序列化；用锁包一层，
 /// 让音频线程提交分析时间戳时能读到同一个值。
-final class CurveTimeShift: @unchecked Sendable {
+/// 曲线显示时间轴的状态 —— **音频线程写、界面读**。
+///
+/// ## 为什么单独一个盒子
+///
+/// 这三样东西是**一起**变、必须**原子**地变的：
+///
+/// | | 谁写 | 谁读 |
+/// |---|---|---|
+/// | `shift` | 音频线程（解冻时换新的） | 界面（算横轴右边界） |
+/// | `freezeAnchor` | 音频线程（挂起时钉住、解冻后放开） | 界面（冻结时右边界钉住） |
+/// | `pendingShiftSource` | 音频线程 + 主线程（都可能是冻结点） | 音频线程 |
+///
+/// 拆成 @Published 或者几个裸变量都不行：
+///
+/// - @Published 音频线程写不了；
+/// - 裸变量跨线程写就是数据竞争；
+/// - 分开更新会出现「换了平移量但还没放开锚点」的中间态 ——
+///   那一帧用旧平移量画，曲线会跳一下。
+///
+/// 所以收拢成一个**带锁的盒子**，并且提供一个**一次做完**的方法
+/// （`commitShift`）—— 换平移量、清待接续、放开锚点，**在同一步里**。
+final class CurveTimelineBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var ns: Int64 = 0
 
-    func get() -> Int64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return ns
+    /// 显示时间轴的累计平移量（纳秒）。
+    private var shiftValue: Int64 = 0
+
+    /// 冻结期间横轴的右边界（纳秒）；−1 = 没冻结。
+    private var freezeAnchorValue: Int64 = -1
+
+    /// 待接续的冻结点（显示时刻）；−1 = 没有待接续的。
+    private var pendingShiftSourceValue: Int64 = -1
+
+    var shift: Int64 {
+        lock.lock(); defer { lock.unlock() }
+        return shiftValue
     }
 
-    func set(_ value: Int64) {
-        lock.lock()
-        ns = max(0, value)
-        lock.unlock()
+    /// 冻结锚点；nil = 没冻结。
+    var freezeAnchor: Int64? {
+        lock.lock(); defer { lock.unlock() }
+        return freezeAnchorValue >= 0 ? freezeAnchorValue : nil
+    }
+
+    var pendingShiftSource: Int64 {
+        lock.lock(); defer { lock.unlock() }
+        return pendingShiftSourceValue
+    }
+
+    /// 记下待接续的冻结点。
+    func setPendingShiftSource(_ value: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        pendingShiftSourceValue = value
+    }
+
+    /// 钉住 / 放开冻结锚点。
+    ///
+    /// - Parameter value: 钉住用的时刻；nil = 放开。
+    func setFreezeAnchor(_ value: Int64?) {
+        lock.lock(); defer { lock.unlock() }
+        freezeAnchorValue = value ?? -1
+    }
+
+    /// 换平移量 —— **一次做完**：换平移量、清待接续、放开冻结锚点。
+    ///
+    /// 这三件事必须原子：中间态会让界面有一帧用旧平移量画 → 曲线跳一下。
+    func commitShift(_ value: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        shiftValue = max(0, value)
+        pendingShiftSourceValue = -1
+        freezeAnchorValue = -1
+    }
+
+    /// 整体复位（重新开始监听时）。
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        shiftValue = 0
+        freezeAnchorValue = -1
+        pendingShiftSourceValue = -1
     }
 }
 

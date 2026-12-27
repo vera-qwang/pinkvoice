@@ -144,8 +144,12 @@ struct PitchCurveView: View {
     /// 游标在绘图区里的起点（0...1）。实际录音短于设置窗口时，曲线只占右侧。
     var replayCursorStart: Double = 0
 
-    /// 回放结束时累计的显示时间轴平移量（纳秒）；实时画面用 `now - shift`。
-    var nowShiftNs: Int64 = 0
+    /// 显示时间轴的累计平移量（纳秒）；实时画面用 `now - shift`。
+    ///
+    /// **绘制那一刻现取**（不是 @Published）——
+    /// 采集线程换平移量之后要派回主线程才更新 @Published，
+    /// 中间会**落后一帧**：那一帧用旧平移量算右边界 → 曲线跳一下。
+    var shiftProvider: () -> Int64 = { 0 }
 
     /// 冻结时的横轴右边界（纳秒）；nil = 没冻结。
     ///
@@ -165,7 +169,7 @@ struct PitchCurveView: View {
     ///
     /// 墙钟 + 冻结锚点，两个都要：
     /// 平时用墙钟（匀速、顺滑），冻结时钉住（停住）。
-    var freezeAnchorNs: Int64? = nil
+    var freezeAnchorProvider: () -> Int64? = { nil }
 
     /// 点左边的音名时的回调（参数是 MIDI 号）。
     ///
@@ -220,8 +224,8 @@ struct PitchCurveView: View {
     ///
     /// 冻结时钉在 `freezeAnchorNs`（不动）；否则按墙钟走（匀速、顺滑）。
     private func anchorNowNs() -> Int64 {
-        if let freezeAnchorNs { return freezeAnchorNs }
-        return AudioEngine.nowNs() - nowShiftNs
+        if let frozen = freezeAnchorProvider() { return frozen }
+        return AudioEngine.nowNs() - shiftProvider()
     }
 
     /// 两层叠加：静态的坐标轴 + 动态的曲线。
