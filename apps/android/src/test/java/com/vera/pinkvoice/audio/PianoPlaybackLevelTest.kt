@@ -31,8 +31,8 @@ import kotlin.math.log10
  * ## 这里要钉住的东西
  *
  * - 播放电平必须留出余量（≥ 6 dB）
- * - 起音必须是**斜坡**（≥ 2 级台阶），不能一步到位
- * - `SoundPool` 的路数 ≥ 2，淡出时不会被 `play()` 抢断
+ * - 淡出必须是**平滑斜坡**（每级 ≤ 5%），不能是几个大台阶
+ * - `SoundPool` 的路数够多，淡出中的那一路不会被 `play()` 抢断
  */
 class PianoPlaybackLevelTest {
 
@@ -114,6 +114,31 @@ class PianoPlaybackLevelTest {
             "淡出在 $fadeEnd ms 才结束，但采样 $sampleEnd ms 就结束了 —— " +
                 "轨道停下来的时候输出还不是 0，就是一声「啪」",
             fadeEnd <= sampleEnd,
+        )
+    }
+
+    @Test
+    fun `SoundPool 的路数要够 —— 淡出中的那一路不能被抢断`() {
+        // `SoundPool.play()` 在池子满了的时候会**硬切最老的一路**（没有淡出）。
+        // 淡出上一个音的那 30 ms 里如果又来了点击，这一路就会被抢 ——
+        // 腰斩的淡出又是一声「咔」。
+        //
+        // 连点时最多有几路同时在淡出（一个淡出窗口 × 每秒几次点击），
+        // 所以 2 路不够 —— 现在是 8 路。
+        assertTrue(
+            "MAX_STREAMS=${PianoPlayer.MAX_STREAMS} 太少 —— " +
+                "淡出中的那一路会被 SoundPool 抢断（腰斩 = 一声咔）",
+            PianoPlayer.MAX_STREAMS >= 4,
+        )
+    }
+
+    @Test
+    fun `切音淡出要短到听不出延迟`() {
+        // 淡出是「切音」的一部分 —— 太长会让人觉得「按了没反应」。
+        // 30 ms 远低于人耳能分辨的点击延迟（约 100 ms）。
+        assertTrue(
+            "切音淡出 ${PianoPlayer.FADE_OUT_MS} ms 太长 —— 按下去会感觉迟钝",
+            PianoPlayer.FADE_OUT_MS in 5..60,
         )
     }
 
