@@ -82,16 +82,16 @@ class PianoPlayer private constructor(context: Context) {
     private var activeStreamId = 0
 
     /**
-     * 当前这一路的音量。
+     * 每一路当前的音量（streamId → 电平）。
+     *
+     * **必须按路记，不能用单个字段** —— 现在旧音淡出的同时新音已经在响了，
+     * 两路各有一条斜坡。
      *
      * 淡出要从**当前音量**往下压，不能按 1.0 算 ——
-     * 淡入还没走完就被打断时（连点），当前音量可能只有 0.2，
-     * 直接按 1.0 算的第一级就是 0.83：音量「跳」一下 = 一声咔。
-     *
-     * （同一时刻只有一路在响，所以一个字段就够：
-     *   切音时是「先把旧音淡掉、停了，再起新音」，两段不重叠。）
+     * 上一路可能已经被压到一半了，按 1.0 算的第一级就是 0.83：
+     * 音量「跳」一下 = 一声咔。
      */
-    private var activeGain = 0f
+    private val gains = HashMap<Int, Float>()
 
     /**
      * 跑包络（淡入 / 淡出）的线程。
@@ -248,21 +248,33 @@ class PianoPlayer private constructor(context: Context) {
         // **从当前音量往下压**，不能按 1.0 算 ——
         // 上一路可能已经被压到一半了，按 1.0 算的第一级就是 0.83：
         // 音量「跳」一下 = 一声咔。
-        val from = synchronized(lock) { activeGain }
+        val from = synchronized(lock) { gainOf(previous) }
         Log.i(
             TAG,
             "cut gen=$generation prev=$previous from=%.3f dur=${FADE_OUT_MS}ms".format(from),
         )
-        rampVolume(previous, generation, from, 0f, FADE_OUT_MS, FADE_OUT_STEPS)
-        handler.postDelayed({
-            synchronized(lock) {
-                if (playGeneration == generation) {
-                    pool.stop(previous)
-                    Log.i(TAG, "stop prev=$previous gen=$generation")
-                    activeStreamId = startStream(sampleId, generation, durationMs)
-                }
-            }
-        }, FADE_OUT_MS + 2)
+        // 旧音淡到 0，**但不 stop 它** —— 让它自己响完（音量是 0，静的）。
+        //
+        // ## 为什么不 stop
+        //
+        // `pool.stop()` 之后 `pool.play()` 要**重新启动 SoundPool 的静态轨道**
+        // （重新预热），实测 **55 ms** 才出新音 —— 实机日志：
+        //
+        //     19.949  stop  prev=23
+        //     20.004  play  gen=24      ← 隔了 55 ms
+        //
+        // 这一下既让音频流断了一截，又把新音的起音吞掉一半，
+        // 听着就是「呲」的一声。单点不爆（没有 stop→play 循环），
+        // 连点每个都爆 —— 完全对上。
+        //
+        // 不 stop 的话，新音走**另一路**静态轨道（MAX_STREAMS = 2），
+        // 不用等预热，立刻出声；旧的那路静音着响完，SoundPool 自己回收。
+        rampVolume(previous, from, 0f, FADE_OUT_MS, FADE_OUT_STEPS)
+
+        // 新音**立刻**起，不等旧音淡完。
+        // 两个音同时响的那 30 ms 里总电平还是 PLAY_GAIN
+        // （一个降、一个不降；采样峰值 −1 dBFS × 0.5 = −7 dBFS，叠加也不削波）。
+        activeStreamId = startStream(sampleId, generation, durationMs)
     }
 
     /**
@@ -309,7 +321,7 @@ class PianoPlayer private constructor(context: Context) {
             Log.w(TAG, "play 失败：sampleId=$sampleId gen=$generation")
             return 0
         }
-        activeGain = PLAY_GAIN
+        setGain(streamId, PLAY_GAIN)
         Log.i(
             TAG,
             "play gen=$generation stream=$streamId gain=$PLAY_GAIN " +
@@ -323,8 +335,12 @@ class PianoPlayer private constructor(context: Context) {
         val fadeOutStart = (durationMs - CONTAINER_MARGIN_MS - TAIL_FADE_MS)
             .coerceAtLeast(0L)
         handler.postDelayed({
-            val from = synchronized(lock) { activeGain }
-            rampVolume(streamId, generation, from, 0f, TAIL_FADE_MS, TAIL_FADE_STEPS)
+            val from = synchronized(lock) { gainOf(streamId) }
+            // 已经淡到 0 了（被下一次点击打断）就别再动它 ——
+            // 否则会把这路**重新放大**回 PLAY_GAIN，
+            // 已经静音的采样又冒出来一声。
+            if (from <= 0.001f) return@postDelayed
+            rampVolume(streamId, from, 0f, TAIL_FADE_MS, TAIL_FADE_STEPS)
         }, fadeOutStart)
         return streamId
     }
@@ -357,7 +373,6 @@ class PianoPlayer private constructor(context: Context) {
      * 误差会累积。用绝对时间（`postAtTime`）就不会。
      *
      * @param streamId 要调的流。
-     * @param generation 本次播放的代号；中途来了新的点击就作废。
      * @param from 起始增益。
      * @param to 结束增益。
      * @param durationMs 斜坡的总时长（毫秒）。
@@ -365,7 +380,6 @@ class PianoPlayer private constructor(context: Context) {
      */
     private fun rampVolume(
         streamId: Int,
-        generation: Int,
         from: Float,
         to: Float,
         durationMs: Long,
@@ -376,23 +390,37 @@ class PianoPlayer private constructor(context: Context) {
             val targetAt = startAt + durationMs * step / steps
             handler.postAtTime({
                 synchronized(lock) {
-                    if (playGeneration != generation) return@synchronized
-                    if (activeStreamId != streamId) return@synchronized
                     val elapsed = (SystemClock.uptimeMillis() - startAt).toFloat()
                     val t = (elapsed / durationMs.toFloat()).coerceIn(0f, 1f)
                     val v = from + (to - from) * t
-                    activeGain = v
+                    setGain(streamId, v)
                     pool.setVolume(streamId, v, v)
                     if (step == steps) {
                         Log.i(
                             TAG,
-                            "ramp end stream=$streamId gen=$generation " +
-                                "gain=%.3f elapsed=${SystemClock.uptimeMillis() - startAt}ms".format(v),
+                            "ramp end stream=$streamId gain=%.3f elapsed=%dms".format(
+                                v,
+                                SystemClock.uptimeMillis() - startAt,
+                            ),
                         )
                     }
                 }
             }, targetAt)
         }
+    }
+
+    /**
+     * 某一路当前的电平。
+     *
+     * **表里没有 = 0，不是 PLAY_GAIN。**
+     * 归零的流会被从表里删掉；这时候如果还按 PLAY_GAIN 取，
+     * 结尾淡出会把已经静音的采样**重新放大**回来 —— 又一声「呲」。
+     */
+    private fun gainOf(streamId: Int): Float = gains[streamId] ?: 0f
+
+    /** 记下某一路当前的电平（归零的直接删掉，免得表越积越大）。 */
+    private fun setGain(streamId: Int, value: Float) {
+        if (value <= 0.001f) gains.remove(streamId) else gains[streamId] = value
     }
 
     /** 释放（进程结束时；正常情况下不用调）。 */
@@ -408,16 +436,23 @@ class PianoPlayer private constructor(context: Context) {
         /**
          * 同时能播几个音。
          *
-         * 参考音是单音的：后一个把前一个停掉，正常用 1 路就够。
+         * 参考音是单音的：后一个把前一个**淡到 0**（不 stop —— 见 [playNow]），
+         * 正常用 1 路就够。
          * （之前是 4 路，连点会叠在一起削波成爆破音。）
          *
          * 这里留 **2 路**当保险：`SoundPool.play()` 在池子满了的时候
          * 会**直接抢掉最老的一路**（硬切，没有淡出）。
          * 淡出上一个音的那 30 ms 里如果又来了一次点击，
          * 1 路就可能被抢 —— 腰斩的淡出又是一声「咔」。
-         * 多一路放着，就永远抢不到正在淡出的那一路。
+         *
+         * 现在给 **8 路**：连点时最多有几路同时在淡出
+         * （一个 30 ms 的淡出窗口 × 每秒几次点击），
+         * 池子太小就会被抢 —— 而被抢的那一路可能正在淡出，
+         * 腰斩的淡出又是一声「咔」。
+         *
+         * 8 路静态采样（598 ms × 32 kHz 单声道 ≈ 38 KB）也就 300 KB。
          */
-        internal const val MAX_STREAMS = 2
+        internal const val MAX_STREAMS = 8
 
         /**
          * 参考音的播放电平。
