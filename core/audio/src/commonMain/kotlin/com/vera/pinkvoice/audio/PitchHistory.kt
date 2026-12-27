@@ -1,5 +1,7 @@
 package com.vera.pinkvoice.audio
 
+import kotlin.concurrent.Volatile
+
 /**
  * 音高历史环形缓冲：引擎线程写入，UI 线程读取。
  *
@@ -29,6 +31,18 @@ class PitchHistory(
     private var head = 0
     private var size = 0
 
+    /**
+     * 最新一条记录的**显示时刻**（纳秒）。
+     *
+     * ## 为什么是 `@Volatile`
+     *
+     * 它在**采集线程**里写（[add]），在**主线程**和**音频线程**里读 ——
+     * 不加 volatile 的话，主线程可能一直看着旧值。
+     *
+     * 读出来的是「冻结点」的关键：挂起 → 恢复时，
+     * 采集线程要在这个跳变的那一刻读到它，才能把显示时间轴接回去。
+     */
+    @Volatile
     var latestTimeNs: Long = 0L
         private set
 

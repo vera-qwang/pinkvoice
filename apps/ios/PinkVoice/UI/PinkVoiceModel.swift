@@ -227,6 +227,18 @@ final class PinkVoiceModel: ObservableObject {
     @Published private(set) var curveTimeShiftNs: Int64 = 0
     nonisolated let curveTimeShift = CurveTimeShift()
 
+    /// 上一次采集块看到的「是否挂起」。
+    ///
+    /// **只在音频线程里读写**（`handleSamples`），所以不需要加锁。
+    /// 它的作用是**检测跳变**：挂起 → 恢复的那一刻，曲线要接回冻结点。
+    nonisolated(unsafe) private var lastAnalysisSuspended = false
+
+    /// 待接续的「冻结点」（显示时刻，纳秒）。−1 = 没有待接续的。
+    ///
+    /// **只在音频线程里读写**。挂起结束时记下冻结点，
+    /// 下一块采集数据到来时算出平移量并应用 —— 同一块里完成，不会漏帧。
+    nonisolated(unsafe) private var pendingCurveShiftSourceNs: Int64 = -1
+
     /// 采集/回放/停止等用户意图的代次。
     ///
     /// 路由变化后的重启在后台慢跑，期间用户可能按了停止、开始或回放。
@@ -589,13 +601,19 @@ final class PinkVoiceModel: ObservableObject {
         let until = Date().addingTimeInterval(Double(durationMs) / 1000.0)
         referenceNoteUntil = until
 
+        #if DEBUG
+        // —— 诊断：冻结到底生效没有 ——
+        //
+        // `latestTimeNs` 是**最后一条写进历史的帧的时刻**。
+        // 挂起期间它应该**不动** —— 动了就说明曲线没冻住。
+        print("[PVDiag] note start midi=\(midi) dur=\(durationMs)ms latest=\(analyzer.latestTimeNs()) running=\(state.isRunning) output=\(output.kind) mediaPath=\(referenceNoteUsesMediaPath)")
+        #endif
+
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(durationMs) * 1_000_000)
             guard let self else { return }
             // 期间又弹了新的音 → 那个音的定时器管恢复，这里别插手。
             if self.referenceNoteUntil == until {
-                self.analyzer.suspended = false
-                self.referenceNoteUntil = nil
                 // 恢复后把显示时间轴接回冻结点：曲线从停住的地方接着滚，
                 // 而不是跳到右边、中间留一段空白。
                 //
@@ -603,17 +621,43 @@ final class PinkVoiceModel: ObservableObject {
                 // 但墙钟还在走，不扣掉这段时间的话，恢复后的新帧会比冻结点
                 // 晚整整一段（弹参考音是 0.7 s），曲线就跳走了。
                 //
-                // 回放结束那里是同一招（见 `stopReplay`）。
-                let frozenAt = self.analyzer.latestTimeNs()
-                if frozenAt > 0 {
-                    let newShift = CurveTimeline.shared.resumeShiftNs(
-                        wallClockNs: AudioEngine.nowNs(),
-                        frozenDisplayNs: frozenAt
-                    )
-                    self.curveTimeShift.set(newShift)
-                    self.curveTimeShiftNs = newShift
+                // ## 两条路径，两种做法
+                //
+                // - **采集还开着**（蓝牙）：接续由**采集线程**算
+                //   （见 `handleSamples`）—— 跳变检测、读冻结点、算平移量、
+                //   写入历史全在同一个块里完成，不会漏帧、不会时间倒退。
+                //   主线程**不要**插手：插手就会跟采集线程抢平移量。
+                // - **采集停着**（扬声器 / 有线，借了媒体通道）：
+                //   没有采集线程来算，只能主线程算 ——
+                //   但这时采集是停着的，不会漏帧。
+                let usesMediaPath = self.referenceNoteUsesMediaPath
+                // **只记冻结点，不算平移量。**
+                //
+                // 平移量由**采集线程**算（见 `handleSamples`）——
+                // 只有它知道「下一块采集数据的确切时刻」，
+                // 而这个时刻正是平移量的基准。
+                //
+                // 扬声器 / 有线那条路（借了媒体通道）尤其重要：
+                // 采集在弹音期间是**停着**的，恢复时还要重建引擎
+                // （真机实测要几百毫秒）。主线程算的话，
+                // 基准时刻取的是「解封的那一刻」，
+                // 而第一块数据要晚几百毫秒才来 → 曲线会往前跳那一段。
+                //
+                // 所以两条路统一：**主线程记冻结点，采集线程算平移量。**
+                // （跟 Android 一样：`pendingCurveShiftSourceNs` 由两边喂，
+                //  平移量统一在采集循环里算。）
+                if self.state.isRunning {
+                    let frozenAt = self.analyzer.latestTimeNs()
+                    if frozenAt > 0 {
+                        self.pendingCurveShiftSourceNs = frozenAt
+                    }
                 }
-                if self.referenceNoteUsesMediaPath {
+                self.analyzer.suspended = false
+                self.referenceNoteUntil = nil
+                #if DEBUG
+                print("[PVDiag] note end mediaPath=\(usesMediaPath) shift=\(self.curveTimeShift.get()) now=\(AudioEngine.nowNs())")
+                #endif
+                if usesMediaPath {
                     self.referenceNoteUsesMediaPath = false
                     // 和回放结束一样：先把会话配置回录音通道，再重建采集。
                     self.restartCapture(reconfigureSession: true, preserveHistory: true)
@@ -655,6 +699,32 @@ final class PinkVoiceModel: ObservableObject {
         engine.onSamples = { [weak self] samples, offset, count, timeNs in
             self?.handleSamples(samples, offset: offset, count: count, timeNs: timeNs)
         }
+
+        #if DEBUG
+        // —— 调试用：`-PVDebugAutoNote <midi>` → 启动 1.5 秒后自动弹一个参考音 ——
+        //
+        // 有了它就能从命令行复现「弹参考音」这条路径：
+        //
+        //     xcrun devicectl device process launch --device <udid> \
+        //         --console com.vera.pinkvoice -PVDebugAutoNote 60
+        //
+        // 之前只能靠手点 —— 改一版就要重新装一次，
+        // 而且「点在哪」「点的时机」每次都不一样，没法复现。
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-PVDebugAutoNote"), i + 1 < args.count,
+           let midi = Int32(args[i + 1]) {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                print("[PVDiag] auto note midi=\(midi)")
+                // **先开始监听** —— 不监听的话采集根本不跑，
+                // 历史里一条记录都没有（「冻结」和「没数据」看起来一样）。
+                self?.start()
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                print("[PVDiag] state=\(self?.state.isRunning ?? false) output=\(self?.output.kind ?? .other)")
+                self?.playPianoNote(midi: midi)
+            }
+        }
+        #endif
 
         engine.observeRouteChanges { [weak self] device in
             Task { @MainActor in
@@ -845,6 +915,9 @@ final class PinkVoiceModel: ObservableObject {
         do {
             try AudioSession.configure(allowBluetooth: true)
             analyzer.reset()
+            // 同 `stop()`：历史清了，待接续的冻结点也得清。
+            pendingCurveShiftSourceNs = -1
+            lastAnalysisSuspended = false
             replayCurvePoints = []
             replayCurveAnchorNs = 0
             replayCurveSourceLatestNs = 0
@@ -928,6 +1001,10 @@ final class PinkVoiceModel: ObservableObject {
         // 下次开始监听时曲线不动（Android 那边在 `stop()` 里也做同样的事）。
         analyzer.suspended = false
         referenceNoteUntil = nil
+        // 待接续的冻结点也清掉 —— 历史已经清了，
+        // 再拿它算平移量会把曲线整体推歪。
+        pendingCurveShiftSourceNs = -1
+        lastAnalysisSuspended = false
     }
 
     /// 要不要返听。
@@ -1082,6 +1159,9 @@ final class PinkVoiceModel: ObservableObject {
         //
         // 两种情况下都要把采集挂起/停掉：音频线程不再回调，
         // 就不可能和播放器抢锁（真机实测过「边采边放」的卡死）。
+        // 回放不走实时那条路 —— 待接续的冻结点在这里没有意义，
+        // 留着会被回放之后的第一块实时数据拿去算平移量（用错了冻结点）。
+        pendingCurveShiftSourceNs = -1
         let useMediaPath = (output.kind != .bluetooth)
         if useMediaPath {
             engine.stop()                      // 停引擎 + 摘 tap
@@ -1190,7 +1270,18 @@ final class PinkVoiceModel: ObservableObject {
     private func scheduleCaptureRestart() {
         routeRestartWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            self?.restartCapture()
+            // **保留历史**。
+            //
+            // 路由变了（比如弹参考音激活了蓝牙 A2DP 播放通道）要重建采集，
+            // 但**历史里是用户刚唱的那段曲线** —— 抹掉它就：
+            //
+            // 1. 画面上刚才那段直接消失；
+            // 2. 「从冻结点接着滚」没有冻结点可接（`latestTimeNs` 变成 0），
+            //    曲线看起来就是「没冻住」。
+            //
+            // 真正该清空历史的是**用户主动停止**（`stop()` 里的
+            // `analyzer.reset()`）；路由变化不是用户意图。
+            self?.restartCapture(preserveHistory: true)
         }
         routeRestartWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
@@ -1407,8 +1498,59 @@ final class PinkVoiceModel: ObservableObject {
             ? 0
             : Int64(analyzer.analysisDelayInputSamples) * 1_000_000_000
                 / Int64(AudioSession.sampleRate)
-        // 回放结束后的实时帧：用暂停过的显示时间轴，避免曲线横轴整段左跳。
-        let displayShiftNs: Int64 = isReplay ? 0 : curveTimeShift.get()
+
+        // —— 显示时间轴：挂起 → 恢复的接续 ——
+        //
+        // ## 为什么在**这里**（音频线程）算，而不在主线程
+        //
+        // Android 那边是在**采集循环**里检测「挂起 → 恢复」的跳变的
+        // （`VoiceEngine.captureLoop`：`suspended != lastAnalysisSuspended`），
+        // 本来就该一样 —— 两端的算法必须逐帧一致。
+        //
+        // 在主线程上算有两个问题，都会让曲线**接不上**：
+        //
+        // 1. **有缝**：主线程「解冻」和「改平移量」是两步，
+        //    中间可能已经有一块数据进来了 —— 那一块会用**旧的平移量**写入，
+        //    时间戳往前跳一大截；之后每一块（新平移量）都比它早，
+        //    `PitchHistory.add` 的「时间必须递增」会把它们**全部拒收**
+        //    → `latestTimeNs` 不再前进 → **曲线从此不动**。
+        // 2. **时钟口径错**：平移量要用「已扣掉分析延迟」的时刻来算
+        //    （Android 的 `captureNs` 就是那个口径），否则会多算一次延迟，
+        //    恢复后第一帧比冻结点**早 48.7 ms** → 同样是时间倒退 → 一样接不上。
+        //
+        // 在这里算，两个问题一起没了：跳变检测、读冻结点、算平移量、
+        // 写入历史，**全在同一个块里**。
+        var displayShiftNs: Int64 = 0
+        if !isReplay {
+            let suspended = analyzer.suspended
+            if suspended != lastAnalysisSuspended {
+                lastAnalysisSuspended = suspended
+                if !suspended {
+                    // 冻结点 = 最后一条写进历史的帧的时刻（显示时刻）。
+                    // **必须在这一块写入之前读** —— 所以放在 `submit` 前面。
+                    pendingCurveShiftSourceNs = analyzer.latestTimeNs()
+                }
+            }
+            displayShiftNs = curveTimeShift.get()
+            if pendingCurveShiftSourceNs >= 0 {
+                // `analysedNs` = 已扣掉分析延迟的采集时刻（跟 Android 同一个口径）。
+                let analysedNs = timeNs - delayNs
+                if analysedNs > pendingCurveShiftSourceNs {
+                    displayShiftNs = CurveTimeline.shared.resumeShiftNs(
+                        wallClockNs: analysedNs,
+                        frozenDisplayNs: pendingCurveShiftSourceNs
+                    )
+                    curveTimeShift.set(displayShiftNs)
+                    // `curveTimeShiftNs` 是主线程上的 @Published（界面画「现在」的位置要用），
+                    // 音频线程不能直接写 —— 派回主线程。
+                    // （一次参考音才发生一次，不是每帧。）
+                    Task { @MainActor [weak self] in
+                        self?.curveTimeShiftNs = displayShiftNs
+                    }
+                    pendingCurveShiftSourceNs = -1
+                }
+            }
+        }
 
         #if DEBUG
         let t0 = DispatchTime.now().uptimeNanoseconds
