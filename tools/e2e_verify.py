@@ -189,9 +189,7 @@ def check_b5_no_permanent_freeze(c: Check, d: Path, ev):
 def check_c_replay(c: Check, d: Path, ev, prefix="C"):
     """C 组：回放的游标与冻结曲线。"""
     # 只取**第一轮**回放的样本 —— `replay2-*` 是第二轮，混进来曲线就乱了。
-    replay = [e for e in ev if e["tag"].startswith("replay")
-              and not e["tag"].startswith("replay2")
-              and e["tag"] not in ("replay-start", "replay-stopped")]
+    replay = [e for e in ev if e["tag"].startswith("replay1-")]
     if len(replay) < 3:
         c.add(f"{prefix} 游标单调递增", False, "样本太少")
         return
@@ -262,8 +260,7 @@ def check_c_no_jump(c: Check, d: Path, ev):
               f"差 {delta:.3f} ms")
     # 回放**正在播**的时候（游标有值），横轴右边界必须**钉住不动**。
     # 回放结束后游标变 nil，那之后的样本是实时轴 —— 不算在内。
-    during = [e for e in ev if e["tag"].startswith("replay")
-              and not e["tag"].startswith("replay2")
+    during = [e for e in ev if e["tag"].startswith("replay1-")
               and e.get("cursorX") is not None]
     axes = {e["axisEndNs"] for e in during}
     c.add("C1 回放期间横轴钉住", len(axes) <= 1,
@@ -271,9 +268,8 @@ def check_c_no_jump(c: Check, d: Path, ev):
 
     # 回放**刚结束**时，轴要回到锚点附近 ——
     # 差值 = 「分析延迟」那点残差（几十毫秒），不该更大。
-    after = [e for e in ev if e["tag"].startswith("replay")
-             and not e["tag"].startswith("replay2")
-             and e.get("cursorX") is None and e["tag"] != "replay-start"]
+    after = [e for e in ev if e["tag"].startswith("replay1-")
+             and e.get("cursorX") is None]
     if after and axes:
         first = after[0]
         gap = ns_to_ms(first["axisEndNs"] - max(axes))
@@ -288,12 +284,14 @@ def check_c5_twice(c: Check, d: Path, ev):
     # 两轮都要用**同一套采样规则**：排除 `-start` 标记
     # （那是「刚开始、游标还在 0」的那一刻，不是「扫起来之后」的起点）。
     def samples(prefix):
+        # 标签前缀要精确（`replay1-` / `replay2-`）——
+        # 以前第一轮叫 `replayN`，它的第 2 个样本标签是 `replay2`，
+        # 和第二轮的 `replay2-` 撞车 → 两轮混在一起算速度。
         return [e for e in ev if e["tag"].startswith(prefix)
-                and not e["tag"].endswith("-start")
                 and e.get("cursorX") is not None]
 
-    first = samples("replay")
-    second = samples("replay2")
+    first = samples("replay1-")
+    second = samples("replay2-")
     if not first or not second:
         c.add("C5 两次回放起点一致", False,
               f"样本缺失（第一轮 {len(first)}，第二轮 {len(second)}）")

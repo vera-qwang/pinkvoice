@@ -141,7 +141,11 @@ enum E2E {
             // 否则游标只走到 30% 就停了，看起来像「没走完」。
             for i in 0..<44 {
                 await sleep(0.25)
-                recorder.mark("replay\(i)", model)
+                // 标签带 `replay1-` 前缀 —— 以前叫 `replay\(i)`，
+                // 那样第 2 个样本的标签就是 `replay2`，
+                // 和第二轮的 `replay2-` **撞车**，
+                // 算「两次回放的速度」时两轮混在一起。
+                recorder.mark("replay1-\(i)", model)
             }
             await capture(model, dir: dir, name: "replay-end")
             model.stopReplay()
